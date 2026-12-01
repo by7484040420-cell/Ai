@@ -1,0 +1,8 @@
+{
+  "name": "ArthaPulse — Autonomous AI Stock Simulator",
+  "description": "AI-powered global & Indian stock paper trading simulator with automated buy/sell execution, evening target tracking, and loss-recovery risk management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
