@@ -1,0 +1,10 @@
+{
+  "name": "OpenFrame",
+  "short_name": "OpenFrame",
+  "description": "Privacy-first local embed video hub with portable JSON playlists.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "orientation": "any"
+}

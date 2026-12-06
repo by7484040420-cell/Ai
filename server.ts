@@ -1,1060 +1,739 @@
 import express, { type Request, type Response } from 'express';
-import crypto from 'node:crypto';
+import http from 'node:http';
 import path from 'node:path';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, LiveServerMessage, Modality, Type } from '@google/genai';
+import { WebSocketServer, type WebSocket } from 'ws';
 
 const PORT = Number(process.env.PORT) || 3000;
-const DEFAULT_APP_URL = 'https://ais-dev-kl32w5f6opsn3h6wogewaw-110169053172.asia-east1.run.app';
+const DEMO_VIDEO_SOURCE_URL = 'https://media.w3.org/2010/05/sintel/trailer.mp4';
 
-interface SymbolMeta {
-  symbol: string;
-  displaySymbol: string;
-  name: string;
-  region: 'India' | 'Global';
-  assetClass: 'Stock' | 'Index' | 'Commodity';
-  currency: 'INR' | 'USD';
-  upstoxInstrumentKey?: string;
-  fallbackPrice: number;
-  fallbackChangePct: number;
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+const ttsAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+const liveAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+const ALLOWED_VOICES = new Set(['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr']);
+const LANGUAGE_LABELS: Record<string, string> = {
+  hi: 'natural spoken conversational Hindi (Devanagari script)',
+  ta: 'natural spoken conversational Tamil',
+  te: 'natural spoken conversational Telugu',
+  bn: 'natural spoken conversational Bengali',
+  mr: 'natural spoken conversational Marathi (Devanagari script)',
+  es: 'natural spoken conversational Spanish',
+  fr: 'natural spoken conversational French',
+};
+
+let cachedDemoVideoBuffer: Buffer | null = null;
+let demoVideoFetchPromise: Promise<Buffer> | null = null;
+
+async function getDemoVideoBuffer(): Promise<Buffer> {
+  if (cachedDemoVideoBuffer) return cachedDemoVideoBuffer;
+  if (!demoVideoFetchPromise) {
+    demoVideoFetchPromise = (async () => {
+      const res = await fetch(DEMO_VIDEO_SOURCE_URL);
+      if (!res.ok) {
+        throw new Error(`Failed to fetch demo English video (${res.status}).`);
+      }
+      const arr = await res.arrayBuffer();
+      const buf = Buffer.from(arr);
+      cachedDemoVideoBuffer = buf;
+      return buf;
+    })().finally(() => {
+      demoVideoFetchPromise = null;
+    });
+  }
+  return demoVideoFetchPromise;
 }
 
-const MARKET_UNIVERSE: SymbolMeta[] = [
-  // Indian NSE Equities (includes sub-₹100 intraday-accessible stocks & large caps)
-  {
-    symbol: 'NHPC.NS',
-    displaySymbol: 'NHPC',
-    name: 'NHPC Limited',
-    region: 'India',
-    assetClass: 'Stock',
-    currency: 'INR',
-    upstoxInstrumentKey: 'NSE_EQ|INE848E01016',
-    fallbackPrice: 82.4,
-    fallbackChangePct: 1.15,
-  },
-  {
-    symbol: 'GOLDBEES.NS',
-    displaySymbol: 'GOLDBEES',
-    name: 'Nippon India Gold ETF',
-    region: 'India',
-    assetClass: 'Stock',
-    currency: 'INR',
-    upstoxInstrumentKey: 'NSE_EQ|INF204KB17I5',
-    fallbackPrice: 64.8,
-    fallbackChangePct: 0.48,
-  },
-  {
-    symbol: 'RELIANCE.NS',
-    displaySymbol: 'RELIANCE',
-    name: 'Reliance Industries',
-    region: 'India',
-    assetClass: 'Stock',
-    currency: 'INR',
-    upstoxInstrumentKey: 'NSE_EQ|INE002A01018',
-    fallbackPrice: 1369.1,
-    fallbackChangePct: 0.72,
-  },
-  {
-    symbol: 'TCS.NS',
-    displaySymbol: 'TCS',
-    name: 'Tata Consultancy Services',
-    region: 'India',
-    assetClass: 'Stock',
-    currency: 'INR',
-    upstoxInstrumentKey: 'NSE_EQ|INE467B01029',
-    fallbackPrice: 4142.8,
-    fallbackChangePct: 0.42,
-  },
-  {
-    symbol: 'HDFCBANK.NS',
-    displaySymbol: 'HDFCBANK',
-    name: 'HDFC Bank',
-    region: 'India',
-    assetClass: 'Stock',
-    currency: 'INR',
-    upstoxInstrumentKey: 'NSE_EQ|INE040A01034',
-    fallbackPrice: 1748.2,
-    fallbackChangePct: 0.64,
-  },
-  {
-    symbol: 'INFY.NS',
-    displaySymbol: 'INFY',
-    name: 'Infosys Limited',
-    region: 'India',
-    assetClass: 'Stock',
-    currency: 'INR',
-    upstoxInstrumentKey: 'NSE_EQ|INE009A01021',
-    fallbackPrice: 1865.5,
-    fallbackChangePct: -0.31,
-  },
-  {
-    symbol: 'TATAMOTORS.NS',
-    displaySymbol: 'TATAMOTORS',
-    name: 'Tata Motors',
-    region: 'India',
-    assetClass: 'Stock',
-    currency: 'INR',
-    upstoxInstrumentKey: 'NSE_EQ|INE155A01022',
-    fallbackPrice: 812.6,
-    fallbackChangePct: 1.18,
-  },
-  // Global Indices, US Stocks & Commodities
-  {
-    symbol: '^GSPC',
-    displaySymbol: 'S&P 500',
-    name: 'S&P 500 Index',
-    region: 'Global',
-    assetClass: 'Index',
-    currency: 'USD',
-    fallbackPrice: 6032.4,
-    fallbackChangePct: 0.54,
-  },
-  {
-    symbol: '^IXIC',
-    displaySymbol: 'NASDAQ',
-    name: 'NASDAQ Composite',
-    region: 'Global',
-    assetClass: 'Index',
-    currency: 'USD',
-    fallbackPrice: 19218.2,
-    fallbackChangePct: 0.88,
-  },
-  {
-    symbol: 'NVDA',
-    displaySymbol: 'NVDA',
-    name: 'NVIDIA Corp.',
-    region: 'Global',
-    assetClass: 'Stock',
-    currency: 'USD',
-    fallbackPrice: 138.25,
-    fallbackChangePct: 1.45,
-  },
-  {
-    symbol: 'AAPL',
-    displaySymbol: 'AAPL',
-    name: 'Apple Inc.',
-    region: 'Global',
-    assetClass: 'Stock',
-    currency: 'USD',
-    fallbackPrice: 237.3,
-    fallbackChangePct: 0.55,
-  },
-  {
-    symbol: 'MSFT',
-    displaySymbol: 'MSFT',
-    name: 'Microsoft Corp.',
-    region: 'Global',
-    assetClass: 'Stock',
-    currency: 'USD',
-    fallbackPrice: 423.4,
-    fallbackChangePct: 0.38,
-  },
-  {
-    symbol: 'TSLA',
-    displaySymbol: 'TSLA',
-    name: 'Tesla Inc.',
-    region: 'Global',
-    assetClass: 'Stock',
-    currency: 'USD',
-    fallbackPrice: 345.1,
-    fallbackChangePct: -0.75,
-  },
-  {
-    symbol: 'GC=F',
-    displaySymbol: 'GOLD',
-    name: 'Gold Futures',
-    region: 'Global',
-    assetClass: 'Commodity',
-    currency: 'USD',
-    fallbackPrice: 2648.5,
-    fallbackChangePct: 0.29,
-  },
-];
-
-interface UpstoxSession {
-  accessToken: string;
-  userName: string;
-  userId: string;
-  createdAt: number;
+function getErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  return 'Unexpected server error while calling API.';
 }
 
-const upstoxOAuthStates = new Map<string, number>();
-const upstoxSessions = new Map<string, UpstoxSession>();
-
-function getAppBaseUrl(): string {
-  const raw = (process.env.APP_URL || DEFAULT_APP_URL).trim();
-  return raw.replace(/\/+$/, '');
+function stripHtmlTags(raw: string): string {
+  return raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function getBearerSessionId(req: Request): string | null {
-  const auth = req.headers.authorization;
-  if (!auth || !auth.startsWith('Bearer ')) return null;
-  const token = auth.slice(7).trim();
-  return token || null;
+function mapGenreToCategory(genres: string[]): 'Sci-Fi' | 'Animation' | 'Documentary' | 'Series' | 'Classic' | 'Custom' {
+  const joined = genres.join(' ').toLowerCase();
+  if (joined.includes('animation') || joined.includes('anime')) return 'Animation';
+  if (joined.includes('documentary')) return 'Documentary';
+  if (joined.includes('sci-fi') || joined.includes('science fiction') || joined.includes('fantasy')) {
+    return 'Sci-Fi';
+  }
+  if (joined.includes('classic') || joined.includes('horror') || joined.includes('drama')) {
+    return 'Classic';
+  }
+  return 'Custom';
 }
 
-interface YahooChartResponse {
-  chart?: {
-    result?: Array<{
-      meta?: {
-        regularMarketPrice?: number;
-        chartPreviousClose?: number;
-        previousClose?: number;
-      };
-      indicators?: {
-        quote?: Array<{
-          close?: Array<number | null>;
-        }>;
-      };
+function normalizeLookupQuery(raw: string): string {
+  const imdbMatch = raw.match(/\b(tt\d{5,})\b/i);
+  if (imdbMatch && (raw.includes('http://') || raw.includes('https://') || raw.includes('imdb.com') || raw.includes('omdbapi.com'))) {
+    return imdbMatch[1].toLowerCase();
+  }
+  return raw;
+}
+
+function toHttpsUrl(url?: string): string | undefined {
+  if (!url || url === 'N/A') return undefined;
+  const trimmed = url.trim();
+  if (trimmed.startsWith('https://')) return trimmed;
+  if (trimmed.startsWith('http://')) return `https://${trimmed.slice(7)}`;
+  return undefined;
+}
+
+async function lookupOmdb(query: string, apiKey: string) {
+  const isImdbId = /^tt\d{5,}$/i.test(query);
+  const url = isImdbId
+    ? `https://www.omdbapi.com/?apikey=${encodeURIComponent(apiKey)}&i=${encodeURIComponent(query)}&plot=short`
+    : `https://www.omdbapi.com/?apikey=${encodeURIComponent(apiKey)}&t=${encodeURIComponent(query)}&plot=short`;
+
+  const res = await fetch(url);
+  if (!res.ok) return [];
+  const data = (await res.json()) as {
+    Response?: string;
+    Title?: string;
+    Year?: string;
+    imdbID?: string;
+    imdbRating?: string;
+    Runtime?: string;
+    Director?: string;
+    Actors?: string;
+    Genre?: string;
+    Plot?: string;
+    Poster?: string;
+    Type?: string;
+  };
+  if (data.Response !== 'True' || !data.Title) return [];
+
+  const genres = (data.Genre ?? '').split(',').map((g) => g.trim());
+  const category =
+    data.Type === 'series' ? 'Series' : mapGenreToCategory(genres);
+
+  return [
+    {
+      source: 'OMDb (IMDb)' as const,
+      title: data.Title,
+      year: (data.Year ?? '2024').slice(0, 4),
+      imdbId: data.imdbID,
+      rating: data.imdbRating && data.imdbRating !== 'N/A' ? data.imdbRating : undefined,
+      duration: data.Runtime && data.Runtime !== 'N/A' ? data.Runtime : 'Feature',
+      director: data.Director && data.Director !== 'N/A' ? data.Director : undefined,
+      cast: data.Actors && data.Actors !== 'N/A' ? data.Actors : undefined,
+      category,
+      description: data.Plot && data.Plot !== 'N/A' ? data.Plot : '',
+      posterUrl: toHttpsUrl(data.Poster),
+      suggestedServers: [],
+      suggestedDownloads: [],
+    },
+  ];
+}
+
+async function lookupTmdb(query: string, apiKey: string) {
+  const res = await fetch(
+    `https://api.themoviedb.org/3/search/multi?api_key=${encodeURIComponent(apiKey)}&query=${encodeURIComponent(query)}`
+  );
+  if (!res.ok) return [];
+  const data = (await res.json()) as {
+    results?: Array<{
+      id: number;
+      media_type?: string;
+      title?: string;
+      name?: string;
+      release_date?: string;
+      first_air_date?: string;
+      vote_average?: number;
+      overview?: string;
+      backdrop_path?: string | null;
+      poster_path?: string | null;
     }>;
   };
+  const items = (data.results ?? [])
+    .filter((r) => r.media_type === 'movie' || r.media_type === 'tv')
+    .slice(0, 4);
+
+  return items.map((r) => ({
+    source: 'TMDb' as const,
+    title: r.title || r.name || 'Untitled',
+    year: (r.release_date || r.first_air_date || '2024').slice(0, 4),
+    rating: typeof r.vote_average === 'number' && r.vote_average > 0 ? r.vote_average.toFixed(1) : undefined,
+    duration: r.media_type === 'tv' ? 'Series' : 'Feature',
+    category: r.media_type === 'tv' ? ('Series' as const) : ('Custom' as const),
+    description: r.overview ?? '',
+    posterUrl: r.backdrop_path
+      ? `https://image.tmdb.org/t/p/w780${r.backdrop_path}`
+      : r.poster_path
+      ? `https://image.tmdb.org/t/p/w500${r.poster_path}`
+      : undefined,
+    suggestedServers: [],
+    suggestedDownloads: [],
+  }));
 }
 
-async function fetchYahooQuote(symbol: string): Promise<{ price: number; prevClose: number; closes: number[] } | null> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3500);
-  try {
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=5m&range=1d`;
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; ArthaPulse/1.0)',
-      },
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as YahooChartResponse;
-    const result = data.chart?.result?.[0];
-    if (!result?.meta?.regularMarketPrice) return null;
+async function lookupTvMaze(query: string) {
+  const isImdbId = /^tt\d{5,}$/i.test(query);
+  const endpoint = isImdbId
+    ? `https://api.tvmaze.com/lookup/shows?imdb=${encodeURIComponent(query)}`
+    : `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query)}`;
 
-    const price = result.meta.regularMarketPrice;
-    const prevClose = result.meta.chartPreviousClose ?? result.meta.previousClose ?? price;
-    const rawCloses = result.indicators?.quote?.[0]?.close ?? [];
-    const closes = rawCloses.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  const res = await fetch(endpoint);
+  if (!res.ok) return [];
+
+  if (isImdbId) {
+    const show = (await res.json()) as {
+      name?: string;
+      premiered?: string;
+      runtime?: number;
+      averageRuntime?: number;
+      genres?: string[];
+      summary?: string;
+      rating?: { average?: number };
+      externals?: { imdb?: string };
+      image?: { medium?: string; original?: string };
+    };
+    if (!show?.name) return [];
+    return [
+      {
+        source: 'TVmaze (IMDb)' as const,
+        title: show.name,
+        year: (show.premiered ?? '2024').slice(0, 4),
+        imdbId: show.externals?.imdb ?? query,
+        rating:
+          typeof show.rating?.average === 'number' ? show.rating.average.toFixed(1) : undefined,
+        duration: `${show.runtime ?? show.averageRuntime ?? 45}m`,
+        category: 'Series' as const,
+        description: show.summary ? stripHtmlTags(show.summary) : '',
+        posterUrl: toHttpsUrl(show.image?.original || show.image?.medium),
+        suggestedServers: [],
+        suggestedDownloads: [],
+      },
+    ];
+  }
+
+  const list = (await res.json()) as Array<{
+    show?: {
+      name?: string;
+      premiered?: string;
+      runtime?: number;
+      averageRuntime?: number;
+      genres?: string[];
+      summary?: string;
+      rating?: { average?: number };
+      externals?: { imdb?: string };
+      image?: { medium?: string; original?: string };
+    };
+  }>;
+
+  return list.slice(0, 3).flatMap((entry) => {
+    const show = entry.show;
+    if (!show?.name) return [];
+    return [
+      {
+        source: 'TVmaze (IMDb)' as const,
+        title: show.name,
+        year: (show.premiered ?? '2024').slice(0, 4),
+        imdbId: show.externals?.imdb,
+        rating:
+          typeof show.rating?.average === 'number' ? show.rating.average.toFixed(1) : undefined,
+        duration: `${show.runtime ?? show.averageRuntime ?? 45}m`,
+        category: 'Series' as const,
+        description: show.summary ? stripHtmlTags(show.summary) : '',
+        posterUrl: toHttpsUrl(show.image?.original || show.image?.medium),
+        suggestedServers: [],
+        suggestedDownloads: [],
+      },
+    ];
+  });
+}
+
+async function fetchArchiveDirectMedia(identifier: string): Promise<{ mp4File?: string; srtFile?: string }> {
+  try {
+    const res = await fetch(`https://archive.org/metadata/${encodeURIComponent(identifier)}/files`);
+    if (!res.ok) return {};
+    const data = (await res.json()) as { result?: Array<{ name?: string; size?: string }> };
+    const files = data.result ?? [];
+
+    const mp4Candidates = files.filter((f) => typeof f.name === 'string' && /\.mp4$/i.test(f.name));
+    const preferredMp4 =
+      mp4Candidates.find((f) => /720p|480p|512kb/i.test(f.name!)) ?? mp4Candidates[0];
+
+    const srtCandidates = files.filter((f) => typeof f.name === 'string' && /\.(srt|vtt)$/i.test(f.name));
+    const preferredSrt =
+      srtCandidates.find((f) => /\.en\.|\.eng\.|asr/i.test(f.name!)) ?? srtCandidates[0];
 
     return {
-      price,
-      prevClose,
-      closes: closes.length >= 6 ? closes.slice(-24) : [prevClose, price],
+      mp4File: preferredMp4?.name,
+      srtFile: preferredSrt?.name,
     };
   } catch {
-    return null;
-  } finally {
-    clearTimeout(timeout);
+    return {};
   }
 }
 
-async function fetchUpstoxMarketQuotes(
-  accessToken: string,
-  instrumentKeys: string[]
-): Promise<Map<string, { lastPrice: number; netChangePct: number }>> {
-  const map = new Map<string, { lastPrice: number; netChangePct: number }>();
-  if (instrumentKeys.length === 0) return map;
-
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 4000);
-  try {
-    const query = encodeURIComponent(instrumentKeys.join(','));
-    const res = await fetch(`https://api.upstox.com/v2/market-quote/quotes?instrument_key=${query}`, {
-      signal: controller.signal,
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${accessToken}`,
-      },
-    });
-    if (!res.ok) return map;
-    const payload = (await res.json()) as {
-      data?: Record<
-        string,
-        {
-          instrument_token?: string;
-          last_price?: number;
-          ohlc?: { close?: number };
-          net_change?: number;
-        }
-      >;
+async function lookupInternetArchive(query: string) {
+  const searchUrl = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(
+    `${query} AND mediatype:movies`
+  )}&fl[]=identifier,title,year,description,runtime&rows=4&output=json`;
+  const res = await fetch(searchUrl);
+  if (!res.ok) return [];
+  const data = (await res.json()) as {
+    response?: {
+      docs?: Array<{
+        identifier?: string;
+        title?: string;
+        year?: string | number;
+        description?: string | string[];
+        runtime?: string;
+      }>;
     };
-    if (!payload.data) return map;
-    for (const entry of Object.values(payload.data)) {
-      if (entry.instrument_token && typeof entry.last_price === 'number') {
-        const prevClose = entry.ohlc?.close ?? entry.last_price;
-        const pct = prevClose > 0 ? ((entry.last_price - prevClose) / prevClose) * 100 : 0;
-        map.set(entry.instrument_token, {
-          lastPrice: entry.last_price,
-          netChangePct: Number(pct.toFixed(2)),
+  };
+
+  const docs = (data.response?.docs ?? []).filter((d) => d.identifier && d.title);
+  const enriched = await Promise.all(
+    docs.map(async (d) => {
+      const id = d.identifier!;
+      const media = await fetchArchiveDirectMedia(id);
+      const descRaw = Array.isArray(d.description) ? d.description.join(' ') : d.description ?? '';
+
+      const servers: Array<{
+        id: string;
+        label: string;
+        embedUrl: string;
+        sourceUrl: string;
+        sourceHost: string;
+        kind: 'iframe' | 'video';
+        quality: string;
+      }> = [];
+
+      if (media.mp4File) {
+        const mp4Url = `https://archive.org/download/${encodeURIComponent(id)}/${media.mp4File
+          .split('/')
+          .map(encodeURIComponent)
+          .join('/')}`;
+        servers.push({
+          id: `srv-ia-mp4-${id}`,
+          label: 'Server 1 · Direct MP4 (Dub-Ready)',
+          embedUrl: mp4Url,
+          sourceUrl: `https://archive.org/details/${encodeURIComponent(id)}`,
+          sourceHost: 'archive.org',
+          kind: 'video',
+          quality: 'MP4',
         });
       }
-    }
-  } catch {
-    // Ignore transient quote failure and fall back cleanly
-  } finally {
-    clearTimeout(timeout);
-  }
-  return map;
-}
 
-function buildFallbackHistory(basePrice: number, changePct: number): number[] {
-  const startPrice = basePrice / (1 + changePct / 100);
-  const points: number[] = [];
-  for (let i = 0; i < 20; i++) {
-    const progress = i / 19;
-    const wave = Math.sin(i * 0.7) * 0.0025 * basePrice;
-    points.push(Number((startPrice + (basePrice - startPrice) * progress + wave).toFixed(2)));
-  }
-  return points;
-}
-
-interface NewsItem {
-  id: string;
-  title: string;
-  source: string;
-  region: 'India' | 'Global';
-  publishedAt: string;
-  sentiment: 'Positive' | 'Neutral' | 'Negative';
-  link: string;
-}
-
-const POSITIVE_KEYWORDS = ['surge', 'rally', 'gain', 'jump', 'beat', 'growth', 'record', 'up', 'bull', 'profit', 'soar', 'rise'];
-const NEGATIVE_KEYWORDS = ['drop', 'fall', 'slump', 'loss', 'crash', 'decline', 'cut', 'fear', 'warn', 'down', 'bear', 'risk', 'tumble'];
-
-function classifyHeadlineSentiment(title: string): 'Positive' | 'Neutral' | 'Negative' {
-  const lower = title.toLowerCase();
-  let score = 0;
-  for (const w of POSITIVE_KEYWORDS) {
-    if (lower.includes(w)) score += 1;
-  }
-  for (const w of NEGATIVE_KEYWORDS) {
-    if (lower.includes(w)) score -= 1;
-  }
-  if (score > 0) return 'Positive';
-  if (score < 0) return 'Negative';
-  return 'Neutral';
-}
-
-function decodeXmlEntities(text: string): string {
-  return text
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/<[^>]+>/g, '')
-    .trim();
-}
-
-function isSafeHttpUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  } catch {
-    return false;
-  }
-}
-
-async function fetchRssFeed(
-  feedUrl: string,
-  source: string,
-  region: 'India' | 'Global'
-): Promise<NewsItem[]> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 4000);
-  try {
-    const res = await fetch(feedUrl, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; ArthaPulse/1.0)',
-      },
-    });
-    if (!res.ok) return [];
-    const xml = await res.text();
-    const items: NewsItem[] = [];
-    const itemMatches = xml.match(/<item>[\s\S]*?<\/item>/gi) ?? [];
-    for (let i = 0; i < Math.min(8, itemMatches.length); i++) {
-      const block = itemMatches[i];
-      const titleMatch = block.match(/<title>([\s\S]*?)<\/title>/i);
-      const linkMatch = block.match(/<link>([\s\S]*?)<\/link>/i);
-      const dateMatch = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i);
-      const title = titleMatch ? decodeXmlEntities(titleMatch[1]) : '';
-      const rawLink = linkMatch ? decodeXmlEntities(linkMatch[1]) : '';
-      if (!title) continue;
-      items.push({
-        id: `${source}-${i}-${Buffer.from(title).toString('base64').slice(0, 10)}`,
-        title,
-        source,
-        region,
-        publishedAt: dateMatch ? decodeXmlEntities(dateMatch[1]) : new Date().toUTCString(),
-        sentiment: classifyHeadlineSentiment(title),
-        link: isSafeHttpUrl(rawLink) ? rawLink : '',
+      servers.push({
+        id: `srv-ia-${id}`,
+        label: media.mp4File ? 'Server 2 · Archive Embed' : 'Server 1 · Archive Embed',
+        embedUrl: `https://archive.org/embed/${encodeURIComponent(id)}`,
+        sourceUrl: `https://archive.org/details/${encodeURIComponent(id)}`,
+        sourceHost: 'archive.org',
+        kind: 'iframe',
+        quality: 'SD/HD',
       });
-    }
-    return items;
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timeout);
-  }
+
+      const srtUrl = media.srtFile
+        ? `https://archive.org/download/${encodeURIComponent(id)}/${media.srtFile
+            .split('/')
+            .map(encodeURIComponent)
+            .join('/')}`
+        : undefined;
+
+      return {
+        source: 'Internet Archive' as const,
+        title: String(d.title),
+        year: d.year ? String(d.year).slice(0, 4) : 'Public',
+        duration: d.runtime ? String(d.runtime) : 'Open Film',
+        category: 'Classic' as const,
+        description: stripHtmlTags(descRaw).slice(0, 320),
+        srtUrl,
+        suggestedServers: servers,
+        suggestedDownloads: [
+          {
+            id: `dl-ia-${id}`,
+            label: 'Archive.org Files Page',
+            quality: 'Original',
+            format: 'MP4 / WebM',
+            url: `https://archive.org/details/${encodeURIComponent(id)}`,
+            license: 'Public Domain / Open License',
+          },
+        ],
+      };
+    })
+  );
+
+  return enriched;
 }
 
 async function startServer() {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '24mb' }));
 
-  // ---------------------------------------------------------------------------
-  // Upstox OAuth & Broker Integration Endpoints
-  // ---------------------------------------------------------------------------
-  app.get('/api/upstox/status', async (req: Request, res: Response) => {
-    const apiKey = process.env.UPSTOX_API_KEY;
-    const apiSecret = process.env.UPSTOX_API_SECRET;
-    const sandboxToken = process.env.UPSTOX_SANDBOX_TOKEN;
-    const sessionId = getBearerSessionId(req);
-    const session = sessionId ? upstoxSessions.get(sessionId) : undefined;
+  app.get('/api/dub/status', (_req: Request, res: Response) => {
+    res.json({
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      omdbConfigured: Boolean(process.env.OMDB_API_KEY),
+      tmdbConfigured: Boolean(process.env.TMDB_API_KEY),
+    });
+  });
 
-    let fundsAvailable: number | null = null;
-    if (session) {
+  // Official Movie/Series Metadata Importer (OMDb/TMDb when configured + TVmaze IMDb + Internet Archive Public Domain)
+  app.get('/api/metadata/lookup', async (req: Request, res: Response) => {
+    const rawInput = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const rawQ = normalizeLookupQuery(rawInput);
+    if (!rawQ || rawInput.length > 260) {
+      res.status(400).json({ error: 'Enter a movie/series title or IMDb ID (e.g. tt3896198).' });
+      return;
+    }
+
+    try {
+      const omdbKey = process.env.OMDB_API_KEY;
+      const tmdbKey = process.env.TMDB_API_KEY;
+
+      const tasks: Promise<unknown[]>[] = [
+        lookupTvMaze(rawQ).catch(() => []),
+        lookupInternetArchive(rawQ).catch(() => []),
+      ];
+      if (omdbKey) {
+        tasks.unshift(lookupOmdb(rawQ, omdbKey).catch(() => []));
+      }
+      if (tmdbKey) {
+        tasks.unshift(lookupTmdb(rawQ, tmdbKey).catch(() => []));
+      }
+
+      const settled = await Promise.all(tasks);
+      const results = settled.flat();
+
+      res.json({
+        query: rawQ,
+        omdbConfigured: Boolean(omdbKey),
+        tmdbConfigured: Boolean(tmdbKey),
+        results,
+      });
+    } catch (err) {
+      res.status(502).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  // Safe proxy for Archive.org .srt/.vtt subtitle files (enables direct dubbing on public-domain Archive films)
+  app.get('/api/dub/archive-srt', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ error: 'Invalid subtitle URL.' });
+      return;
+    }
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.hostname !== 'archive.org' ||
+      !parsed.pathname.startsWith('/download/')
+    ) {
+      res.status(403).json({ error: 'Only archive.org/download/ subtitle files are permitted.' });
+      return;
+    }
+
+    try {
+      const upstream = await fetch(parsed.toString());
+      if (!upstream.ok) {
+        res.status(upstream.status).json({ error: 'Could not fetch subtitle track from Archive.org.' });
+        return;
+      }
+      const text = await upstream.text();
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.send(text);
+    } catch (err) {
+      res.status(502).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  // Batch Lip-Timed Subtitle Cue Translator (uses Gemini for strict duration/syllable matching if configured, else MyMemory)
+  app.post('/api/dub/translate-cues', async (req: Request, res: Response) => {
+    const targetLang =
+      typeof req.body?.targetLang === 'string' && LANGUAGE_LABELS[req.body.targetLang]
+        ? req.body.targetLang
+        : 'hi';
+    const rawCues: unknown[] = Array.isArray(req.body?.cues) ? req.body.cues : [];
+    const cues: Array<{ text: string; durationSec?: number }> = rawCues
+      .slice(0, 45)
+      .filter(
+        (c): c is { text: string; durationSec?: number } =>
+          Boolean(c && typeof (c as { text?: unknown }).text === 'string')
+      );
+
+    if (cues.length === 0) {
+      res.status(400).json({ error: 'No subtitle lines provided.' });
+      return;
+    }
+
+    if (process.env.GEMINI_API_KEY) {
       try {
-        const fundsRes = await fetch(
-          'https://api.upstox.com/v2/user/get-funds-and-margin?segment=SEC',
-          {
-            headers: {
-              Accept: 'application/json',
-              Authorization: `Bearer ${session.accessToken}`,
+        const promptLines = cues
+          .map(
+            (c, idx) =>
+              `${idx}: (${Math.max(1, Number(c.durationSec) || 3).toFixed(1)}s) ${c.text}`
+          )
+          .join('\n');
+
+        const response = await ai.models.generateContent({
+          model: 'gemini-3-flash-preview',
+          contents: [
+            `Translate each numbered movie subtitle line into ${LANGUAGE_LABELS[targetLang]}. CRITICAL FOR LIP-SYNC DUBBING: Keep each translated line concise so its spoken syllable duration naturally fits inside the indicated seconds in parentheses. Return JSON only.\n\n${promptLines}`,
+          ],
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                translations: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+              },
+              required: ['translations'],
             },
-          }
-        );
-        if (fundsRes.ok) {
-          const fundsData = (await fundsRes.json()) as {
-            data?: { equity?: { available_margin?: number } };
-          };
-          if (typeof fundsData.data?.equity?.available_margin === 'number') {
-            fundsAvailable = Number(fundsData.data.equity.available_margin.toFixed(2));
-          }
+          },
+        });
+
+        const parsed = JSON.parse(response.text || '{}') as { translations?: string[] };
+        if (Array.isArray(parsed.translations) && parsed.translations.length === cues.length) {
+          res.json({ translations: parsed.translations, provider: 'gemini-lip-sync' });
+          return;
         }
       } catch {
-        // Ignore transient funds lookup failure
+        // Fall through to MyMemory zero-key translation below
       }
-    }
-
-    res.json({
-      oauthConfigured: Boolean(apiKey && apiSecret),
-      sandboxConfigured: Boolean(sandboxToken),
-      connected: Boolean(session),
-      userName: session?.userName ?? null,
-      userId: session?.userId ?? null,
-      fundsAvailable,
-      callbackUrl: `${getAppBaseUrl()}/auth/upstox/callback`,
-    });
-  });
-
-  app.get('/api/upstox/auth-url', (_req: Request, res: Response) => {
-    const apiKey = process.env.UPSTOX_API_KEY;
-    const apiSecret = process.env.UPSTOX_API_SECRET;
-    if (!apiKey || !apiSecret) {
-      res.status(400).json({
-        error:
-          'UPSTOX_API_KEY and UPSTOX_API_SECRET must be set in Settings > Secrets before connecting Upstox.',
-      });
-      return;
-    }
-
-    const state = crypto.randomBytes(16).toString('hex');
-    upstoxOAuthStates.set(state, Date.now());
-    // Clean stale states older than 15 minutes
-    const cutoff = Date.now() - 15 * 60 * 1000;
-    for (const [k, ts] of upstoxOAuthStates.entries()) {
-      if (ts < cutoff) upstoxOAuthStates.delete(k);
-    }
-
-    const redirectUri = `${getAppBaseUrl()}/auth/upstox/callback`;
-    const params = new URLSearchParams({
-      response_type: 'code',
-      client_id: apiKey,
-      redirect_uri: redirectUri,
-      state,
-    });
-
-    res.json({
-      url: `https://api.upstox.com/v2/login/authorization/dialog?${params.toString()}`,
-    });
-  });
-
-  const handleUpstoxCallback = async (req: Request, res: Response) => {
-    const code = typeof req.query.code === 'string' ? req.query.code : '';
-    const state = typeof req.query.state === 'string' ? req.query.state : '';
-
-    if (!code || !state || !upstoxOAuthStates.has(state)) {
-      res.status(400).send(
-        '<html><body><p>Upstox login verification failed or expired. You can close this window.</p></body></html>'
-      );
-      return;
-    }
-    upstoxOAuthStates.delete(state);
-
-    const apiKey = process.env.UPSTOX_API_KEY;
-    const apiSecret = process.env.UPSTOX_API_SECRET;
-    if (!apiKey || !apiSecret) {
-      res.status(500).send(
-        '<html><body><p>Upstox API credentials are not configured on the server.</p></body></html>'
-      );
-      return;
     }
 
     try {
-      const redirectUri = `${getAppBaseUrl()}/auth/upstox/callback`;
-      const body = new URLSearchParams({
-        code,
-        client_id: apiKey,
-        client_secret: apiSecret,
-        redirect_uri: redirectUri,
-        grant_type: 'authorization_code',
-      });
-
-      const tokenRes = await fetch('https://api.upstox.com/v2/login/authorization/token', {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: body.toString(),
-      });
-
-      if (!tokenRes.ok) {
-        const errText = await tokenRes.text();
-        res.status(502).send(
-          `<html><body><p>Upstox token exchange failed: ${decodeXmlEntities(errText)}</p></body></html>`
-        );
-        return;
-      }
-
-      const tokenData = (await tokenRes.json()) as {
-        access_token?: string;
-        user_name?: string;
-        user_id?: string;
-      };
-
-      if (!tokenData.access_token) {
-        res.status(502).send('<html><body><p>No access token returned by Upstox.</p></body></html>');
-        return;
-      }
-
-      const sessionId = crypto.randomBytes(32).toString('hex');
-      upstoxSessions.set(sessionId, {
-        accessToken: tokenData.access_token,
-        userName: tokenData.user_name || 'Upstox Trader',
-        userId: tokenData.user_id || '',
-        createdAt: Date.now(),
-      });
-
-      res.send(`
-        <!doctype html>
-        <html>
-          <body style="font-family: system-ui, sans-serif; padding: 24px;">
-            <p>Upstox connected successfully. You can return to the ArthaPulse tab.</p>
-            <script>
-              try {
-                var bc = new BroadcastChannel('arthapulse_upstox_oauth');
-                bc.postMessage({ type: 'UPSTOX_OAUTH_SUCCESS', sessionId: ${JSON.stringify(sessionId)} });
-                bc.close();
-              } catch (e) {}
-              if (window.opener) {
-                window.opener.postMessage({ type: 'UPSTOX_OAUTH_SUCCESS', sessionId: ${JSON.stringify(sessionId)} }, '*');
-                window.close();
-              }
-            </script>
-          </body>
-        </html>
-      `);
-    } catch {
-      res.status(500).send(
-        '<html><body><p>Unexpected error while connecting Upstox. Please try again.</p></body></html>'
-      );
-    }
-  };
-
-  app.get(['/auth/upstox/callback', '/auth/upstox/callback/'], handleUpstoxCallback);
-
-  app.post('/api/upstox/disconnect', (req: Request, res: Response) => {
-    const sessionId = getBearerSessionId(req);
-    if (sessionId) {
-      upstoxSessions.delete(sessionId);
-    }
-    res.json({ disconnected: true });
-  });
-
-  app.get('/api/upstox/portfolio', async (req: Request, res: Response) => {
-    const sessionId = getBearerSessionId(req);
-    const session = sessionId ? upstoxSessions.get(sessionId) : undefined;
-    if (!session) {
-      res.status(401).json({
-        error: 'Upstox account is not connected. Connect via Upstox OAuth first.',
-      });
-      return;
-    }
-
-    const headers = {
-      Accept: 'application/json',
-      Authorization: `Bearer ${session.accessToken}`,
-    };
-
-    try {
-      const [fundsRes, positionsRes, ordersRes] = await Promise.all([
-        fetch('https://api.upstox.com/v2/user/get-funds-and-margin?segment=SEC', { headers }),
-        fetch('https://api.upstox.com/v2/portfolio/short-term-positions', { headers }),
-        fetch('https://api.upstox.com/v2/order/retrieve-all', { headers }),
-      ]);
-
-      const fundsJson = fundsRes.ok ? ((await fundsRes.json()) as { data?: { equity?: { available_margin?: number } } }) : null;
-      const positionsJson = positionsRes.ok ? ((await positionsRes.json()) as { data?: unknown[] }) : null;
-      const ordersJson = ordersRes.ok ? ((await ordersRes.json()) as { data?: unknown[] }) : null;
-
-      res.json({
-        availableMargin: fundsJson?.data?.equity?.available_margin ?? null,
-        positions: Array.isArray(positionsJson?.data) ? positionsJson.data : [],
-        orders: Array.isArray(ordersJson?.data) ? ordersJson.data : [],
-      });
-    } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Unable to fetch Upstox portfolio.',
-      });
-    }
-  });
-
-  app.post('/api/upstox/order', async (req: Request, res: Response) => {
-    const { symbol, side, quantity, useSandbox } = req.body ?? {};
-    const meta = MARKET_UNIVERSE.find((m) => m.symbol === symbol && m.upstoxInstrumentKey);
-    if (!meta || !meta.upstoxInstrumentKey) {
-      res.status(400).json({
-        error: 'Only Upstox-supported NSE equity symbols can be routed to Upstox.',
-      });
-      return;
-    }
-
-    if (side !== 'BUY' && side !== 'SELL') {
-      res.status(400).json({ error: 'Order side must be BUY or SELL.' });
-      return;
-    }
-
-    const intQty = Number(quantity);
-    if (!Number.isInteger(intQty) || intQty < 1 || intQty > 10000) {
-      res.status(400).json({
-        error: 'Upstox requires a whole integer quantity (minimum 1 share).',
-      });
-      return;
-    }
-
-    const sandboxMode = Boolean(useSandbox);
-    let bearerToken: string | null = null;
-    if (sandboxMode) {
-      bearerToken = process.env.UPSTOX_SANDBOX_TOKEN || null;
-      if (!bearerToken) {
-        res.status(400).json({
-          error: 'UPSTOX_SANDBOX_TOKEN is not configured in Settings > Secrets.',
-        });
-        return;
-      }
-    } else {
-      const sessionId = getBearerSessionId(req);
-      const session = sessionId ? upstoxSessions.get(sessionId) : undefined;
-      bearerToken = session?.accessToken || null;
-      if (!bearerToken) {
-        res.status(401).json({
-          error: 'Connect your Upstox account first before placing live NSE orders.',
-        });
-        return;
-      }
-    }
-
-    const endpoint = sandboxMode
-      ? 'https://api-sandbox.upstox.com/v2/order/place'
-      : 'https://api.upstox.com/v2/order/place';
-
-    try {
-      const orderRes = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${bearerToken}`,
-        },
-        body: JSON.stringify({
-          quantity: intQty,
-          product: 'I',
-          validity: 'DAY',
-          price: 0,
-          tag: 'arthapulse_intraday',
-          instrument_token: meta.upstoxInstrumentKey,
-          order_type: 'MARKET',
-          transaction_type: side,
-          disclosed_quantity: 0,
-          trigger_price: 0,
-          is_amo: false,
-        }),
-      });
-
-      const orderJson = (await orderRes.json()) as {
-        status?: string;
-        data?: { order_id?: string };
-        errors?: Array<{ message?: string }>;
-      };
-
-      if (!orderRes.ok || orderJson.status === 'error') {
-        const msg = orderJson.errors?.[0]?.message || `Upstox rejected order (${orderRes.status})`;
-        res.status(orderRes.status >= 400 ? orderRes.status : 400).json({ error: msg });
-        return;
-      }
-
-      res.json({
-        orderId: orderJson.data?.order_id ?? 'submitted',
-        symbol: meta.displaySymbol,
-        side,
-        quantity: intQty,
-        environment: sandboxMode ? 'sandbox' : 'live',
-      });
-    } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Upstox order API unreachable.',
-      });
-    }
-  });
-
-  // ---------------------------------------------------------------------------
-  // Markets (Upstox NSE + Global Indices/US Stocks) & Live Financial News
-  // ---------------------------------------------------------------------------
-  app.get('/api/markets', async (req: Request, res: Response) => {
-    const sessionId = getBearerSessionId(req);
-    const session = sessionId ? upstoxSessions.get(sessionId) : undefined;
-
-    const upstoxKeys = MARKET_UNIVERSE.map((m) => m.upstoxInstrumentKey).filter(
-      (k): k is string => Boolean(k)
-    );
-
-    const [fxQuote, upstoxQuoteMap] = await Promise.all([
-      fetchYahooQuote('USDINR=X'),
-      session ? fetchUpstoxMarketQuotes(session.accessToken, upstoxKeys) : Promise.resolve(new Map()),
-    ]);
-
-    const usdInr = fxQuote?.price && fxQuote.price > 50 ? fxQuote.price : 84.5;
-
-    const results = await Promise.all(
-      MARKET_UNIVERSE.map(async (item) => {
-        // Prefer authenticated Upstox live quote for NSE equities when connected
-        if (item.upstoxInstrumentKey && upstoxQuoteMap.has(item.upstoxInstrumentKey)) {
-          const uq = upstoxQuoteMap.get(item.upstoxInstrumentKey)!;
-          return {
-            symbol: item.symbol,
-            displaySymbol: item.displaySymbol,
-            name: item.name,
-            region: item.region,
-            assetClass: item.assetClass,
-            currency: item.currency,
-            upstoxInstrumentKey: item.upstoxInstrumentKey,
-            nativePrice: Number(uq.lastPrice.toFixed(2)),
-            priceInr: Number(uq.lastPrice.toFixed(2)),
-            changePct: uq.netChangePct,
-            historyInr: buildFallbackHistory(uq.lastPrice, uq.netChangePct),
-            feedType: 'upstox' as const,
+      const translations = await Promise.all(
+        cues.map(async (c) => {
+          const mmRes = await fetch(
+            `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
+              c.text.slice(0, 450)
+            )}&langpair=en|${encodeURIComponent(targetLang)}`
+          );
+          if (!mmRes.ok) return c.text;
+          const mmJson = (await mmRes.json()) as {
+            responseData?: { translatedText?: string };
           };
-        }
-
-        const live = await fetchYahooQuote(item.symbol);
-        if (live) {
-          const nativePrice = live.price;
-          const changePct =
-            live.prevClose > 0 ? ((nativePrice - live.prevClose) / live.prevClose) * 100 : 0;
-          const priceInr = item.currency === 'USD' ? nativePrice * usdInr : nativePrice;
-          const historyInr = live.closes.map((c) => (item.currency === 'USD' ? c * usdInr : c));
-
-          return {
-            symbol: item.symbol,
-            displaySymbol: item.displaySymbol,
-            name: item.name,
-            region: item.region,
-            assetClass: item.assetClass,
-            currency: item.currency,
-            upstoxInstrumentKey: item.upstoxInstrumentKey,
-            nativePrice: Number(nativePrice.toFixed(2)),
-            priceInr: Number(priceInr.toFixed(2)),
-            changePct: Number(changePct.toFixed(2)),
-            historyInr,
-            feedType: 'live' as const,
-          };
-        }
-
-        const priceInr = item.currency === 'USD' ? item.fallbackPrice * usdInr : item.fallbackPrice;
-        return {
-          symbol: item.symbol,
-          displaySymbol: item.displaySymbol,
-          name: item.name,
-          region: item.region,
-          assetClass: item.assetClass,
-          currency: item.currency,
-          upstoxInstrumentKey: item.upstoxInstrumentKey,
-          nativePrice: item.fallbackPrice,
-          priceInr: Number(priceInr.toFixed(2)),
-          changePct: item.fallbackChangePct,
-          historyInr: buildFallbackHistory(priceInr, item.fallbackChangePct),
-          feedType: 'simulated' as const,
-        };
-      })
-    );
-
-    const hasUpstox = results.some((r) => r.feedType === 'upstox');
-    const liveCount = results.filter((r) => r.feedType === 'live' || r.feedType === 'upstox').length;
-
-    res.json({
-      usdInr: Number(usdInr.toFixed(2)),
-      feedStatus: hasUpstox ? 'upstox' : liveCount > 0 ? 'live' : 'simulated',
-      updatedAt: new Date().toISOString(),
-      assets: results,
-    });
-  });
-
-  app.get('/api/news', async (_req: Request, res: Response) => {
-    const [indiaEt, globalYahoo, globalCnbc] = await Promise.all([
-      fetchRssFeed(
-        'https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms',
-        'Economic Times',
-        'India'
-      ),
-      fetchRssFeed(
-        'https://feeds.finance.yahoo.com/rss/2.0/headline?s=%5EGSPC,NVDA,AAPL,RELIANCE.NS&region=US&lang=en-US',
-        'Yahoo Finance',
-        'Global'
-      ),
-      fetchRssFeed(
-        'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114',
-        'CNBC Markets',
-        'Global'
-      ),
-    ]);
-
-    const combined = [...indiaEt.slice(0, 5), ...globalYahoo.slice(0, 5), ...globalCnbc.slice(0, 4)];
-    if (combined.length === 0) {
-      res.status(503).json({
-        error: 'Live financial news feeds are temporarily unreachable.',
-        items: [],
-      });
-      return;
-    }
-
-    res.json({
-      updatedAt: new Date().toISOString(),
-      items: combined,
-    });
-  });
-
-  // ---------------------------------------------------------------------------
-  // Server-Side AI Analysis (Built-in Quant AI or Gemini when key is present)
-  // ---------------------------------------------------------------------------
-  app.post('/api/ai/analyze', async (req: Request, res: Response) => {
-    const {
-      capital,
-      equity,
-      cash,
-      targetAmount,
-      inRecoveryMode,
-      assets,
-      holdings,
-      news,
-    } = req.body ?? {};
-
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      // Built-in server-side Quant + Global + News AI (requires zero external API keys)
-      const assetList = Array.isArray(assets) ? assets : [];
-      const holdingList = Array.isArray(holdings) ? holdings : [];
-      const newsList = Array.isArray(news) ? news : [];
-
-      const tradable = assetList.filter(
-        (a: Record<string, unknown>) => a.assetClass !== 'Index'
-      );
-      const globalList = assetList.filter(
-        (a: Record<string, unknown>) => a.region === 'Global'
-      );
-
-      const globalAvg =
-        globalList.length > 0
-          ? globalList.reduce(
-              (s: number, a: Record<string, unknown>) => s + Number(a.changePct ?? 0),
-              0
-            ) / globalList.length
-          : 0;
-
-      let posNews = 0;
-      let negNews = 0;
-      for (const n of newsList) {
-        if (n.sentiment === 'Positive') posNews++;
-        else if (n.sentiment === 'Negative') negNews++;
-      }
-
-      const scored = [...tradable]
-        .map((a: Record<string, unknown>) => {
-          const rsi = Number(a.rsi ?? 50);
-          const mom = Number(a.momentumPct ?? 0);
-          const chg = Number(a.changePct ?? 0);
-          let score = mom * 3 + chg * 0.5;
-          if (rsi >= 32 && rsi <= 58) score += 2.5;
-          if (rsi < 32) score += 3.0;
-          if (rsi > 70) score -= 4.0;
-          return { asset: a, score };
+          return mmJson.responseData?.translatedText || c.text;
         })
-        .sort((a, b) => b.score - a.score);
+      );
+      res.json({ translations, provider: 'mymemory' });
+    } catch (err) {
+      res.status(502).json({ error: getErrorMessage(err) });
+    }
+  });
 
-      const topPick = scored[0]?.asset as Record<string, unknown> | undefined;
-      const marketBias =
-        globalAvg > 0.25 || posNews > negNews + 1
-          ? 'Bullish'
-          : globalAvg < -0.35 || negNews > posNews + 1
-          ? 'Defensive'
-          : 'Neutral';
+  // Same-origin English open-movie demo video (supports Range requests for mobile & Safari <video>)
+  app.get('/api/dub/demo-video.mp4', async (req: Request, res: Response) => {
+    try {
+      const videoBuffer = await getDemoVideoBuffer();
+      const total = videoBuffer.length;
+      const rangeHeader = req.headers.range;
 
-      let recommendedAction = 'BUY';
-      let targetSymbol = String(topPick?.displaySymbol ?? 'NHPC');
-      let confidenceNote = `Deep research selected ${targetSymbol} (RSI ${Number(topPick?.rsi ?? 48).toFixed(1)}, momentum ${Number(topPick?.momentumPct ?? 0).toFixed(2)}%) across global cues and live news.`;
+      res.setHeader('Content-Type', 'video/mp4');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
 
-      if (holdingList.length > 0) {
-        const firstHolding = holdingList[0] as Record<string, unknown>;
-        const heldAsset = assetList.find(
-          (a: Record<string, unknown>) => a.symbol === firstHolding.symbol
-        ) as Record<string, unknown> | undefined;
-        const avgBuy = Number(firstHolding.avgBuyPriceInr ?? 0);
-        const livePrice = Number(heldAsset?.priceInr ?? avgBuy);
-        const heldPnlPct = avgBuy > 0 ? ((livePrice - avgBuy) / avgBuy) * 100 : 0;
-        const heldRsi = Number(heldAsset?.rsi ?? 50);
-
-        if (heldPnlPct >= 1.1 && (heldRsi > 68 || negNews > posNews + 1)) {
-          recommendedAction = 'SELL';
-          targetSymbol = String(firstHolding.displaySymbol ?? targetSymbol);
-          confidenceNote = `Pre-sell research recommends exiting ${targetSymbol} (+${heldPnlPct.toFixed(2)}%, RSI ${heldRsi.toFixed(1)}) before momentum fades.`;
-        } else if (inRecoveryMode) {
-          recommendedAction = 'RECOVER';
-          confidenceNote = `Recovery research active: sizing conservatively into ${targetSymbol} with tighter stop-loss and profit lock toward ₹${Number(capital ?? 100).toFixed(2)}.`;
-        } else if (Number(cash ?? 0) < 10 || heldPnlPct > 0.2) {
-          recommendedAction = 'HOLD';
-          targetSymbol = String(firstHolding.displaySymbol ?? targetSymbol);
-          confidenceNote = `Pre-sell check for ${targetSymbol} (${heldPnlPct >= 0 ? '+' : ''}${heldPnlPct.toFixed(2)}%, RSI ${heldRsi.toFixed(1)}): trend intact, holding with trailing stop armed.`;
+      if (rangeHeader) {
+        const match = rangeHeader.match(/bytes=(\d+)-(\d*)/);
+        if (match) {
+          const start = Number(match[1]);
+          const end = match[2] ? Math.min(total - 1, Number(match[2])) : total - 1;
+          if (start >= total || start > end) {
+            res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+            return;
+          }
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+          res.setHeader('Content-Length', String(end - start + 1));
+          res.end(videoBuffer.subarray(start, end + 1));
+          return;
         }
-      } else if (inRecoveryMode) {
-        recommendedAction = 'RECOVER';
-        confidenceNote = `Recovery research active: sizing conservatively into ${targetSymbol} with tighter profit target to rebuild capital toward ₹${Number(capital ?? 100).toFixed(2)}.`;
       }
 
-      res.json({
-        engine: 'Built-in Deep Research AI',
-        marketBias,
-        recommendedAction,
-        targetSymbol,
-        globalCue: `Global markets average ${globalAvg >= 0 ? '+' : ''}${globalAvg.toFixed(2)}% across S&P 500, NASDAQ, US equities, and Gold.`,
-        newsImpact:
-          newsList.length > 0
-            ? `Deep-scanned ${newsList.length} live headlines (${posNews} positive, ${negNews} negative) before entry/exit check.`
-            : 'Using live price trend, volatility, and RSI structure across NSE & Global feeds.',
-        confidenceNote,
-        riskNote: 'Pre-buy and pre-sell checks, trailing profit lock, and stop-loss guardrails stay active on every trade.',
+      res.setHeader('Content-Length', String(total));
+      res.end(videoBuffer);
+    } catch (err) {
+      res.status(502).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  // Full-clip AI dubbing (optional Cloud Gemini AI mode)
+  app.post('/api/dub/full-video', async (req: Request, res: Response) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        error: 'GEMINI_API_KEY is not configured in Settings > Secrets.',
       });
       return;
     }
 
+    const sourceType = req.body?.sourceType === 'upload' ? 'upload' : 'demo';
+    const langCode =
+      typeof req.body?.targetLang === 'string' && LANGUAGE_LABELS[req.body.targetLang]
+        ? req.body.targetLang
+        : 'hi';
+    const rawVoice = typeof req.body?.voiceName === 'string' ? req.body.voiceName : 'Kore';
+    const voiceName = ALLOWED_VOICES.has(rawVoice) ? rawVoice : 'Kore';
+
+    let mediaBase64 = '';
+    let mediaMimeType = 'video/mp4';
+
     try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
-      });
+      if (sourceType === 'upload') {
+        const uploadedBase64 =
+          typeof req.body?.videoBase64 === 'string' ? req.body.videoBase64 : '';
+        const uploadedMime =
+          typeof req.body?.mimeType === 'string' ? req.body.mimeType : 'video/mp4';
+        if (!uploadedBase64) {
+          res.status(400).json({ error: 'No uploaded video data received.' });
+          return;
+        }
+        if (!uploadedMime.startsWith('video/') && !uploadedMime.startsWith('audio/')) {
+          res.status(400).json({ error: 'Unsupported media MIME type.' });
+          return;
+        }
+        mediaBase64 = uploadedBase64;
+        mediaMimeType = uploadedMime;
+      } else {
+        const videoBuffer = await getDemoVideoBuffer();
+        mediaBase64 = videoBuffer.toString('base64');
+        mediaMimeType = 'video/mp4';
+      }
 
-      const indianSnapshot = Array.isArray(assets)
-        ? assets
-            .filter((a: Record<string, unknown>) => a.region === 'India')
-            .map((a: Record<string, unknown>) => ({
-              symbol: a.displaySymbol,
-              priceInr: a.priceInr,
-              changePct: a.changePct,
-              rsi: a.rsi,
-              momentumPct: a.momentumPct,
-            }))
-        : [];
-
-      const globalSnapshot = Array.isArray(assets)
-        ? assets
-            .filter((a: Record<string, unknown>) => a.region === 'Global')
-            .map((a: Record<string, unknown>) => ({
-              symbol: a.displaySymbol,
-              assetClass: a.assetClass,
-              priceInr: a.priceInr,
-              changePct: a.changePct,
-              rsi: a.rsi,
-            }))
-        : [];
-
-      const headlines = Array.isArray(news)
-        ? news.slice(0, 8).map((n: Record<string, unknown>) => `[${n.region}/${n.sentiment}] ${n.title}`)
-        : [];
-
-      const prompt = `You are an autonomous intraday stock analyst evaluating NSE India stocks, Global indices/US stocks, and live market news.
-Portfolio Wallet State:
-- Starting Wallet Capital: ₹${Number(capital ?? 100).toFixed(2)}
-- Current Equity: ₹${Number(equity ?? 100).toFixed(2)}
-- Available Cash: ₹${Number(cash ?? 100).toFixed(2)}
-- Evening Target: ₹${Number(targetAmount ?? 105).toFixed(2)}
-- Recovery Mode Active: ${Boolean(inRecoveryMode)}
-- Open Holdings: ${JSON.stringify(holdings ?? [])}
-
-Indian Stocks (NSE): ${JSON.stringify(indianSnapshot)}
-Global Markets (Indices/US/Gold): ${JSON.stringify(globalSnapshot)}
-Latest Market News Headlines: ${JSON.stringify(headlines)}
-
-Decide the best disciplined intraday action (BUY, SELL, HOLD, or RECOVER) based on global market trend, news sentiment, and stock technicals (RSI & momentum). Keep recommendations honest—never promise guaranteed profits.`;
-
-      const response = await ai.models.generateContent({
+      const targetLanguageDesc = LANGUAGE_LABELS[langCode];
+      const analysisResponse = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
-        contents: prompt,
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: mediaMimeType,
+                data: mediaBase64,
+              },
+            },
+            {
+              text: `Listen carefully to the spoken dialogue in this video from start to finish.
+Extract every spoken line with accurate timestamps (startSec and endSec in seconds) and translate each line into ${targetLanguageDesc} so it sounds natural when dubbed aloud as cinema voiceover and fits comfortably within the timing of each line.
+Do NOT invent lines that are not spoken. Return strictly JSON matching the schema.`,
+            },
+          ],
+        },
         config: {
-          systemInstruction:
-            'You are a disciplined intraday stock, global macro, and news analyst. Output strictly valid JSON matching the schema.',
           responseMimeType: 'application/json',
           responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              marketBias: {
-                type: Type.STRING,
-                description: 'One of: Bullish, Neutral, Defensive',
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                startSec: { type: Type.NUMBER },
+                endSec: { type: Type.NUMBER },
+                originalText: { type: Type.STRING },
+                translatedText: { type: Type.STRING },
               },
-              recommendedAction: {
-                type: Type.STRING,
-                description: 'One of: BUY, SELL, HOLD, RECOVER',
-              },
-              targetSymbol: {
-                type: Type.STRING,
-                description: 'Ticker displaySymbol from Indian or Global snapshot, e.g. NHPC, RELIANCE, NVDA',
-              },
-              globalCue: {
-                type: Type.STRING,
-                description: '1 short sentence summarizing global market direction (S&P 500, NASDAQ, Gold).',
-              },
-              newsImpact: {
-                type: Type.STRING,
-                description: '1 short sentence summarizing how latest news headlines affect the stock pick.',
-              },
-              confidenceNote: {
-                type: Type.STRING,
-                description: '2 short sentences in clear Hinglish/English explaining the entry or exit setup.',
-              },
-              riskNote: {
-                type: Type.STRING,
-                description: '1 short sentence explaining stop-loss or recovery protection.',
-              },
+              required: ['startSec', 'endSec', 'originalText', 'translatedText'],
             },
           },
         },
       });
 
-      const text = (response.text ?? '{}').trim();
-      const parsed = JSON.parse(text);
-      res.json({ ...parsed, engine: 'Gemini AI' });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to analyze market with Gemini API.';
-      res.status(500).json({ error: message });
+      const rawJson = (analysisResponse.text ?? '[]').trim();
+      const parsedSegments = JSON.parse(rawJson) as Array<{
+        startSec: number;
+        endSec: number;
+        originalText: string;
+        translatedText: string;
+      }>;
+
+      const cleanSegments = parsedSegments
+        .filter(
+          (s) =>
+            s &&
+            typeof s.startSec === 'number' &&
+            typeof s.translatedText === 'string' &&
+            s.translatedText.trim().length > 0
+        )
+        .slice(0, 20);
+
+      if (cleanSegments.length === 0) {
+        res.status(422).json({
+          error: 'No spoken dialogue was detected in this video clip to dub.',
+        });
+        return;
+      }
+
+      const dubbedSegments = await Promise.all(
+        cleanSegments.map(async (seg) => {
+          const ttsResp = await ttsAi.models.generateContent({
+            model: 'gemini-3.8-flash-lite-tts',
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: seg.translatedText,
+                    speechMetadata: {
+                      style: 'Expressive cinema voiceover actor matching dramatic film pacing',
+                    },
+                  },
+                ],
+              },
+            ],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
+                },
+              },
+            },
+          });
+
+          const audioBase64 = ttsResp.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data ?? '';
+          return {
+            startSec: Number(seg.startSec.toFixed(2)),
+            endSec: Number((seg.endSec || seg.startSec + 3).toFixed(2)),
+            originalText: seg.originalText,
+            translatedText: seg.translatedText,
+            audioBase64,
+          };
+        })
+      );
+
+      res.json({
+        targetLang: langCode,
+        voiceName,
+        segments: dubbedSegments.filter((s) => s.audioBase64.length > 0),
+      });
+    } catch (err) {
+      res.status(500).json({ error: getErrorMessage(err) });
     }
   });
 
@@ -1073,8 +752,450 @@ Decide the best disciplined intraday action (BUY, SELL, HOLD, or RECOVER) based 
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ArthaPulse server listening on http://0.0.0.0:${PORT}`);
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+  const partyWss = new WebSocketServer({ noServer: true });
+
+  const MAX_PARTY_SIZE = 10;
+  const MEMBER_COLORS = [
+    '#f43f5e',
+    '#38bdf8',
+    '#34d399',
+    '#fbbf24',
+    '#a78bfa',
+    '#fb7185',
+    '#2dd4bf',
+    '#f97316',
+    '#60a5fa',
+    '#c084fc',
+  ];
+
+  interface PartyMemberRecord {
+    peerId: string;
+    name: string;
+    color: string;
+    micEnabled: boolean;
+    camEnabled: boolean;
+    joinedAt: number;
+    ws: WebSocket;
+  }
+
+  interface PartyChatMessage {
+    id: string;
+    peerId: string;
+    senderName: string;
+    senderColor: string;
+    text: string;
+    createdAt: number;
+  }
+
+  interface PartyRoomState {
+    roomId: string;
+    videoId: string;
+    videoTitle: string;
+    embedUrl: string;
+    kind: 'video' | 'iframe';
+    isPlaying: boolean;
+    currentTime: number;
+    updatedAt: number;
+    members: Map<string, PartyMemberRecord>;
+    messages: PartyChatMessage[];
+  }
+
+  const partyRooms = new Map<string, PartyRoomState>();
+
+  function sanitizeRoomCode(raw: string): string {
+    const cleaned = raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+    return cleaned.length >= 4 ? cleaned : 'PARTY1';
+  }
+
+  function serializeMembers(room: PartyRoomState) {
+    return Array.from(room.members.values()).map((m) => ({
+      peerId: m.peerId,
+      name: m.name,
+      color: m.color,
+      micEnabled: m.micEnabled,
+      camEnabled: m.camEnabled,
+      joinedAt: m.joinedAt,
+    }));
+  }
+
+  function getDriftedTime(room: PartyRoomState): number {
+    if (!room.isPlaying) return room.currentTime;
+    return Number((room.currentTime + Math.max(0, (Date.now() - room.updatedAt) / 1000)).toFixed(2));
+  }
+
+  function broadcastToRoom(room: PartyRoomState, payload: unknown, excludePeerId?: string) {
+    const encoded = JSON.stringify(payload);
+    for (const member of room.members.values()) {
+      if (excludePeerId && member.peerId === excludePeerId) continue;
+      if (member.ws.readyState === member.ws.OPEN) {
+        member.ws.send(encoded);
+      }
+    }
+  }
+
+  server.on('upgrade', (request, socket, head) => {
+    const reqUrl = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
+    if (reqUrl.pathname === '/ws/live-dub') {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+    } else if (reqUrl.pathname === '/ws/watch-party') {
+      partyWss.handleUpgrade(request, socket, head, (ws) => {
+        partyWss.emit('connection', ws, request);
+      });
+    }
+  });
+
+  partyWss.on('connection', (ws: WebSocket) => {
+    let joinedRoom: PartyRoomState | null = null;
+    let myPeerId = '';
+
+    ws.on('message', (raw) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      const type = typeof msg.type === 'string' ? msg.type : '';
+
+      if (type === 'party:join') {
+        const roomId = sanitizeRoomCode(typeof msg.roomId === 'string' ? msg.roomId : 'PARTY1');
+        const requestedPeerId =
+          typeof msg.peerId === 'string' && msg.peerId.trim()
+            ? msg.peerId.trim().slice(0, 32)
+            : `peer-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const rawName = typeof msg.name === 'string' ? msg.name.trim().slice(0, 24) : '';
+        const cleanName = rawName || 'Guest';
+
+        let room = partyRooms.get(roomId);
+        if (!room) {
+          const snap = (msg.videoSnapshot ?? {}) as {
+            videoId?: string;
+            videoTitle?: string;
+            embedUrl?: string;
+            kind?: 'video' | 'iframe';
+          };
+          room = {
+            roomId,
+            videoId: typeof snap.videoId === 'string' ? snap.videoId : 'open-sintel',
+            videoTitle: typeof snap.videoTitle === 'string' ? snap.videoTitle : 'Sintel',
+            embedUrl:
+              typeof snap.embedUrl === 'string' && snap.embedUrl
+                ? snap.embedUrl
+                : '/api/dub/demo-video.mp4',
+            kind: snap.kind === 'iframe' ? 'iframe' : 'video',
+            isPlaying: false,
+            currentTime: 0,
+            updatedAt: Date.now(),
+            members: new Map(),
+            messages: [],
+          };
+          partyRooms.set(roomId, room);
+        }
+
+        if (!room.members.has(requestedPeerId) && room.members.size >= MAX_PARTY_SIZE) {
+          ws.send(
+            JSON.stringify({
+              type: 'party:error',
+              error: `Room ${roomId} is full (max ${MAX_PARTY_SIZE} people).`,
+            })
+          );
+          return;
+        }
+
+        // Clean up previous room if switching rooms
+        if (joinedRoom && joinedRoom.roomId !== roomId && myPeerId) {
+          joinedRoom.members.delete(myPeerId);
+          broadcastToRoom(joinedRoom, {
+            type: 'party:presence',
+            members: serializeMembers(joinedRoom),
+          });
+        }
+
+        myPeerId = requestedPeerId;
+        joinedRoom = room;
+        const color = MEMBER_COLORS[room.members.size % MEMBER_COLORS.length];
+        const memberRecord: PartyMemberRecord = {
+          peerId: myPeerId,
+          name: cleanName,
+          color,
+          micEnabled: Boolean(msg.micEnabled),
+          camEnabled: Boolean(msg.camEnabled),
+          joinedAt: Date.now(),
+          ws,
+        };
+        room.members.set(myPeerId, memberRecord);
+
+        // Send authoritative full state to joining/reconnecting peer
+        ws.send(
+          JSON.stringify({
+            type: 'party:state',
+            roomId: room.roomId,
+            peerId: myPeerId,
+            videoId: room.videoId,
+            videoTitle: room.videoTitle,
+            embedUrl: room.embedUrl,
+            kind: room.kind,
+            isPlaying: room.isPlaying,
+            currentTime: getDriftedTime(room),
+            members: serializeMembers(room),
+            messages: room.messages,
+          })
+        );
+
+        broadcastToRoom(
+          room,
+          {
+            type: 'party:presence',
+            members: serializeMembers(room),
+          },
+          myPeerId
+        );
+        return;
+      }
+
+      if (!joinedRoom || !myPeerId) return;
+      const room = joinedRoom;
+      const sender = room.members.get(myPeerId);
+      if (!sender) return;
+
+      if (type === 'video:sync') {
+        if (typeof msg.videoId === 'string' && typeof msg.embedUrl === 'string') {
+          room.videoId = msg.videoId;
+          room.videoTitle =
+            typeof msg.videoTitle === 'string' ? msg.videoTitle : room.videoTitle;
+          room.embedUrl = msg.embedUrl;
+          room.kind = msg.kind === 'iframe' ? 'iframe' : 'video';
+        }
+        if (typeof msg.isPlaying === 'boolean') {
+          room.isPlaying = msg.isPlaying;
+        }
+        if (typeof msg.currentTime === 'number' && Number.isFinite(msg.currentTime)) {
+          room.currentTime = Math.max(0, msg.currentTime);
+        }
+        room.updatedAt = Date.now();
+
+        broadcastToRoom(
+          room,
+          {
+            type: 'video:sync',
+            byName: sender.name,
+            videoId: room.videoId,
+            videoTitle: room.videoTitle,
+            embedUrl: room.embedUrl,
+            kind: room.kind,
+            isPlaying: room.isPlaying,
+            currentTime: room.currentTime,
+          },
+          myPeerId
+        );
+        return;
+      }
+
+      if (type === 'chat:send') {
+        const text = typeof msg.text === 'string' ? msg.text.trim().slice(0, 500) : '';
+        const id =
+          typeof msg.id === 'string' && msg.id
+            ? msg.id
+            : `msg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        if (!text) return;
+        if (room.messages.some((m) => m.id === id)) return;
+
+        const chatMsg: PartyChatMessage = {
+          id,
+          peerId: myPeerId,
+          senderName: sender.name,
+          senderColor: sender.color,
+          text,
+          createdAt: Date.now(),
+        };
+        room.messages.push(chatMsg);
+        if (room.messages.length > 80) {
+          room.messages.splice(0, room.messages.length - 80);
+        }
+
+        broadcastToRoom(room, {
+          type: 'chat:message',
+          message: chatMsg,
+        });
+        return;
+      }
+
+      if (type === 'chat:typing') {
+        broadcastToRoom(
+          room,
+          {
+            type: 'chat:typing',
+            peerId: myPeerId,
+            name: sender.name,
+            isTyping: Boolean(msg.isTyping),
+          },
+          myPeerId
+        );
+        return;
+      }
+
+      if (type === 'voice:state' || type === 'media:state') {
+        if (typeof msg.micEnabled === 'boolean') sender.micEnabled = msg.micEnabled;
+        if (typeof msg.camEnabled === 'boolean') sender.camEnabled = msg.camEnabled;
+        broadcastToRoom(room, {
+          type: 'party:presence',
+          members: serializeMembers(room),
+        });
+        return;
+      }
+
+      if (type === 'rtc:signal') {
+        const targetPeerId = typeof msg.targetPeerId === 'string' ? msg.targetPeerId : '';
+        const target = room.members.get(targetPeerId);
+        if (target && target.ws.readyState === target.ws.OPEN) {
+          target.ws.send(
+            JSON.stringify({
+              type: 'rtc:signal',
+              fromPeerId: myPeerId,
+              signalType: msg.signalType,
+              payload: msg.payload,
+            })
+          );
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      if (!joinedRoom || !myPeerId) return;
+      joinedRoom.members.delete(myPeerId);
+      if (joinedRoom.members.size === 0) {
+        partyRooms.delete(joinedRoom.roomId);
+      } else {
+        broadcastToRoom(joinedRoom, {
+          type: 'party:presence',
+          members: serializeMembers(joinedRoom),
+        });
+      }
+    });
+  });
+
+  wss.on('connection', async (clientWs: WebSocket, req) => {
+    if (!process.env.GEMINI_API_KEY) {
+      clientWs.send(
+        JSON.stringify({
+          error: 'GEMINI_API_KEY is not configured in Settings > Secrets.',
+        })
+      );
+      clientWs.close();
+      return;
+    }
+
+    const reqUrl = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+    const langParam = reqUrl.searchParams.get('lang') ?? 'hi';
+    const voiceParam = reqUrl.searchParams.get('voice') ?? 'mirror';
+    const targetLanguageCode = LANGUAGE_LABELS[langParam] ? langParam : 'hi';
+    const usePresetVoice = voiceParam !== 'mirror' && ALLOWED_VOICES.has(voiceParam);
+
+    let session: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
+    let isClosed = false;
+
+    try {
+      session = await liveAi.live.connect({
+        model: 'gemini-4-live-translate',
+        config: {
+          responseModalities: [Modality.AUDIO],
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          translationConfig: {
+            targetLanguageCode,
+            echoTargetLanguage: false,
+          },
+          ...(usePresetVoice
+            ? {
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName: voiceParam },
+                  },
+                },
+              }
+            : {}),
+        },
+        callbacks: {
+          onopen: () => {
+            if (!isClosed && clientWs.readyState === clientWs.OPEN) {
+              clientWs.send(JSON.stringify({ ready: true }));
+            }
+          },
+          onmessage: (message: LiveServerMessage) => {
+            if (isClosed || clientWs.readyState !== clientWs.OPEN) return;
+            const content = message.serverContent;
+            if (content?.inputTranscription?.text) {
+              clientWs.send(
+                JSON.stringify({ inputTranscript: content.inputTranscription.text })
+              );
+            }
+            if (content?.outputTranscription?.text) {
+              clientWs.send(
+                JSON.stringify({ outputTranscript: content.outputTranscription.text })
+              );
+            }
+            for (const part of content?.modelTurn?.parts ?? []) {
+              if (part.inlineData?.data) {
+                clientWs.send(JSON.stringify({ audio: part.inlineData.data }));
+              }
+            }
+          },
+          onerror: (err) => {
+            if (!isClosed && clientWs.readyState === clientWs.OPEN) {
+              clientWs.send(
+                JSON.stringify({
+                  error: err?.message || 'Gemini Live translation connection error.',
+                })
+              );
+            }
+          },
+          onclose: () => {
+            if (!isClosed && clientWs.readyState === clientWs.OPEN) {
+              clientWs.send(JSON.stringify({ closed: true }));
+              clientWs.close();
+            }
+          },
+        },
+      });
+    } catch (err) {
+      if (clientWs.readyState === clientWs.OPEN) {
+        clientWs.send(JSON.stringify({ error: getErrorMessage(err) }));
+        clientWs.close();
+      }
+      return;
+    }
+
+    clientWs.on('message', (raw) => {
+      if (!session || isClosed) return;
+      try {
+        const msg = JSON.parse(raw.toString()) as { audio?: string };
+        if (typeof msg.audio === 'string' && msg.audio.length > 0) {
+          session.sendRealtimeInput({
+            audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
+          });
+        }
+      } catch {
+        // Ignore malformed client audio frame
+      }
+    });
+
+    clientWs.on('close', () => {
+      isClosed = true;
+      try {
+        session?.close();
+      } catch {
+        // Ignore cleanup errors
+      }
+    });
+  });
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

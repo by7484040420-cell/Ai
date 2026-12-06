@@ -1,0 +1,75 @@
+export type VideoCategory =
+  | 'Sci-Fi'
+  | 'Animation'
+  | 'Documentary'
+  | 'Series'
+  | 'Classic'
+  | 'Custom';
+
+export interface EmbedServer {
+  id: string;
+  label: string;
+  embedUrl: string;
+  sourceUrl: string;
+  sourceHost: string;
+  kind: 'iframe' | 'video';
+  quality?: string;
+}
+
+export interface DownloadOption {
+  id: string;
+  label: string;
+  quality: string;
+  format: string;
+  size?: string;
+  url: string;
+  license: string;
+}
+
+export interface VideoItem {
+  id: string;
+  title: string;
+  year: string;
+  imdbId?: string;
+  rating?: string;
+  director?: string;
+  cast?: string;
+  category: VideoCategory;
+  duration: string;
+  channel: string;
+  servers: EmbedServer[];
+  downloads: DownloadOption[];
+  srtUrl?: string;
+  posterUrl?: string;
+  fallbackGradient: string;
+  description: string;
+  addedAt: string;
+  published: boolean;
+  featured?: boolean;
+  isCustom?: boolean;
+  isUnavailable?: boolean;
+}
+
+export interface PortableFeed {
+  version: 2;
+  feedTitle: string;
+  exportedAt: string;
+  items: VideoItem[];
+}
+
+export interface MetadataSearchResult {
+  source: 'OMDb (IMDb)' | 'TMDb' | 'TVmaze (IMDb)' | 'Internet Archive';
+  title: string;
+  year: string;
+  imdbId?: string;
+  rating?: string;
+  duration: string;
+  director?: string;
+  cast?: string;
+  category: VideoCategory;
+  description: string;
+  posterUrl?: string;
+  srtUrl?: string;
+  suggestedServers: EmbedServer[];
+  suggestedDownloads: DownloadOption[];
+}
