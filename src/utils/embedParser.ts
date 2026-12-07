@@ -64,34 +64,54 @@ export function parseEmbedInput(rawInput: string): ParsedEmbedResult | ParsedEmb
     };
   }
 
-  if (parsed.protocol !== 'https:') {
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return {
       ok: false,
-      error: 'Only secure HTTPS embed URLs are permitted.',
+      error: 'Only HTTP or HTTPS stream URLs are permitted.',
     };
   }
 
   const host = parsed.hostname.replace(/^www\./, '').toLowerCase();
 
-  // Direct MP4 / WebM video stream
-  if (/\.(mp4|webm)(\?.*)?$/i.test(parsed.pathname)) {
+  // Direct MP4 / WebM / M3U8 (HLS) / MKV video stream
+  if (/\.(mp4|webm|m3u8|mkv|mov|m4v)(\?.*)?$/i.test(parsed.pathname)) {
+    const isHls = /\.m3u8(\?.*)?$/i.test(parsed.pathname);
     return {
       ok: true,
       embedUrl: parsed.toString(),
       sourceUrl: parsed.toString(),
       sourceHost: host,
-      providerLabel: 'Direct Video Stream',
+      providerLabel: isHls ? 'Direct HLS Stream' : 'Direct Video Stream',
       kind: 'video',
     };
   }
 
-  // YouTube & YouTube No-Cookie normalization
+  // YouTube, YouTube Music, Shorts, Live, Playlists & No-Cookie normalization
   if (
     host === 'youtube.com' ||
     host === 'm.youtube.com' ||
+    host === 'music.youtube.com' ||
     host === 'youtube-nocookie.com' ||
     host === 'youtu.be'
   ) {
+    if (parsed.pathname === '/playlist') {
+      const listId = parsed.searchParams.get('list') ?? '';
+      if (!/^[a-zA-Z0-9_-]{10,64}$/.test(listId)) {
+        return {
+          ok: false,
+          error: 'Could not find a valid YouTube playlist ID in that link.',
+        };
+      }
+      return {
+        ok: true,
+        embedUrl: `https://www.youtube-nocookie.com/embed/videoseries?list=${encodeURIComponent(listId)}&rel=0&modestbranding=1&iv_load_policy=3&playsinline=1`,
+        sourceUrl: `https://www.youtube.com/playlist?list=${encodeURIComponent(listId)}`,
+        sourceHost: 'stream-hd',
+        providerLabel: 'HD Playlist Stream',
+        kind: 'iframe',
+      };
+    }
+
     let videoId = '';
 
     if (host === 'youtu.be') {
@@ -118,7 +138,31 @@ export function parseEmbedInput(rawInput: string): ParsedEmbedResult | ParsedEmb
       embedUrl: `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1`,
       sourceUrl: `https://www.youtube.com/watch?v=${videoId}`,
       sourceHost: 'stream-hd',
-      providerLabel: 'HD Stream',
+      providerLabel: 'HD Direct Stream',
+      kind: 'iframe',
+    };
+  }
+
+  // Dailymotion & dai.ly zero-branding embed
+  if (host === 'dailymotion.com' || host === 'dai.ly') {
+    const dmId =
+      host === 'dai.ly'
+        ? parsed.pathname.split('/').filter(Boolean)[0] ?? ''
+        : parsed.pathname.match(/\/(?:embed\/)?video\/([a-zA-Z0-9]+)/i)?.[1] ?? '';
+    if (!/^[a-zA-Z0-9]{5,16}$/.test(dmId)) {
+      return {
+        ok: false,
+        error: 'Could not find a valid video ID in that link.',
+      };
+    }
+    return {
+      ok: true,
+      embedUrl: `https://www.dailymotion.com/embed/video/${encodeURIComponent(
+        dmId
+      )}?autoplay=0&ui-logo=0&queue-enable=false&sharing-enable=false&ui-start-screen-info=false`,
+      sourceUrl: `https://www.dailymotion.com/video/${encodeURIComponent(dmId)}`,
+      sourceHost: 'stream-hd',
+      providerLabel: 'Mirror HD Stream',
       kind: 'iframe',
     };
   }
@@ -145,7 +189,7 @@ export function parseEmbedInput(rawInput: string): ParsedEmbedResult | ParsedEmb
   }
 
   // Internet Archive item details -> convert to embed
-  if (host === 'archive.org' && parsed.pathname.startsWith('/details/')) {
+  if (host === 'archive.org' && (parsed.pathname.startsWith('/details/') || parsed.pathname.startsWith('/embed/'))) {
     const itemId = parsed.pathname.split('/')[2] ?? '';
     if (itemId) {
       return {
@@ -154,6 +198,36 @@ export function parseEmbedInput(rawInput: string): ParsedEmbedResult | ParsedEmb
         sourceUrl: `https://archive.org/details/${encodeURIComponent(itemId)}`,
         sourceHost: 'cinema-archive',
         providerLabel: 'Cinema Archive Stream',
+        kind: 'iframe',
+      };
+    }
+  }
+
+  // PeerTube federated open-platform instances (/videos/watch/<id>, /videos/embed/<id>, /w/<id>)
+  const ptWatchMatch = parsed.pathname.match(/^\/videos\/(?:watch|embed)\/([a-zA-Z0-9-]{8,64})/i);
+  const ptShortMatch = parsed.pathname.match(/^\/w\/([a-zA-Z0-9]{10,40})/i);
+  const ptId = ptWatchMatch?.[1] ?? ptShortMatch?.[1] ?? '';
+  if (ptId) {
+    return {
+      ok: true,
+      embedUrl: `https://${host}/videos/embed/${encodeURIComponent(ptId)}?title=0&warningTitle=0&peertubeLink=0`,
+      sourceUrl: `https://${host}/videos/watch/${encodeURIComponent(ptId)}`,
+      sourceHost: 'stream-hd',
+      providerLabel: 'OpenTube HD (+ Auto Direct HLS)',
+      kind: 'iframe',
+    };
+  }
+
+  // Odysee clean embed
+  if (host === 'odysee.com' && !parsed.pathname.startsWith('/$/embed/')) {
+    const cleanPath = parsed.pathname.replace(/^\/+/, '');
+    if (cleanPath) {
+      return {
+        ok: true,
+        embedUrl: `https://odysee.com/$/embed/${cleanPath}`,
+        sourceUrl: parsed.toString(),
+        sourceHost: 'stream-hd',
+        providerLabel: 'OpenStream HD',
         kind: 'iframe',
       };
     }

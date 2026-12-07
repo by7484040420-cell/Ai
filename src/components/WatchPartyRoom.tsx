@@ -47,6 +47,7 @@ import {
 } from '../utils/onDeviceDub.ts';
 import { CleanCinemaFrame } from './CleanCinemaFrame.tsx';
 import { apiUrl, resolveMediaUrl, wsUrl } from '../utils/appRuntime.ts';
+import { isHlsStreamUrl, useHlsVideo } from '../utils/useHlsVideo.ts';
 
 function formatClockTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -849,6 +850,48 @@ export function WatchPartyRoom({
     setSyncNotice(
       `Loaded ${parsed.kind === 'video' ? 'ad-free Direct Stream' : 'Embed Stream'} for everyone.`
     );
+
+    if (parsed.kind === 'iframe') {
+      void (async () => {
+        try {
+          const params = new URLSearchParams();
+          params.set('url', parsed.sourceUrl);
+          if (customTitleInput.trim()) params.set('title', customTitleInput.trim());
+          const res = await fetch(apiUrl(`/api/stream/resolve?${params.toString()}`));
+          if (!res.ok) return;
+          const data = (await res.json()) as {
+            embedAllowed?: boolean;
+            title?: string;
+            directServers?: Array<{ embedUrl: string; kind: 'video' | 'iframe' }>;
+            backupServers?: Array<{ embedUrl: string; kind: 'video' | 'iframe' }>;
+          };
+          const resolvedTitle = data.title || nextTitle;
+          if (data.title && !customTitleInput.trim()) {
+            setRoomVideoTitle(data.title);
+          }
+          const upgrade =
+            data.directServers?.[0] ??
+            (data.embedAllowed === false ? data.backupServers?.[0] : undefined);
+          if (upgrade) {
+            setRoomEmbedUrl(upgrade.embedUrl);
+            setRoomKind(upgrade.kind);
+            emitVideoSync(false, 0, {
+              videoId: customId,
+              videoTitle: resolvedTitle,
+              embedUrl: upgrade.embedUrl,
+              kind: upgrade.kind,
+            });
+            setSyncNotice(
+              upgrade.kind === 'video'
+                ? 'Switched Watch Party to ad-free Direct HLS/MP4 Stream.'
+                : 'Primary YouTube embed restricted — switched Watch Party to Backup Mirror.'
+            );
+          }
+        } catch {
+          // Keep initial stream active
+        }
+      })();
+    }
   };
 
   const handleUploadPartyVideo = (file: File | undefined) => {
@@ -1356,10 +1399,15 @@ export function WatchPartyRoom({
               >
                 {roomKind === 'video' ? (
                   <>
+                    <RoomHlsBinder
+                      videoRef={videoRef}
+                      streamUrl={resolveMediaUrl(roomEmbedUrl)}
+                      enabled={roomKind === 'video'}
+                    />
                     <video
                       ref={videoRef}
                       key={roomEmbedUrl}
-                      src={resolveMediaUrl(roomEmbedUrl)}
+                      src={isHlsStreamUrl(resolveMediaUrl(roomEmbedUrl)) ? undefined : resolveMediaUrl(roomEmbedUrl)}
                       preload={dataSaver ? 'metadata' : 'auto'}
                       controls={!isFullDisplay}
                       controlsList="nodownload nofullscreen"
@@ -2351,4 +2399,17 @@ function CallParticipantTile({
       </div>
     </div>
   );
+}
+
+function RoomHlsBinder({
+  videoRef,
+  streamUrl,
+  enabled,
+}: {
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+  streamUrl: string;
+  enabled: boolean;
+}) {
+  useHlsVideo(videoRef, streamUrl, enabled);
+  return null;
 }

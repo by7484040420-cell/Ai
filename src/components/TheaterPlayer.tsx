@@ -1,22 +1,25 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Bookmark,
   Download,
   FileText,
   Languages,
+  Link2,
   Loader2,
   Play,
   RefreshCw,
   Server,
+  ShieldCheck,
   Star,
   Users,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import type { VideoItem } from '../types/video.ts';
+import type { EmbedServer, VideoItem } from '../types/video.ts';
 import { CleanCinemaFrame } from './CleanCinemaFrame.tsx';
+import { VideoCard } from './VideoCard.tsx';
 import {
   computeLipSyncRate,
   DEMO_SINTEL_CUES,
@@ -31,29 +34,81 @@ import {
 } from '../utils/onDeviceDub.ts';
 import { apiUrl, resolveMediaUrl } from '../utils/appRuntime.ts';
 import { getCleanServerLabel, sanitizeDisplayTitle } from '../utils/brandSanitizer.ts';
+import { parseEmbedInput } from '../utils/embedParser.ts';
+import { isHlsStreamUrl, useHlsVideo } from '../utils/useHlsVideo.ts';
 
 interface TheaterPlayerProps {
   video: VideoItem;
   isSaved: boolean;
   dataSaver?: boolean;
-  onToggleSave: (id: string) => void;
+  relatedCatalog?: VideoItem[];
+  watchlistIds?: string[];
+  onToggleSave: (id: string, item?: VideoItem) => void;
   onToggleUnavailable: (id: string) => void;
   onOpenAiDub: (video: VideoItem) => void;
   onStartWatchParty: (video: VideoItem) => void;
+  onPlayVideo?: (video: VideoItem) => void;
   onClose: () => void;
+}
+
+const RELATED_STOP_WORDS = new Set([
+  'full',
+  'movie',
+  'official',
+  'video',
+  'song',
+  'songs',
+  'hindi',
+  'dubbed',
+  'hd',
+  '4k',
+  'new',
+  'latest',
+  'jukebox',
+  'live',
+  'series',
+  'web',
+  'season',
+]);
+
+function getRelatedHeading(category: string): string {
+  const lower = category.toLowerCase();
+  if (lower.includes('song')) return 'Up Next · Related Songs';
+  if (lower === 'series') return 'Up Next · Similar Web Series & Episodes';
+  if (lower.includes('cricket')) return 'Related Live Cricket & Match Highlights';
+  if (lower === 'live news') return 'Related 24x7 Live News Bulletins';
+  if (lower === 'animation') return 'Up Next · Related Hindi Anime & Cartoons';
+  return 'More Like This · Similar Movies';
 }
 
 export function TheaterPlayer({
   video,
   isSaved,
   dataSaver = false,
+  relatedCatalog = [],
+  watchlistIds = [],
   onToggleSave,
   onToggleUnavailable,
   onOpenAiDub,
   onStartWatchParty,
+  onPlayVideo,
   onClose,
 }: TheaterPlayerProps) {
   const [selectedServerId, setSelectedServerId] = useState<string>(video.servers[0]?.id ?? '');
+  const [resolvedServers, setResolvedServers] = useState<EmbedServer[]>([]);
+  const [embedBlocked, setEmbedBlocked] = useState(false);
+  const [resolvingMirror, setResolvingMirror] = useState(false);
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
+  const [proxyFallbackUrl, setProxyFallbackUrl] = useState<string | null>(null);
+  const [showDirectInput, setShowDirectInput] = useState(false);
+  const [customDirectUrl, setCustomDirectUrl] = useState('');
+  const [customDirectError, setCustomDirectError] = useState<string | null>(null);
+
+  // YouTube-style live related items + Autoplay Next
+  const [remoteRelated, setRemoteRelated] = useState<VideoItem[]>([]);
+  const [relatedLoading, setRelatedLoading] = useState(false);
+  const [autoPlayNext, setAutoPlayNext] = useState(true);
+
   const [selectedLang, setSelectedLang] = useState('en');
   const [lipMatchEnabled, setLipMatchEnabled] = useState(true);
   const [duckOriginal, setDuckOriginal] = useState(true);
@@ -61,7 +116,7 @@ export function TheaterPlayer({
   const [dubError, setDubError] = useState<string | null>(null);
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
 
-  // Per-video base English cues (from uploaded .srt, Archive .srt, or starter English track) + translated cache
+  // Per-video base English cues + translated cache
   const [uploadedSrtName, setUploadedSrtName] = useState<string | null>(null);
   const [uploadedCues, setUploadedCues] = useState<SubtitleCue[] | null>(null);
   const [archiveBaseCues, setArchiveBaseCues] = useState<SubtitleCue[] | null>(null);
@@ -69,6 +124,7 @@ export function TheaterPlayer({
 
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const lastTriggeredIdxRef = useRef<number>(-1);
+  const checkedServerIdsRef = useRef<Set<string>>(new Set());
 
   const stopSpeech = useCallback(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -77,8 +133,28 @@ export function TheaterPlayer({
     lastTriggeredIdxRef.current = -1;
   }, []);
 
+  const allServers = useMemo(() => {
+    const map = new Map<string, EmbedServer>();
+    for (const s of [...video.servers, ...resolvedServers]) {
+      if (s.embedUrl && !map.has(s.embedUrl)) {
+        map.set(s.embedUrl, s);
+      }
+    }
+    return Array.from(map.values());
+  }, [video.servers, resolvedServers]);
+
   useEffect(() => {
     setSelectedServerId(video.servers[0]?.id ?? '');
+    setResolvedServers([]);
+    setEmbedBlocked(false);
+    setFallbackNotice(null);
+    setProxyFallbackUrl(null);
+    setShowDirectInput(false);
+    setCustomDirectUrl('');
+    setCustomDirectError(null);
+    setRemoteRelated([]);
+    checkedServerIdsRef.current = new Set();
+
     setSelectedLang('en');
     setUploadedCues(null);
     setUploadedSrtName(null);
@@ -96,14 +172,204 @@ export function TheaterPlayer({
   }, [stopSpeech]);
 
   const activeServer =
-    video.servers.find((s) => s.id === selectedServerId) ?? video.servers[0] ?? null;
+    allServers.find((s) => s.id === selectedServerId) ?? allServers[0] ?? null;
 
   const dubReadyServer = useMemo(
-    () => video.servers.find((s) => s.kind === 'video') ?? null,
-    [video.servers]
+    () => allServers.find((s) => s.kind === 'video') ?? null,
+    [allServers]
   );
 
-  // Active cues for the currently chosen language
+  // Automatic iframe health check + Archive direct MP4 / backup mirror discovery
+  const runStreamResolver = useCallback(
+    async (server: EmbedServer, forceFindMirrors = false) => {
+      setResolvingMirror(true);
+      try {
+        const params = new URLSearchParams();
+        params.set('url', server.sourceUrl || server.embedUrl);
+        params.set('title', video.title);
+        params.set('category', video.category);
+        if (forceFindMirrors) params.set('findMirrors', '1');
+
+        const res = await fetch(apiUrl(`/api/stream/resolve?${params.toString()}`));
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          embedAllowed?: boolean;
+          reason?: string;
+          directServers?: EmbedServer[];
+          backupServers?: EmbedServer[];
+        };
+
+        const incoming = [
+          ...(Array.isArray(data.directServers) ? data.directServers : []),
+          ...(Array.isArray(data.backupServers) ? data.backupServers : []),
+        ];
+
+        if (incoming.length > 0) {
+          setResolvedServers((prev) => {
+            const map = new Map<string, EmbedServer>();
+            for (const s of prev) map.set(s.embedUrl, s);
+            for (const s of incoming) {
+              if (!map.has(s.embedUrl)) map.set(s.embedUrl, s);
+            }
+            return Array.from(map.values());
+          });
+        }
+
+        if (data.embedAllowed === false || forceFindMirrors) {
+          const bestDirect = data.directServers?.[0];
+          const bestBackup = data.backupServers?.[0];
+          const nextPick = bestDirect ?? bestBackup;
+
+          if (nextPick) {
+            setSelectedServerId(nextPick.id);
+            setEmbedBlocked(false);
+            setFallbackNotice(
+              bestDirect
+                ? 'Switched to Direct Video Stream (Zero Iframe · Ad-Free).'
+                : data.reason || 'Switched automatically to working Backup Server.'
+            );
+          } else if (data.embedAllowed === false) {
+            setEmbedBlocked(true);
+            setFallbackNotice('Primary iframe was blocked; paste a Direct MP4 / M3U8 link below.');
+          }
+        }
+      } catch {
+        // Keep current stream untouched on transient network error
+      } finally {
+        setResolvingMirror(false);
+      }
+    },
+    [video.title, video.category]
+  );
+
+  useEffect(() => {
+    if (!activeServer || activeServer.kind !== 'iframe') return;
+    if (checkedServerIdsRef.current.has(activeServer.id)) return;
+    checkedServerIdsRef.current.add(activeServer.id);
+    void runStreamResolver(activeServer, false);
+  }, [activeServer, runStreamResolver]);
+
+  // Fetch YouTube-style category & keyword related items in background
+  useEffect(() => {
+    let cancelled = false;
+    const loadRelated = async () => {
+      setRelatedLoading(true);
+      try {
+        const params = new URLSearchParams();
+        params.set('category', video.category);
+        params.set('title', video.title);
+        params.set('excludeId', video.id);
+        const res = await fetch(apiUrl(`/api/related?${params.toString()}`));
+        if (!res.ok) return;
+        const data = (await res.json()) as { items?: VideoItem[] };
+        if (!cancelled && Array.isArray(data.items)) {
+          setRemoteRelated(data.items);
+        }
+      } catch {
+        // Local catalog similarity still renders instantly
+      } finally {
+        if (!cancelled) setRelatedLoading(false);
+      }
+    };
+    void loadRelated();
+    return () => {
+      cancelled = true;
+    };
+  }, [video.id, video.category, video.title]);
+
+  // Combine local category/keyword similarity + live fetched related items
+  const relatedItems = useMemo(() => {
+    const titleTokens = new Set(
+      sanitizeDisplayTitle(video.title)
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 3 && !RELATED_STOP_WORDS.has(w))
+    );
+    const isSong = video.category.toLowerCase().includes('song');
+
+    const scoredLocal = relatedCatalog
+      .filter((item) => item.id !== video.id && item.published !== false)
+      .map((item) => {
+        let score = 0;
+        if (item.category === video.category) score += 12;
+        else if (isSong && item.category.toLowerCase().includes('song')) score += 5;
+        else if (
+          (video.category === 'Series' || video.category === 'Sci-Fi') &&
+          (item.category === 'Hindi Dub' || item.category === 'Series' || item.category === 'Sci-Fi')
+        ) {
+          score += 3;
+        }
+        const hay = `${item.title} ${item.description}`.toLowerCase();
+        for (const tok of titleTokens) {
+          if (hay.includes(tok)) score += 4;
+        }
+        return { item, score };
+      })
+      .filter((entry) => entry.score >= 5)
+      .sort((a, b) => b.score - a.score)
+      .map((entry) => entry.item);
+
+    const map = new Map<string, VideoItem>();
+    for (const item of scoredLocal) map.set(item.id, item);
+    for (const item of remoteRelated) {
+      if (item.id !== video.id && !map.has(item.id)) map.set(item.id, item);
+    }
+    return Array.from(map.values()).slice(0, 16);
+  }, [relatedCatalog, remoteRelated, video.id, video.category, video.title]);
+
+  const handleAttachCustomDirectUrl = (e: FormEvent) => {
+    e.preventDefault();
+    setCustomDirectError(null);
+    const parsed = parseEmbedInput(customDirectUrl);
+    if (!parsed.ok) {
+      setCustomDirectError(parsed.error);
+      return;
+    }
+
+    const srvId = `srv-custom-direct-${Date.now().toString(36)}`;
+    const newSrv: EmbedServer = {
+      id: srvId,
+      label: parsed.kind === 'video' ? 'Direct Link · HD' : 'Backup Embed · HD',
+      embedUrl: parsed.embedUrl,
+      sourceUrl: parsed.sourceUrl,
+      sourceHost: parsed.sourceHost,
+      kind: parsed.kind,
+      quality: 'HD',
+    };
+    setResolvedServers((prev) => [newSrv, ...prev]);
+    setSelectedServerId(srvId);
+    setProxyFallbackUrl(null);
+    setEmbedBlocked(false);
+    setFallbackNotice(`Playing attached ${parsed.kind === 'video' ? 'Direct Stream' : 'Backup Link'}.`);
+    setShowDirectInput(false);
+    setCustomDirectUrl('');
+
+    if (parsed.kind === 'iframe') {
+      void runStreamResolver(newSrv, false);
+    }
+  };
+
+  const handleVideoElementError = useCallback(() => {
+    if (!activeServer || activeServer.kind !== 'video') return;
+    const raw = resolveMediaUrl(activeServer.embedUrl);
+    // Step 1: If direct HTTPS video failed CORS/playback, auto-retry through our SSRF-safe range proxy
+    if (!proxyFallbackUrl && /^https?:\/\//i.test(raw) && !raw.includes('/api/stream/proxy')) {
+      setProxyFallbackUrl(apiUrl(`/api/stream/proxy?url=${encodeURIComponent(raw)}`));
+      setFallbackNotice('Direct CDN blocked cross-origin access — streaming through OpenFrame Proxy.');
+      return;
+    }
+    // Step 2: Try next available server in allServers
+    const currentIdx = allServers.findIndex((s) => s.id === activeServer.id);
+    const nextServer = allServers.find((_, idx) => idx !== currentIdx);
+    if (nextServer) {
+      setProxyFallbackUrl(null);
+      setSelectedServerId(nextServer.id);
+      setFallbackNotice('Switched automatically to next working mirror.');
+    }
+  }, [activeServer, proxyFallbackUrl, allServers]);
+
+  // Active cues for chosen dubbing language
   const activeCues: SubtitleCue[] | null = useMemo(() => {
     if (selectedLang === 'en') return null;
     if (uploadedCues && uploadedSrtName) {
@@ -124,7 +390,6 @@ export function TheaterPlayer({
     );
   }, [activeCues, currentTimeSec]);
 
-  // Adjust original video volume when dubbed language is active
   useEffect(() => {
     const el = videoElRef.current;
     if (!el) return;
@@ -142,9 +407,7 @@ export function TheaterPlayer({
         ? computeLipSyncRate(cue.spokenText, cue.startSec, cue.endSec, 1.0)
         : 1.0;
       const voice = pickDeviceVoice(langCode, cue.speaker);
-      if (voice) {
-        utterance.voice = voice;
-      }
+      if (voice) utterance.voice = voice;
       window.speechSynthesis.speak(utterance);
     },
     [lipMatchEnabled]
@@ -158,7 +421,6 @@ export function TheaterPlayer({
 
     if (el.paused || !activeCues || selectedLang === 'en') return;
 
-    // Pre-trigger 80ms early to absorb Web Speech startup delay
     const idx = activeCues.findIndex(
       (cue) => t >= cue.startSec - 0.08 && t <= Math.max(cue.endSec + 0.15, cue.startSec + 1.2)
     );
@@ -169,7 +431,6 @@ export function TheaterPlayer({
       return;
     }
 
-    // Hard window cutoff: stop speaking if we moved past the active dialogue's lip window
     if (
       lastTriggeredIdxRef.current !== -1 &&
       activeCues[lastTriggeredIdxRef.current] &&
@@ -194,7 +455,7 @@ export function TheaterPlayer({
         setSelectedServerId(dubReadyServer.id);
       } else {
         setDubError(
-          'Third-party iframes block browser audio control. Open Dubbing Studio to load a direct MP4 or local video file.'
+          'External iframes restrict audio dubbing. Switch to a Direct Video server or open Dub Studio.'
         );
         return;
       }
@@ -205,19 +466,16 @@ export function TheaterPlayer({
       return;
     }
 
-    // Prime mobile SpeechSynthesis inside user click gesture
     const prime = new SpeechSynthesisUtterance(' ');
     prime.volume = 0;
     window.speechSynthesis.speak(prime);
 
-    // 1. Sintel built-in cues
     if (!uploadedCues && video.id === 'open-sintel' && DEMO_SINTEL_CUES[langCode]) {
       setSelectedLang(langCode);
       void videoElRef.current?.play().catch(() => {});
       return;
     }
 
-    // 2. Uploaded .SRT/.VTT cues
     if (uploadedCues) {
       const cacheKey = `upload:${langCode}`;
       if (!translatedCache[cacheKey]) {
@@ -234,7 +492,6 @@ export function TheaterPlayer({
       return;
     }
 
-    // 3. Cached auto-translated cues
     const autoKey = `auto:${langCode}`;
     if (translatedCache[autoKey]) {
       setSelectedLang(langCode);
@@ -242,7 +499,6 @@ export function TheaterPlayer({
       return;
     }
 
-    // 4. Fetch Archive.org .srt if available or fall back to starter scene dialogue track
     setTranslatingLang(langCode);
     try {
       let baseCues = archiveBaseCues;
@@ -303,19 +559,28 @@ export function TheaterPlayer({
     e.target.value = '';
   };
 
+  const activeDirectSrc = proxyFallbackUrl ?? (activeServer ? resolveMediaUrl(activeServer.embedUrl) : '');
+  const isActiveDirectHls = activeServer?.kind === 'video' && isHlsStreamUrl(activeDirectSrc);
+  useHlsVideo(
+    videoElRef,
+    activeDirectSrc,
+    activeServer?.kind === 'video',
+    handleVideoElementError
+  );
+
   return (
     <section
       aria-label="Video player and details"
       className="rounded-2xl border border-zinc-800 bg-zinc-900/90 overflow-hidden"
     >
-      {/* Multi-Server Switcher Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 bg-zinc-950/70 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2">
+      {/* Multi-Server & Direct Link Recovery Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-zinc-800 bg-zinc-950/75 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 mr-1">
             <Server className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Servers:</span>
           </span>
-          {video.servers.map((srv, idx) => {
+          {allServers.map((srv, idx) => {
             const isSelected = activeServer?.id === srv.id;
             return (
               <button
@@ -323,12 +588,16 @@ export function TheaterPlayer({
                 type="button"
                 onClick={() => {
                   stopSpeech();
+                  setProxyFallbackUrl(null);
+                  setEmbedBlocked(false);
                   setSelectedServerId(srv.id);
                   if (srv.kind !== 'video') setSelectedLang('en');
                 }}
                 className={`min-h-[36px] rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   isSelected
                     ? 'border-rose-500 bg-rose-600 text-white'
+                    : srv.kind === 'video'
+                    ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200 hover:bg-emerald-950/60'
                     : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
                 }`}
               >
@@ -337,6 +606,32 @@ export function TheaterPlayer({
               </button>
             );
           })}
+
+          {activeServer && (
+            <button
+              type="button"
+              disabled={resolvingMirror}
+              onClick={() => void runStreamResolver(activeServer, true)}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-950/30 px-2.5 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-950/60 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+              title="If iframe blocks or buffers, find working backup mirrors & direct streams"
+            >
+              {resolvingMirror ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>Auto-Fix / Direct</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowDirectInput((v) => !v)}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Link2 className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+            <span>Direct Link</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -366,7 +661,53 @@ export function TheaterPlayer({
         </div>
       </div>
 
-      {/* 16:9 Stage */}
+      {/* Inline Custom Direct MP4 / M3U8 / Mirror Attachment Bar */}
+      {showDirectInput && (
+        <form
+          onSubmit={handleAttachCustomDirectUrl}
+          className="border-b border-zinc-800 bg-zinc-950/90 px-4 py-3 space-y-2"
+        >
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <input
+              type="text"
+              value={customDirectUrl}
+              onChange={(e) => setCustomDirectUrl(e.target.value)}
+              placeholder="Paste direct .mp4, .m3u8, .webm link or backup <iframe> URL..."
+              aria-label="Direct or backup stream URL"
+              className="flex-1 min-h-[40px] rounded-lg border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="min-h-[40px] rounded-lg bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-500 whitespace-nowrap"
+            >
+              Play Direct Link
+            </button>
+          </div>
+          {customDirectError && (
+            <p className="text-xs text-amber-400" role="alert">
+              {customDirectError}
+            </p>
+          )}
+        </form>
+      )}
+
+      {fallbackNotice && (
+        <div className="flex items-center justify-between gap-2 border-b border-emerald-500/30 bg-emerald-950/30 px-4 py-2 text-xs text-emerald-200">
+          <span className="inline-flex items-center gap-1.5">
+            <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
+            <span>{fallbackNotice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setFallbackNotice(null)}
+            className="text-zinc-400 hover:text-white text-[11px] shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* 16:9 Cinema Stage */}
       <div className="relative aspect-video w-full bg-black">
         {!activeServer || video.isUnavailable ? (
           <div className="flex h-full w-full flex-col items-center justify-center gap-4 p-6 text-center">
@@ -376,12 +717,20 @@ export function TheaterPlayer({
                 {activeServer ? 'Embed Disabled or Marked Unavailable' : 'No Embed Server Configured'}
               </h2>
               <p className="text-sm text-zinc-400 leading-relaxed">
-                {video.servers.length > 1
-                  ? 'Try switching to another server above, restore this embed, or open the source page.'
-                  : 'This source may have disabled embedding. You can restore it or open the source link externally.'}
+                Tap Auto-Fix above to search backup mirrors or paste a Direct MP4/M3U8 link.
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-3">
+              {activeServer && (
+                <button
+                  type="button"
+                  onClick={() => void runStreamResolver(activeServer, true)}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 transition-colors"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Find Backup / Direct Stream</span>
+                </button>
+              )}
               {video.isUnavailable && (
                 <button
                   type="button"
@@ -389,7 +738,7 @@ export function TheaterPlayer({
                   className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-zinc-800 px-4 py-2 text-xs font-medium text-zinc-100 hover:bg-zinc-700 transition-colors whitespace-nowrap shrink-0"
                 >
                   <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Try Embed Again</span>
+                  <span>Restore Stream</span>
                 </button>
               )}
             </div>
@@ -398,14 +747,20 @@ export function TheaterPlayer({
           <>
             <video
               ref={videoElRef}
-              key={activeServer.id}
-              src={resolveMediaUrl(activeServer.embedUrl)}
+              key={`${activeServer.id}-${activeDirectSrc}`}
+              src={isActiveDirectHls ? undefined : activeDirectSrc}
               preload={dataSaver ? 'metadata' : 'auto'}
               controls
               playsInline
               onTimeUpdate={handleVideoTimeUpdate}
+              onError={handleVideoElementError}
               onPause={() => window.speechSynthesis?.cancel()}
-              onEnded={() => window.speechSynthesis?.cancel()}
+              onEnded={() => {
+                window.speechSynthesis?.cancel();
+                if (autoPlayNext && relatedItems.length > 0 && onPlayVideo) {
+                  onPlayVideo(relatedItems[0]);
+                }
+              }}
               onSeeked={stopSpeech}
               className="h-full w-full object-contain"
             />
@@ -426,6 +781,9 @@ export function TheaterPlayer({
             category={video.category}
             duration={video.duration}
             dataSaver={dataSaver}
+            embedBlocked={embedBlocked}
+            resolvingMirror={resolvingMirror}
+            onSwitchMirror={() => void runStreamResolver(activeServer, true)}
           />
         )}
       </div>
@@ -550,7 +908,7 @@ export function TheaterPlayer({
       </div>
 
       {/* Movie Metadata & Action Controls */}
-      <div className="p-5 sm:p-6 space-y-5">
+      <div className="p-5 sm:p-6 space-y-6">
         <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
           <div className="space-y-2 min-w-0">
             <h2 className="text-xl sm:text-2xl font-bold text-white leading-snug">
@@ -605,7 +963,7 @@ export function TheaterPlayer({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => onToggleSave(video.id)}
+              onClick={() => onToggleSave(video.id, video)}
               className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 isSaved
                   ? 'border-rose-500/40 bg-rose-950/40 text-rose-300 hover:bg-rose-950/60'
@@ -654,16 +1012,63 @@ export function TheaterPlayer({
           </div>
         </div>
 
-        {/* Downloads Section */}
-        <div className="border-t border-zinc-800 pt-5 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-white">Open-License Downloads</h3>
-            <span className="font-mono-tabular text-xs text-zinc-500">
-              {video.downloads.length} {video.downloads.length === 1 ? 'link' : 'links'}
-            </span>
-          </div>
+        {/* YouTube-Style Category-Matched "Up Next / Related" Section */}
+        {onPlayVideo && (relatedItems.length > 0 || relatedLoading) && (
+          <div className="border-t border-zinc-800 pt-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <h3 className="font-display text-base sm:text-lg font-semibold text-white">
+                  {getRelatedHeading(video.category)}
+                </h3>
+                {relatedLoading && (
+                  <Loader2 className="h-4 w-4 animate-spin text-rose-500" aria-hidden="true" />
+                )}
+              </div>
 
-          {video.downloads.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setAutoPlayNext((v) => !v)}
+                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                  autoPlayNext
+                    ? 'border-rose-500/50 bg-rose-950/35 text-rose-200'
+                    : 'border-zinc-800 bg-zinc-950 text-zinc-400'
+                }`}
+              >
+                <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                <span>Autoplay Next: {autoPlayNext ? 'ON' : 'OFF'}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {relatedItems.slice(0, 12).map((rel) => (
+                <VideoCard
+                  key={`rel-${rel.id}`}
+                  video={rel}
+                  isActive={false}
+                  isSaved={watchlistIds.includes(rel.id)}
+                  dataSaver={dataSaver}
+                  onPlay={(v) => {
+                    stopSpeech();
+                    onPlayVideo(v);
+                  }}
+                  onToggleSave={(id) => onToggleSave(id, rel)}
+                  onWatchParty={onStartWatchParty}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Downloads Section */}
+        {video.downloads.length > 0 && (
+          <div className="border-t border-zinc-800 pt-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-white">Open-License Downloads</h3>
+              <span className="font-mono-tabular text-xs text-zinc-500">
+                {video.downloads.length} {video.downloads.length === 1 ? 'link' : 'links'}
+              </span>
+            </div>
+
             <div className="divide-y divide-zinc-800/80 rounded-xl border border-zinc-800 bg-zinc-950/60">
               {video.downloads.map((dl) => (
                 <div
@@ -699,13 +1104,8 @@ export function TheaterPlayer({
                 </div>
               ))}
             </div>
-          ) : (
-            <p className="text-xs text-zinc-500">
-              No direct download mirrors attached for this entry. Admins can add open-license
-              mirrors in the Admin Panel.
-            </p>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </section>
   );

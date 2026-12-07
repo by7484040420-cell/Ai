@@ -43,10 +43,11 @@ export default defineConfig({
         ],
       },
       workbox: {
+        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
         runtimeCaching: [
           {
-            urlPattern: /\/api\/(youtube|archive|free-movies).*/i,
+            urlPattern: /\/api\/(youtube|archive|free-movies|peertube|live-hub|ott-shelves).*/i,
             handler: 'StaleWhileRevalidate',
             options: {
               cacheName: 'openframe-catalog-api-cache',
@@ -109,6 +110,16 @@ export default defineConfig({
       },
     }),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('hls.js')) return 'hls';
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     host: '0.0.0.0',
     port: 3000,

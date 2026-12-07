@@ -1,6 +1,7 @@
-import { useMemo, useState, type FormEvent } from 'react';
-import { CheckCircle2, Link2, X } from 'lucide-react';
-import type { DownloadOption, VideoCategory, VideoItem } from '../types/video.ts';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { CheckCircle2, Link2, Loader2, X } from 'lucide-react';
+import type { DownloadOption, EmbedServer, VideoCategory, VideoItem } from '../types/video.ts';
+import { apiUrl } from '../utils/appRuntime.ts';
 import { isValidHttpsUrl, parseEmbedInput } from '../utils/embedParser.ts';
 
 interface AddVideoModalProps {
@@ -26,6 +27,7 @@ const CATEGORIES: VideoCategory[] = [
 
 export function AddVideoModal({ isOpen, onClose, onAddVideo }: AddVideoModalProps) {
   const [rawUrl, setRawUrl] = useState('');
+  const [backupDirectUrl, setBackupDirectUrl] = useState('');
   const [title, setTitle] = useState('');
   const [channel, setChannel] = useState('');
   const [year, setYear] = useState(String(new Date().getFullYear()));
@@ -34,11 +36,58 @@ export function AddVideoModal({ isOpen, onClose, onAddVideo }: AddVideoModalProp
   const [downloadUrl, setDownloadUrl] = useState('');
   const [description, setDescription] = useState('');
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [autoPosterUrl, setAutoPosterUrl] = useState<string | undefined>(undefined);
+  const [autoDirectServers, setAutoDirectServers] = useState<EmbedServer[]>([]);
+  const [fetchingMeta, setFetchingMeta] = useState(false);
 
   const parsedPreview = useMemo(() => {
     if (!rawUrl.trim()) return null;
     return parseEmbedInput(rawUrl);
   }, [rawUrl]);
+
+  useEffect(() => {
+    if (!parsedPreview?.ok || parsedPreview.kind === 'video' || parsedPreview.sourceUrl.startsWith('/api/')) {
+      setAutoPosterUrl(undefined);
+      setAutoDirectServers([]);
+      setFetchingMeta(false);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setFetchingMeta(true);
+      try {
+        const res = await fetch(
+          apiUrl(`/api/stream/metadata?url=${encodeURIComponent(parsedPreview.sourceUrl)}`)
+        );
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          title?: string;
+          posterUrl?: string;
+          duration?: string;
+          directServers?: EmbedServer[];
+        };
+        if (cancelled) return;
+        if (data.title) {
+          setTitle((prev) => (prev.trim() ? prev : data.title!));
+        }
+        if (data.duration && data.duration !== 'HD') {
+          setDuration((prev) => (prev === '10:00' || !prev.trim() ? data.duration! : prev));
+        }
+        setAutoPosterUrl(data.posterUrl || undefined);
+        setAutoDirectServers(Array.isArray(data.directServers) ? data.directServers : []);
+      } catch {
+        // Keep manual entry available
+      } finally {
+        if (!cancelled) setFetchingMeta(false);
+      }
+    }, 420);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [parsedPreview]);
 
   if (!isOpen) return null;
 
@@ -75,29 +124,51 @@ export function AddVideoModal({ isOpen, onClose, onAddVideo }: AddVideoModalProp
       });
     }
 
+    const servers: VideoItem['servers'] = [
+      ...autoDirectServers,
+      {
+        id: `srv-${Date.now().toString(36)}`,
+        label: `Server ${autoDirectServers.length + 1} · ${parsed.providerLabel.split(' ')[0]}`,
+        embedUrl: parsed.embedUrl,
+        sourceUrl: parsed.sourceUrl,
+        sourceHost: parsed.sourceHost,
+        kind: parsed.kind,
+        quality: 'HD',
+      },
+    ];
+
+    const trimmedBackup = backupDirectUrl.trim();
+    if (trimmedBackup) {
+      const parsedBackup = parseEmbedInput(trimmedBackup);
+      if (!parsedBackup.ok) {
+        setSubmitError(`Backup direct link invalid: ${parsedBackup.error}`);
+        return;
+      }
+      servers.push({
+        id: `srv-backup-${Date.now().toString(36)}`,
+        label: parsedBackup.kind === 'video' ? 'Direct Backup' : 'Mirror Backup',
+        embedUrl: parsedBackup.embedUrl,
+        sourceUrl: parsedBackup.sourceUrl,
+        sourceHost: parsedBackup.sourceHost,
+        kind: parsedBackup.kind,
+        quality: 'HD',
+      });
+    }
+
     const newItem: VideoItem = {
       id: `custom-${Date.now().toString(36)}`,
       title: cleanTitle,
       year: year.trim() || String(new Date().getFullYear()),
       category,
       duration: duration.trim() || 'Embed',
-      channel: channel.trim() || 'Local Feed',
-      servers: [
-        {
-          id: `srv-${Date.now().toString(36)}`,
-          label: `Server 1 · ${parsed.providerLabel.split(' ')[0]}`,
-          embedUrl: parsed.embedUrl,
-          sourceUrl: parsed.sourceUrl,
-          sourceHost: parsed.sourceHost,
-          kind: parsed.kind,
-          quality: 'HD',
-        },
-      ],
+      channel: channel.trim() || 'OpenFrame Stream',
+      servers,
       downloads,
+      posterUrl: autoPosterUrl,
       fallbackGradient: 'from-rose-950/50 via-zinc-900 to-zinc-950',
       description:
         description.trim() ||
-        'Added locally to your browser catalog. Playback relies on the source host keeping embedding enabled.',
+        'Added with zero-branding playback and automatic direct backup resolution.',
       addedAt: new Date().toISOString().slice(0, 10),
       published: true,
       isCustom: true,
@@ -105,12 +176,15 @@ export function AddVideoModal({ isOpen, onClose, onAddVideo }: AddVideoModalProp
 
     onAddVideo(newItem);
     setRawUrl('');
+    setBackupDirectUrl('');
     setTitle('');
     setChannel('');
     setYear(String(new Date().getFullYear()));
     setDuration('10:00');
     setDownloadUrl('');
     setDescription('');
+    setAutoPosterUrl(undefined);
+    setAutoDirectServers([]);
     onClose();
   };
 
@@ -160,9 +234,20 @@ export function AddVideoModal({ isOpen, onClose, onAddVideo }: AddVideoModalProp
               <div className="mt-2 text-xs">
                 {parsedPreview.ok ? (
                   <div className="flex items-start gap-2 text-emerald-400">
-                    <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    {fetchingMeta ? (
+                      <Loader2 className="h-4 w-4 shrink-0 mt-0.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    )}
                     <div className="min-w-0">
-                      <p className="font-medium">{parsedPreview.providerLabel}</p>
+                      <p className="font-medium">
+                        {parsedPreview.providerLabel}
+                        {fetchingMeta
+                          ? ' · Auto-filling title & checking direct stream...'
+                          : autoDirectServers.length > 0
+                          ? ` · ${autoDirectServers.length} Direct HLS/MP4 server ready`
+                          : ''}
+                      </p>
                       <p className="font-mono-tabular text-[11px] text-zinc-400 truncate">
                         {parsedPreview.embedUrl}
                       </p>
@@ -173,6 +258,20 @@ export function AddVideoModal({ isOpen, onClose, onAddVideo }: AddVideoModalProp
                 )}
               </div>
             )}
+          </div>
+
+          <div>
+            <label htmlFor="backup-direct-input" className="block text-xs font-medium text-zinc-300 mb-1.5">
+              Backup Direct Video Link (Optional MP4 / M3U8 if iframe blocks)
+            </label>
+            <input
+              id="backup-direct-input"
+              type="text"
+              value={backupDirectUrl}
+              onChange={(e) => setBackupDirectUrl(e.target.value)}
+              placeholder="https://.../movie.mp4 or https://.../stream.m3u8"
+              className="w-full min-h-[42px] rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

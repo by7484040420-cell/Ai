@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Crop, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Crop, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
 import { optimizeEmbedUrl } from '../utils/appRuntime.ts';
 import { isLiveStreamItem, sanitizeDisplayTitle } from '../utils/brandSanitizer.ts';
 
@@ -10,6 +10,9 @@ interface CleanCinemaFrameProps {
   duration?: string;
   dataSaver?: boolean;
   compact?: boolean;
+  embedBlocked?: boolean;
+  resolvingMirror?: boolean;
+  onSwitchMirror?: () => void;
 }
 
 export function CleanCinemaFrame({
@@ -19,9 +22,13 @@ export function CleanCinemaFrame({
   duration = '',
   dataSaver = false,
   compact = false,
+  embedBlocked = false,
+  resolvingMirror = false,
+  onSwitchMirror,
 }: CleanCinemaFrameProps) {
   const [shieldActive, setShieldActive] = useState(true);
   const [tvCornerCrop, setTvCornerCrop] = useState(false);
+  const [frameErrored, setFrameErrored] = useState(false);
 
   const cleanTitle = sanitizeDisplayTitle(title);
   const isLive = isLiveStreamItem(duration, category);
@@ -29,19 +36,55 @@ export function CleanCinemaFrame({
   const isYouTubeEmbed =
     embedUrl.includes('youtube-nocookie.com') || embedUrl.includes('youtube.com');
 
+  const showBlockedRecovery = embedBlocked || frameErrored;
+
   return (
     <div className="relative h-full w-full overflow-hidden bg-black select-none">
-      <iframe
-        key={`${embedUrl}-${dataSaver ? 'low' : 'hd'}`}
-        src={src}
-        title={cleanTitle}
-        className={`h-full w-full border-0 transition-transform duration-300 ${
-          tvCornerCrop ? 'scale-[1.10]' : 'scale-100'
-        }`}
-        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-        referrerPolicy="strict-origin-when-cross-origin"
-        allowFullScreen
-      />
+      {showBlockedRecovery ? (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-zinc-950 p-6 text-center">
+          {resolvingMirror ? (
+            <>
+              <Loader2 className="h-9 w-9 animate-spin text-rose-500" aria-hidden="true" />
+              <p className="text-sm font-semibold text-white">
+                Primary iframe blocked — switching to Direct / Backup stream...
+              </p>
+            </>
+          ) : (
+            <>
+              <AlertTriangle className="h-9 w-9 text-amber-400" aria-hidden="true" />
+              <p className="text-sm font-semibold text-white max-w-md">
+                This embed is restricted by the host. Switch to a backup mirror or direct stream.
+              </p>
+              {onSwitchMirror && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFrameErrored(false);
+                    onSwitchMirror();
+                  }}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 transition-colors"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Auto-Load Working Mirror</span>
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      ) : (
+        <iframe
+          key={`${embedUrl}-${dataSaver ? 'low' : 'hd'}`}
+          src={src}
+          title={cleanTitle}
+          onError={() => setFrameErrored(true)}
+          className={`h-full w-full border-0 transition-transform duration-300 ${
+            tvCornerCrop ? 'scale-[1.10]' : 'scale-100'
+          }`}
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          referrerPolicy="strict-origin-when-cross-origin"
+          allowFullScreen
+        />
+      )}
 
       {/* Top Channel & Uploader Title Shield (Hides external channel logo, name, share & Watch Later) */}
       {shieldActive && (
@@ -64,6 +107,23 @@ export function CleanCinemaFrame({
 
           {!compact && (
             <div className="flex items-center gap-1.5 shrink-0">
+              {onSwitchMirror && (
+                <button
+                  type="button"
+                  onClick={onSwitchMirror}
+                  disabled={resolvingMirror}
+                  title="Switch to Direct Link or Backup Mirror if video stalls"
+                  className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-white/15 bg-black/70 px-2 py-0.5 text-[10px] font-medium text-amber-300 hover:text-white transition-colors whitespace-nowrap disabled:opacity-50"
+                >
+                  {resolvingMirror ? (
+                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  <span className="hidden sm:inline">Backup / Direct</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setTvCornerCrop((v) => !v)}
@@ -93,7 +153,7 @@ export function CleanCinemaFrame({
       )}
 
       {/* Bottom-right player watermark & external-click shield (preserves Play/Pause, Seek & Fullscreen) */}
-      {shieldActive && isYouTubeEmbed && (
+      {shieldActive && isYouTubeEmbed && !showBlockedRecovery && (
         <div
           aria-hidden="true"
           className={`pointer-events-auto absolute z-10 flex items-center justify-center rounded-md bg-zinc-950/95 border border-white/10 ${

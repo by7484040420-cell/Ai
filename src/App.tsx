@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
-  ChevronRight,
+  Clapperboard,
   Disc3,
   Film,
   Globe,
@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { AddVideoModal } from './components/AddVideoModal.tsx';
 import { AdminPanel } from './components/AdminPanel.tsx';
+import { CinemaCarouselShelf } from './components/CinemaCarouselShelf.tsx';
 import { FeedManagerModal } from './components/FeedManagerModal.tsx';
 import { LiveDubStudio } from './components/LiveDubStudio.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
@@ -46,13 +47,30 @@ import { isLiveStreamItem, sanitizeDisplayTitle } from './utils/brandSanitizer.t
 
 type ActiveTab = 'browse' | 'party' | 'dub' | 'watchlist' | 'admin';
 type CategoryFilter = 'All' | VideoCategory;
-type ExplorerMode = 'cricket' | 'news' | 'movies' | 'songs' | 'freemovies' | 'archive';
+type ExplorerMode = 'cricket' | 'news' | 'movies' | 'songs' | 'freemovies' | 'peertube' | 'archive';
 type CricketSection = 'cricket_live' | 'cricket_highlights' | 'cricket_news';
 type NewsSection = 'news_hindi' | 'news_world' | 'news_business';
-type MovieCat = 'all' | 'south' | 'hollywood' | 'action' | 'comedy' | 'horror';
+type MovieCat =
+  | 'all'
+  | 'webseries'
+  | 'south'
+  | 'hollywood'
+  | 'thriller'
+  | 'action'
+  | 'comedy'
+  | 'horror'
+  | 'anime';
 type SongCat = 'all' | 'hindi' | 'bhojpuri' | 'arijit' | 'pawan' | 'khesari' | 'romantic' | 'dj';
 type FreeMovieCat = 'hindi' | 'south' | 'hollywood' | 'bollywood' | 'songs' | 'bhojpuri';
+type PeerTubeCat = 'all' | 'hindi' | 'action' | 'scifi' | 'animation' | 'documentary';
 type ArchiveCollection = 'all' | 'hindi' | 'cartoons' | 'scifi' | 'world';
+
+interface OttShelvesPayload {
+  webSeries?: VideoItem[];
+  crimeThriller?: VideoItem[];
+  hollywoodSciFi?: VideoItem[];
+  animeFamily?: VideoItem[];
+}
 
 const STORAGE_VIDEOS_KEY = 'openframe_catalog_v2';
 const STORAGE_WATCHLIST_KEY = 'openframe_watchlist_v1';
@@ -63,68 +81,17 @@ const CATEGORY_DOCK: Array<{
   sub: string;
   explorer?: ExplorerMode;
 }> = [
-  { id: 'All', label: 'All Spotlight', sub: 'Everything' },
+  { id: 'All', label: 'All Spotlight', sub: 'OTT & Live' },
   { id: 'Live Cricket', label: 'Live Cricket', sub: 'Matches & T20', explorer: 'cricket' },
   { id: 'Live News', label: 'Live News', sub: '24x7 TV Desk', explorer: 'news' },
-  { id: 'Cricket News', label: 'Cricket News', sub: 'Breaking & Squad', explorer: 'cricket' },
-  { id: 'Hindi Dub', label: 'Hindi Movies', sub: 'South & Hollywood', explorer: 'movies' },
+  { id: 'Series', label: 'Web Series', sub: 'Full Seasons', explorer: 'movies' },
+  { id: 'Hindi Dub', label: 'Hindi Movies', sub: 'South & Thrillers', explorer: 'movies' },
+  { id: 'Sci-Fi', label: 'Hollywood & Sci-Fi', sub: 'Hindi Dubbed', explorer: 'movies' },
+  { id: 'Animation', label: 'Anime & Cartoons', sub: 'Hindi Dubbed', explorer: 'movies' },
   { id: 'Hindi Songs', label: 'Hindi Songs', sub: 'Hits & Jukebox', explorer: 'songs' },
   { id: 'Bhojpuri Songs', label: 'Bhojpuri Hits', sub: 'DJ & Video', explorer: 'songs' },
-  { id: 'Animation', label: 'Animation', sub: 'Cartoons & 3D', explorer: 'archive' },
-  { id: 'Sci-Fi', label: 'Sci-Fi & Action', sub: 'HD Cinema' },
+  { id: 'Cricket News', label: 'Cricket News', sub: 'Squad & Updates', explorer: 'cricket' },
   { id: 'Classic', label: 'World Archive', sub: '22,000+ Films', explorer: 'archive' },
-];
-
-const HOTSTAR_SHELVES: Array<{
-  title: string;
-  filterCategory: CategoryFilter;
-  match: (v: VideoItem) => boolean;
-}> = [
-  {
-    title: 'Live Cricket & Match Highlights',
-    filterCategory: 'Live Cricket',
-    match: (v) => v.category === 'Live Cricket',
-  },
-  {
-    title: '24x7 Live News & Bulletins',
-    filterCategory: 'Live News',
-    match: (v) => v.category === 'Live News',
-  },
-  {
-    title: 'Cricket Breaking News & Analysis',
-    filterCategory: 'Cricket News',
-    match: (v) => v.category === 'Cricket News',
-  },
-  {
-    title: 'Hindi Dubbed Full Movies',
-    filterCategory: 'Hindi Dub',
-    match: (v) => v.category === 'Hindi Dub',
-  },
-  {
-    title: 'Hindi Hit Songs & Video Jukeboxes',
-    filterCategory: 'Hindi Songs',
-    match: (v) => v.category === 'Hindi Songs',
-  },
-  {
-    title: 'Bhojpuri Superhit Songs',
-    filterCategory: 'Bhojpuri Songs',
-    match: (v) => v.category === 'Bhojpuri Songs',
-  },
-  {
-    title: 'Dub-Ready Cinema (Any Language Lip-Match)',
-    filterCategory: 'All',
-    match: (v) => v.servers.some((s) => s.kind === 'video'),
-  },
-  {
-    title: 'Sci-Fi, Animation & Classics',
-    filterCategory: 'Sci-Fi',
-    match: (v) =>
-      v.category === 'Sci-Fi' ||
-      v.category === 'Animation' ||
-      v.category === 'Classic' ||
-      v.category === 'Documentary' ||
-      v.category === 'Series',
-  },
 ];
 
 function getCategoryIcon(id: CategoryFilter) {
@@ -135,7 +102,10 @@ function getCategoryIcon(id: CategoryFilter) {
       return Radio;
     case 'Cricket News':
       return Newspaper;
+    case 'Series':
+      return Clapperboard;
     case 'Hindi Dub':
+    case 'Sci-Fi':
       return Film;
     case 'Hindi Songs':
       return Music;
@@ -350,6 +320,17 @@ export default function App() {
   const [dmLoading, setDmLoading] = useState(false);
   const [dmError, setDmError] = useState<string | null>(null);
 
+  // OpenTube / PeerTube Federated Platform state (Ad-Free Iframe + Direct HLS/MP4)
+  const [peertubeCat, setPeertubeCat] = useState<PeerTubeCat>('all');
+  const [peertubeSearch, setPeertubeSearch] = useState('');
+  const [peertubeVideos, setPeertubeVideos] = useState<VideoItem[]>(
+    () => readApiCache<VideoItem[]>('pt-videos:all:') ?? []
+  );
+  const [peertubePage, setPeertubePage] = useState(1);
+  const [peertubeHasMore, setPeertubeHasMore] = useState(true);
+  const [peertubeLoading, setPeertubeLoading] = useState(false);
+  const [peertubeError, setPeertubeError] = useState<string | null>(null);
+
   // Open Cinema Archive (22,400+ movies & cartoons) state
   const [iaCollection, setIaCollection] = useState<ArchiveCollection>('all');
   const [iaSearch, setIaSearch] = useState('');
@@ -361,6 +342,13 @@ export default function App() {
   const [iaHasMore, setIaHasMore] = useState(true);
   const [iaLoading, setIaLoading] = useState(false);
   const [iaError, setIaError] = useState<string | null>(null);
+
+  // Curated OTT Multi-Genre Shelves + Live Online Search State
+  const [ottShelves, setOttShelves] = useState<OttShelvesPayload>(
+    () => readApiCache<OttShelvesPayload>('ott-shelves:v1') ?? {}
+  );
+  const [onlineSearchResults, setOnlineSearchResults] = useState<VideoItem[]>([]);
+  const [onlineSearchLoading, setOnlineSearchLoading] = useState(false);
 
   const mergeUniqueItems = (prev: VideoItem[], incoming: VideoItem[]) => {
     const map = new Map<string, VideoItem>();
@@ -578,11 +566,100 @@ export default function App() {
     }
   };
 
+  const loadPeerTubeVideos = async (
+    cat: PeerTubeCat,
+    queryText: string,
+    page = 1,
+    append = false
+  ) => {
+    const cacheKey = `pt-videos:${cat}:${queryText.trim().toLowerCase()}`;
+    if (page === 1 && !append) {
+      const cached = readApiCache<VideoItem[]>(cacheKey);
+      if (cached && cached.length > 0) setPeertubeVideos(cached);
+    }
+    setPeertubeLoading(true);
+    setPeertubeError(null);
+    try {
+      const params = new URLSearchParams();
+      params.set('cat', cat);
+      params.set('page', String(page));
+      params.set('limit', effectiveDataSaver ? '12' : '24');
+      if (queryText.trim()) params.set('q', queryText.trim());
+      const res = await fetch(apiUrl(`/api/peertube/videos?${params.toString()}`));
+      if (!res.ok) throw new Error('Unable to load OpenTube catalog.');
+      const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
+      const fetched = Array.isArray(data.items) ? data.items : [];
+      setPeertubeVideos((prev) => {
+        const next = append ? mergeUniqueItems(prev, fetched) : fetched;
+        writeApiCache(cacheKey, next.slice(0, 60));
+        return next;
+      });
+      setPeertubePage(page);
+      setPeertubeHasMore(Boolean(data.hasMore));
+    } catch {
+      setPeertubeError('Slow or offline network — showing cached OpenTube releases if available.');
+    } finally {
+      setPeertubeLoading(false);
+    }
+  };
+
+  const loadOttShelves = async () => {
+    try {
+      const res = await fetch(apiUrl('/api/ott-shelves'));
+      if (!res.ok) return;
+      const data = (await res.json()) as OttShelvesPayload;
+      const payload: OttShelvesPayload = {
+        webSeries: Array.isArray(data.webSeries) ? data.webSeries : [],
+        crimeThriller: Array.isArray(data.crimeThriller) ? data.crimeThriller : [],
+        hollywoodSciFi: Array.isArray(data.hollywoodSciFi) ? data.hollywoodSciFi : [],
+        animeFamily: Array.isArray(data.animeFamily) ? data.animeFamily : [],
+      };
+      setOttShelves(payload);
+      writeApiCache('ott-shelves:v1', payload);
+    } catch {
+      // Fall back silently to starter catalog + localStorage cache
+    }
+  };
+
+  const handleOnlineCatalogSearch = async (rawQuery: string) => {
+    const clean = rawQuery.trim();
+    if (clean.length < 2) return;
+    setOnlineSearchLoading(true);
+    try {
+      const encoded = encodeURIComponent(clean);
+      const [movieRes, songRes, liveRes, ptRes] = await Promise.allSettled([
+        fetch(apiUrl(`/api/youtube/hindi-movies?q=${encoded}&page=1`)).then((r) =>
+          r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
+        ),
+        fetch(apiUrl(`/api/youtube/songs?q=${encoded}&page=1`)).then((r) =>
+          r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
+        ),
+        fetch(apiUrl(`/api/live-hub?section=cricket_highlights&q=${encoded}&page=1`)).then((r) =>
+          r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
+        ),
+        fetch(apiUrl(`/api/peertube/videos?q=${encoded}&page=1`)).then((r) =>
+          r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
+        ),
+      ]);
+      const collected: VideoItem[] = [];
+      for (const settled of [movieRes, songRes, liveRes, ptRes]) {
+        if (settled.status === 'fulfilled' && Array.isArray(settled.value.items)) {
+          collected.push(...settled.value.items);
+        }
+      }
+      setOnlineSearchResults((prev) => mergeUniqueItems(collected, prev).slice(0, 60));
+    } finally {
+      setOnlineSearchLoading(false);
+    }
+  };
+
   useEffect(() => {
     void loadLiveHub('cricket_live', '', 1, false);
     void loadLiveHub('news_hindi', '', 1, false);
     void loadHindiMovies('all', '', 1, false);
     void loadSongs('all', '', 1, false);
+    void loadPeerTubeVideos('all', '', 1, false);
+    void loadOttShelves();
   }, []);
 
   const handleSelectCategoryDock = (cat: CategoryFilter, targetExplorer?: ExplorerMode) => {
@@ -597,6 +674,16 @@ export default function App() {
       void loadLiveHub(newsSection, '', 1, false);
     } else if (targetExplorer === 'movies') {
       setExplorerMode('movies');
+      const mc: MovieCat =
+        cat === 'Series'
+          ? 'webseries'
+          : cat === 'Sci-Fi'
+          ? 'hollywood'
+          : cat === 'Animation'
+          ? 'anime'
+          : 'all';
+      setMovieCategory(mc);
+      void loadHindiMovies(mc, '', 1, false);
     } else if (targetExplorer === 'songs') {
       setExplorerMode('songs');
       const sc: SongCat = cat === 'Bhojpuri Songs' ? 'bhojpuri' : 'hindi';
@@ -626,6 +713,16 @@ export default function App() {
     }
   }, [watchlistIds]);
 
+  const ottMergedItems = useMemo(
+    () => [
+      ...(ottShelves.webSeries ?? []),
+      ...(ottShelves.crimeThriller ?? []),
+      ...(ottShelves.hollywoodSciFi ?? []),
+      ...(ottShelves.animeFamily ?? []),
+    ],
+    [ottShelves]
+  );
+
   const activeVideo = useMemo(
     () =>
       videos.find((v) => v.id === activeVideoId) ??
@@ -633,10 +730,25 @@ export default function App() {
       newsStreams.find((v) => v.id === activeVideoId) ??
       liveMovies.find((v) => v.id === activeVideoId) ??
       liveSongs.find((v) => v.id === activeVideoId) ??
+      ottMergedItems.find((v) => v.id === activeVideoId) ??
+      onlineSearchResults.find((v) => v.id === activeVideoId) ??
+      peertubeVideos.find((v) => v.id === activeVideoId) ??
       dmMovies.find((v) => v.id === activeVideoId) ??
       iaMovies.find((v) => v.id === activeVideoId) ??
       null,
-    [videos, cricketStreams, newsStreams, liveMovies, liveSongs, dmMovies, iaMovies, activeVideoId]
+    [
+      videos,
+      cricketStreams,
+      newsStreams,
+      liveMovies,
+      liveSongs,
+      ottMergedItems,
+      onlineSearchResults,
+      peertubeVideos,
+      dmMovies,
+      iaMovies,
+      activeVideoId,
+    ]
   );
 
   const partyCatalog = useMemo(() => {
@@ -644,19 +756,33 @@ export default function App() {
     for (const v of videos.filter((x) => x.published !== false)) map.set(v.id, v);
     for (const c of cricketStreams) if (!map.has(c.id)) map.set(c.id, c);
     for (const n of newsStreams) if (!map.has(n.id)) map.set(n.id, n);
+    for (const o of ottMergedItems) if (!map.has(o.id)) map.set(o.id, o);
     for (const m of liveMovies) if (!map.has(m.id)) map.set(m.id, m);
     for (const s of liveSongs) if (!map.has(s.id)) map.set(s.id, s);
+    for (const r of onlineSearchResults) if (!map.has(r.id)) map.set(r.id, r);
+    for (const p of peertubeVideos) if (!map.has(p.id)) map.set(p.id, p);
     for (const d of dmMovies) if (!map.has(d.id)) map.set(d.id, d);
     for (const a of iaMovies) if (!map.has(a.id)) map.set(a.id, a);
     return Array.from(map.values());
-  }, [videos, cricketStreams, newsStreams, liveMovies, liveSongs, dmMovies, iaMovies]);
+  }, [
+    videos,
+    cricketStreams,
+    newsStreams,
+    ottMergedItems,
+    liveMovies,
+    liveSongs,
+    onlineSearchResults,
+    peertubeVideos,
+    dmMovies,
+    iaMovies,
+  ]);
 
   const publishedVideos = useMemo(
     () => videos.filter((v) => v.published !== false),
     [videos]
   );
 
-  // Interactive 3-Spotlight Hero Queue: Live Cricket, 24x7 Live News, Featured Cinema
+  // Interactive 4-Spotlight Hero Queue: Live Cricket, 24x7 Live News, Web Series, Cinema
   const heroSpotlights = useMemo(() => {
     const picks: VideoItem[] = [];
     const cricket =
@@ -667,18 +793,22 @@ export default function App() {
       publishedVideos.find((v) => v.id === 'live-news-hindi-24x7') ??
       newsStreams[0] ??
       publishedVideos.find((v) => v.category === 'Live News');
+    const series =
+      publishedVideos.find((v) => v.id === 'yt-series-asur-s1') ??
+      ottShelves.webSeries?.[0] ??
+      publishedVideos.find((v) => v.category === 'Series');
     const cinema =
       publishedVideos.find((v) => v.id === 'open-tears-of-steel') ??
       publishedVideos.find((v) => v.category === 'Hindi Dub') ??
       publishedVideos[0];
 
-    for (const candidate of [cricket, news, cinema]) {
+    for (const candidate of [cricket, news, series, cinema]) {
       if (candidate && !picks.some((p) => p.id === candidate.id)) {
         picks.push(candidate);
       }
     }
     return picks;
-  }, [publishedVideos, cricketStreams, newsStreams]);
+  }, [publishedVideos, cricketStreams, newsStreams, ottShelves]);
 
   const heroVideo = heroSpotlights[heroIndex % Math.max(1, heroSpotlights.length)] ?? publishedVideos[0] ?? null;
 
@@ -707,11 +837,183 @@ export default function App() {
     [publishedVideos]
   );
 
-  const handleToggleSave = (id: string) => {
+  const handleToggleSave = (id: string, item?: VideoItem) => {
+    if (item && !videos.some((x) => x.id === id)) {
+      setVideos((prev) => [...prev, item]);
+    }
     setWatchlistIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+      prev.includes(id) ? prev.filter((entry) => entry !== id) : [...prev, id]
     );
   };
+
+  // Build 9 Smooth Auto-Sliding OTT & Live Category Shelves
+  const slidingShelves = useMemo(() => {
+    const cricketItems = mergeUniqueItems(
+      publishedVideos.filter((v) => v.category === 'Live Cricket'),
+      cricketStreams
+    );
+    const newsItems = mergeUniqueItems(
+      publishedVideos.filter((v) => v.category === 'Live News' || v.category === 'Cricket News'),
+      newsStreams
+    );
+    const seriesItems = mergeUniqueItems(
+      publishedVideos.filter((v) => v.category === 'Series'),
+      ottShelves.webSeries ?? []
+    );
+    const southHindiItems = mergeUniqueItems(
+      publishedVideos.filter((v) => v.category === 'Hindi Dub'),
+      mergeUniqueItems(liveMovies, dmMovies.filter((d) => d.category === 'Hindi Dub'))
+    );
+    const sciFiItems = mergeUniqueItems(
+      publishedVideos.filter((v) => v.category === 'Sci-Fi'),
+      ottShelves.hollywoodSciFi ?? []
+    );
+    const crimeThrillerItems = mergeUniqueItems(
+      ottShelves.crimeThriller ?? [],
+      publishedVideos.filter((v) => /thriller|crime|mystery|horror|squad|asur|black/i.test(v.title))
+    );
+    const animeItems = mergeUniqueItems(
+      publishedVideos.filter((v) => v.category === 'Animation'),
+      ottShelves.animeFamily ?? []
+    );
+    const musicItems = mergeUniqueItems(
+      publishedVideos.filter((v) => v.category === 'Hindi Songs' || v.category === 'Bhojpuri Songs'),
+      liveSongs
+    );
+    const classicDubItems = mergeUniqueItems(
+      publishedVideos.filter(
+        (v) =>
+          v.category === 'Classic' ||
+          v.category === 'Documentary' ||
+          v.servers.some((s) => s.kind === 'video')
+      ),
+      iaMovies
+    );
+
+    return [
+      {
+        title: 'Live Cricket & Match Highlights',
+        items: cricketItems,
+        onViewAll: () => jumpToExplorer('cricket'),
+        onLoadMore: cricketHasMore
+          ? () => void loadLiveHub(cricketSection, cricketSearch, cricketPage + 1, true)
+          : undefined,
+        loadingMore: cricketLoading,
+      },
+      {
+        title: '24x7 Live News & Cricket Updates',
+        items: newsItems,
+        onViewAll: () => jumpToExplorer('news'),
+        onLoadMore: newsHasMore
+          ? () => void loadLiveHub(newsSection, newsSearch, newsPage + 1, true)
+          : undefined,
+        loadingMore: newsLoading,
+      },
+      {
+        title: 'Web Series & Full Season Serials',
+        items: seriesItems,
+        onViewAll: () => {
+          setMovieCategory('webseries');
+          jumpToExplorer('movies');
+          void loadHindiMovies('webseries', '', 1, false);
+        },
+      },
+      {
+        title: 'South & Bollywood Blockbusters (Hindi Dubbed)',
+        items: southHindiItems,
+        onViewAll: () => jumpToExplorer('movies'),
+        onLoadMore: movieHasMore
+          ? () => void loadHindiMovies(movieCategory, movieSearch, moviePage + 1, true)
+          : undefined,
+        loadingMore: movieLoading,
+      },
+      {
+        title: 'Hollywood Sci-Fi & Action (Hindi Dubbed)',
+        items: sciFiItems,
+        onViewAll: () => {
+          setMovieCategory('hollywood');
+          jumpToExplorer('movies');
+          void loadHindiMovies('hollywood', '', 1, false);
+        },
+      },
+      {
+        title: 'Crime, Mystery & Suspense Thrillers',
+        items: crimeThrillerItems,
+        onViewAll: () => {
+          setMovieCategory('thriller');
+          jumpToExplorer('movies');
+          void loadHindiMovies('thriller', '', 1, false);
+        },
+      },
+      {
+        title: 'Hindi Dubbed Anime & Family Cartoons',
+        items: animeItems,
+        onViewAll: () => {
+          setMovieCategory('anime');
+          jumpToExplorer('movies');
+          void loadHindiMovies('anime', '', 1, false);
+        },
+      },
+      {
+        title: 'Hindi & Bhojpuri Hit Songs',
+        items: musicItems,
+        onViewAll: () => jumpToExplorer('songs'),
+        onLoadMore: songHasMore
+          ? () => void loadSongs(songCategory, songSearch, songPage + 1, true)
+          : undefined,
+        loadingMore: songLoading,
+      },
+      {
+        title: 'OpenTube Movies & Indie Cinema',
+        items: peertubeVideos,
+        onViewAll: () => jumpToExplorer('peertube'),
+        onLoadMore: peertubeHasMore
+          ? () => void loadPeerTubeVideos(peertubeCat, peertubeSearch, peertubePage + 1, true)
+          : undefined,
+        loadingMore: peertubeLoading,
+      },
+      {
+        title: 'Dub-Ready & Classic World Cinema',
+        items: classicDubItems,
+        onViewAll: () => jumpToExplorer('archive'),
+      },
+    ];
+  }, [
+    publishedVideos,
+    cricketStreams,
+    newsStreams,
+    ottShelves,
+    liveMovies,
+    dmMovies,
+    liveSongs,
+    peertubeVideos,
+    iaMovies,
+    cricketHasMore,
+    cricketSection,
+    cricketSearch,
+    cricketPage,
+    cricketLoading,
+    newsHasMore,
+    newsSection,
+    newsSearch,
+    newsPage,
+    newsLoading,
+    movieHasMore,
+    movieCategory,
+    movieSearch,
+    moviePage,
+    movieLoading,
+    songHasMore,
+    songCategory,
+    songSearch,
+    songPage,
+    songLoading,
+    peertubeHasMore,
+    peertubeCat,
+    peertubeSearch,
+    peertubePage,
+    peertubeLoading,
+  ]);
 
   const handleToggleUnavailable = (id: string) => {
     setVideos((prev) =>
@@ -798,6 +1100,7 @@ export default function App() {
   const jumpToExplorer = (mode: ExplorerMode) => {
     setExplorerMode(mode);
     if (mode === 'freemovies' && dmMovies.length === 0) void loadFreeMovies('hindi', '', 1, false);
+    if (mode === 'peertube' && peertubeVideos.length === 0) void loadPeerTubeVideos('all', '', 1, false);
     if (mode === 'archive' && iaMovies.length === 0) void loadArchiveMovies('', 1, false, iaCollection);
     if (mode === 'news' && newsStreams.length === 0) void loadLiveHub(newsSection, '', 1, false);
     if (mode === 'cricket' && cricketStreams.length === 0) void loadLiveHub(cricketSection, '', 1, false);
@@ -917,6 +1220,8 @@ export default function App() {
                 video={activeVideo}
                 isSaved={watchlistIds.includes(activeVideo.id)}
                 dataSaver={effectiveDataSaver}
+                relatedCatalog={partyCatalog}
+                watchlistIds={watchlistIds}
                 onToggleSave={handleToggleSave}
                 onToggleUnavailable={handleToggleUnavailable}
                 onOpenAiDub={(v) => {
@@ -924,6 +1229,7 @@ export default function App() {
                   setActiveTab('dub');
                 }}
                 onStartWatchParty={handleStartWatchParty}
+                onPlayVideo={handleSelectVideo}
                 onClose={() => setActiveVideoId(null)}
               />
             )}
@@ -1118,20 +1424,42 @@ export default function App() {
               )}
 
               <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                <div className="relative flex-1 max-w-lg">
-                  <Search
-                    className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="search"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search live cricket, 24x7 news, Hindi dubbed movies, songs..."
-                    aria-label="Search streams"
-                    className="w-full min-h-[44px] rounded-xl border border-zinc-800 bg-zinc-900/80 pl-10 pr-4 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
-                  />
-                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleOnlineCatalogSearch(searchQuery);
+                  }}
+                  className="flex flex-1 max-w-xl items-center gap-2"
+                >
+                  <div className="relative flex-1">
+                    <Search
+                      className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search any movie, web series, serial, match, or song..."
+                      aria-label="Search streams"
+                      className="w-full min-h-[44px] rounded-xl border border-zinc-800 bg-zinc-900/80 pl-10 pr-4 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+                    />
+                  </div>
+                  {searchQuery.trim().length >= 2 && (
+                    <button
+                      type="submit"
+                      disabled={onlineSearchLoading}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      {onlineSearchLoading ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>Search Online</span>
+                    </button>
+                  )}
+                </form>
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -1180,102 +1508,40 @@ export default function App() {
               )}
             </section>
 
-            {/* Curated Horizontal Category Shelves OR Filtered Grid */}
+            {/* Smooth Auto-Sliding OTT Category Shelves OR Filtered Grid */}
             {showHotstarShelves ? (
-              <div className="space-y-8">
-                {HOTSTAR_SHELVES.map((shelf) => {
-                  const extraItems =
-                    shelf.filterCategory === 'Live Cricket'
-                      ? cricketStreams
-                      : shelf.filterCategory === 'Live News'
-                      ? newsStreams
-                      : [];
-                  const combined = mergeUniqueItems(
-                    publishedVideos.filter(shelf.match),
-                    extraItems.filter(shelf.match)
-                  );
-                  if (combined.length === 0) return null;
-
-                  return (
-                    <section key={shelf.title} className="space-y-3.5">
-                      <div className="flex items-center justify-between gap-4">
-                        <h2 className="font-display text-lg font-semibold tracking-tight text-white">
-                          {shelf.title}
-                        </h2>
-                        {shelf.filterCategory !== 'All' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (shelf.filterCategory === 'Live Cricket') jumpToExplorer('cricket');
-                              else if (shelf.filterCategory === 'Live News') jumpToExplorer('news');
-                              else setCategoryFilter(shelf.filterCategory);
-                            }}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-zinc-400 hover:text-white transition-colors whitespace-nowrap shrink-0"
-                          >
-                            <span>View All</span>
-                            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="flex gap-4 overflow-x-auto pb-2 snap-x snap-mandatory">
-                        {combined.slice(0, 14).map((video) => (
-                          <div
-                            key={`${shelf.title}-${video.id}`}
-                            className="w-[260px] sm:w-[285px] shrink-0 snap-start"
-                          >
-                            <VideoCard
-                              video={video}
-                              isActive={activeVideoId === video.id}
-                              isSaved={watchlistIds.includes(video.id)}
-                              dataSaver={effectiveDataSaver}
-                              onPlay={handleSelectVideo}
-                              onToggleSave={handleToggleSave}
-                              onWatchParty={handleStartWatchParty}
-                              onRemove={video.isCustom ? handleRemoveVideo : undefined}
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    </section>
-                  );
-                })}
+              <div className="space-y-9">
+                {slidingShelves.map((shelf) => (
+                  <CinemaCarouselShelf
+                    key={shelf.title}
+                    title={shelf.title}
+                    items={shelf.items}
+                    activeVideoId={activeVideoId}
+                    watchlistIds={watchlistIds}
+                    dataSaver={effectiveDataSaver}
+                    onPlay={handleSelectVideo}
+                    onToggleSave={handleToggleSave}
+                    onWatchParty={handleStartWatchParty}
+                    onRemove={handleRemoveVideo}
+                    onViewAll={shelf.onViewAll}
+                    onLoadMore={shelf.onLoadMore}
+                    loadingMore={shelf.loadingMore}
+                  />
+                ))}
 
                 {customShelfItems.length > 0 && (
-                  <section className="space-y-3.5">
-                    <div className="flex items-center justify-between gap-4">
-                      <h2 className="font-display text-lg font-semibold tracking-tight text-white">
-                        Your Added Streams
-                      </h2>
-                      <button
-                        type="button"
-                        onClick={() => setCategoryFilter('Custom')}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-zinc-400 hover:text-white transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <span>View All</span>
-                        <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    </div>
-                    <div className="flex gap-4 overflow-x-auto pb-2 snap-x snap-mandatory">
-                      {customShelfItems.map((video) => (
-                        <div
-                          key={`custom-${video.id}`}
-                          className="w-[260px] sm:w-[285px] shrink-0 snap-start"
-                        >
-                          <VideoCard
-                            video={video}
-                            isActive={activeVideoId === video.id}
-                            isSaved={watchlistIds.includes(video.id)}
-                            dataSaver={effectiveDataSaver}
-                            onPlay={handleSelectVideo}
-                            onToggleSave={handleToggleSave}
-                            onWatchParty={handleStartWatchParty}
-                            onRemove={video.isCustom ? handleRemoveVideo : undefined}
-                          />
-                        </div>
-                      ))}
-                    </div>
-                  </section>
+                  <CinemaCarouselShelf
+                    title="Your Added Streams"
+                    items={customShelfItems}
+                    activeVideoId={activeVideoId}
+                    watchlistIds={watchlistIds}
+                    dataSaver={effectiveDataSaver}
+                    onPlay={handleSelectVideo}
+                    onToggleSave={handleToggleSave}
+                    onWatchParty={handleStartWatchParty}
+                    onRemove={handleRemoveVideo}
+                    onViewAll={() => setCategoryFilter('Custom')}
+                  />
                 )}
               </div>
             ) : filteredVideos.length > 0 ? (
@@ -1412,6 +1678,22 @@ export default function App() {
                     >
                       <Tv className="h-4 w-4" aria-hidden="true" />
                       <span>Free Cinema Hub</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExplorerMode('peertube');
+                        if (peertubeVideos.length === 0) void loadPeerTubeVideos('all', '', 1, false);
+                      }}
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        explorerMode === 'peertube'
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-zinc-950 border border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      }`}
+                    >
+                      <Clapperboard className="h-4 w-4" aria-hidden="true" />
+                      <span>OpenTube Platform</span>
                     </button>
 
                     <button
@@ -1691,11 +1973,14 @@ export default function App() {
                         {(
                           [
                             ['all', 'All Hindi Dub'],
+                            ['webseries', 'Web Series'],
                             ['south', 'South Hindi'],
-                            ['hollywood', 'Hollywood Hindi'],
+                            ['hollywood', 'Hollywood Sci-Fi'],
+                            ['thriller', 'Crime & Thriller'],
                             ['action', 'Action'],
                             ['comedy', 'Comedy'],
-                            ['horror', 'Horror / Thriller'],
+                            ['horror', 'Horror'],
+                            ['anime', 'Anime Hindi'],
                           ] as const
                         ).map(([key, label]) => (
                           <button
@@ -2051,7 +2336,130 @@ export default function App() {
                   </div>
                 )}
 
-                {/* EXPLORER 6: 22,400+ CINEMA ARCHIVE */}
+                {/* EXPLORER 6: OPENTUBE FEDERATED VIDEO & MOVIES PLATFORM (Direct HLS/MP4 + Clean Iframe) */}
+                {explorerMode === 'peertube' && (
+                  <div className="space-y-4">
+                    <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(
+                          [
+                            ['all', 'All OpenTube Movies'],
+                            ['hindi', 'Hindi & Indian'],
+                            ['action', 'Action & Thriller'],
+                            ['scifi', 'Sci-Fi & Fantasy'],
+                            ['animation', 'Animation'],
+                            ['documentary', 'Documentary'],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => {
+                              setPeertubeCat(key);
+                              setPeertubeSearch('');
+                              void loadPeerTubeVideos(key, '', 1, false);
+                            }}
+                            className={`min-h-[34px] rounded-lg border px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                              peertubeCat === key
+                                ? 'border-rose-500 bg-rose-600 text-white'
+                                : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-800'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void loadPeerTubeVideos(peertubeCat, peertubeSearch, 1, false);
+                        }}
+                        className="flex items-center gap-2 w-full md:w-auto"
+                      >
+                        <input
+                          type="search"
+                          value={peertubeSearch}
+                          onChange={(e) => setPeertubeSearch(e.target.value)}
+                          placeholder="Search OpenTube movies & indie videos..."
+                          aria-label="Search OpenTube catalog"
+                          className="flex-1 md:w-72 min-h-[38px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={peertubeLoading}
+                          className="min-h-[38px] rounded-xl bg-rose-600 px-3.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {peertubeLoading ? 'Loading...' : 'Search'}
+                        </button>
+                      </form>
+                    </div>
+
+                    {peertubeError && (
+                      <p className="text-xs text-amber-400" role="alert">
+                        {peertubeError}
+                      </p>
+                    )}
+
+                    {peertubeLoading && peertubeVideos.length === 0 ? (
+                      <div className="flex items-center justify-center gap-2 py-8 text-xs text-zinc-400">
+                        <Loader2 className="h-4 w-4 animate-spin text-rose-500" aria-hidden="true" />
+                        <span>Loading OpenTube movies &amp; direct HLS streams...</span>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                          {peertubeVideos.map((ptItem) => (
+                            <VideoCard
+                              key={`pt-live-${ptItem.id}`}
+                              video={ptItem}
+                              isActive={activeVideoId === ptItem.id}
+                              isSaved={watchlistIds.includes(ptItem.id)}
+                              dataSaver={effectiveDataSaver}
+                              onPlay={handleSelectVideo}
+                              onToggleSave={(id) => {
+                                if (!videos.some((x) => x.id === id)) {
+                                  setVideos((prev) => [...prev, ptItem]);
+                                }
+                                handleToggleSave(id);
+                              }}
+                              onWatchParty={handleStartWatchParty}
+                            />
+                          ))}
+                        </div>
+
+                        {peertubeHasMore && (
+                          <div className="flex justify-center pt-2">
+                            <button
+                              type="button"
+                              disabled={peertubeLoading}
+                              onClick={() =>
+                                void loadPeerTubeVideos(
+                                  peertubeCat,
+                                  peertubeSearch,
+                                  peertubePage + 1,
+                                  true
+                                )
+                              }
+                              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800 px-5 py-2.5 text-xs font-semibold text-white hover:bg-zinc-700 disabled:opacity-50"
+                            >
+                              {peertubeLoading ? (
+                                <>
+                                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                                  <span>Loading Page {peertubePage + 1}...</span>
+                                </>
+                              ) : (
+                                <span>Load More OpenTube Movies</span>
+                              )}
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* EXPLORER 7: 22,400+ CINEMA ARCHIVE */}
                 {explorerMode === 'archive' && (
                   <div className="space-y-4">
                     <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
