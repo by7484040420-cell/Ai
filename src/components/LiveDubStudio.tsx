@@ -11,6 +11,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { VideoItem } from '../types/video.ts';
+import { apiUrl, resolveMediaUrl } from '../utils/appRuntime.ts';
 import {
   computeLipSyncRate,
   DEMO_SINTEL_CUES,
@@ -357,7 +358,7 @@ export function LiveDubStudio({ catalogVideos, initialVideo }: LiveDubStudioProp
             try {
               if (selectedCatalogMovie.srtUrl) {
                 const srtRes = await fetch(
-                  `/api/dub/archive-srt?url=${encodeURIComponent(selectedCatalogMovie.srtUrl)}`
+                  apiUrl(`/api/dub/archive-srt?url=${encodeURIComponent(selectedCatalogMovie.srtUrl)}`)
                 );
                 if (srtRes.ok) {
                   const parsed = parseSrtOrVtt(await srtRes.text());
@@ -443,7 +444,7 @@ export function LiveDubStudio({ catalogVideos, initialVideo }: LiveDubStudioProp
         };
       }
 
-      const res = await fetch('/api/dub/full-video', {
+      const res = await fetch(apiUrl('/api/dub/full-video'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(bodyPayload),
@@ -726,7 +727,7 @@ export function LiveDubStudio({ catalogVideos, initialVideo }: LiveDubStudioProp
                   <video
                     ref={videoRef}
                     key={activeVideoSrc}
-                    src={activeVideoSrc}
+                    src={resolveMediaUrl(activeVideoSrc)}
                     controls
                     playsInline
                     onTimeUpdate={handleVideoTimeUpdate}

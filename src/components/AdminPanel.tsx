@@ -21,6 +21,7 @@ import type {
   VideoItem,
 } from '../types/video.ts';
 import { isValidHttpsUrl, parseEmbedInput } from '../utils/embedParser.ts';
+import { apiUrl } from '../utils/appRuntime.ts';
 
 interface AdminPanelProps {
   videos: VideoItem[];
@@ -34,6 +35,12 @@ interface AdminPanelProps {
 type AdminSection = 'importer' | 'editor' | 'catalog';
 
 const CATEGORIES: VideoCategory[] = [
+  'Live Cricket',
+  'Cricket News',
+  'Live News',
+  'Hindi Dub',
+  'Hindi Songs',
+  'Bhojpuri Songs',
   'Sci-Fi',
   'Animation',
   'Documentary',
@@ -84,7 +91,7 @@ export function AdminPanel({
 
   useEffect(() => {
     let active = true;
-    fetch('/api/dub/status')
+    fetch(apiUrl('/api/dub/status'))
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { omdbConfigured?: boolean; tmdbConfigured?: boolean } | null) => {
         if (active && data) {
@@ -127,7 +134,7 @@ export function AdminPanel({
     setLookupLoading(true);
     setLookupError(null);
     try {
-      const res = await fetch(`/api/metadata/lookup?q=${encodeURIComponent(q)}`);
+      const res = await fetch(apiUrl(`/api/metadata/lookup?q=${encodeURIComponent(q)}`));
       const raw = await res.text();
       let data: {
         results?: MetadataSearchResult[];
@@ -669,7 +676,7 @@ export function AdminPanel({
                 type="text"
                 value={newServerLabel}
                 onChange={(e) => setNewServerLabel(e.target.value)}
-                placeholder="Server 1 · YouTube"
+                placeholder="Server 1 · HD Stream"
                 className="sm:col-span-3 min-h-[42px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
               />
               <input
@@ -683,7 +690,7 @@ export function AdminPanel({
                 type="text"
                 value={newServerInput}
                 onChange={(e) => setNewServerInput(e.target.value)}
-                placeholder="YouTube/Archive link, .mp4 URL, or <iframe> code"
+                placeholder="Stream URL, .mp4 link, or <iframe> code"
                 className="sm:col-span-5 min-h-[42px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
               />
               <button

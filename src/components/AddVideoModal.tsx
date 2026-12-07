@@ -10,6 +10,12 @@ interface AddVideoModalProps {
 }
 
 const CATEGORIES: VideoCategory[] = [
+  'Live Cricket',
+  'Cricket News',
+  'Live News',
+  'Hindi Dub',
+  'Hindi Songs',
+  'Bhojpuri Songs',
   'Sci-Fi',
   'Animation',
   'Documentary',
@@ -147,7 +153,7 @@ export function AddVideoModal({ isOpen, onClose, onAddVideo }: AddVideoModalProp
               rows={2}
               value={rawUrl}
               onChange={(e) => setRawUrl(e.target.value)}
-              placeholder="https://www.youtube.com/watch?v=... or <iframe src='https://...'></iframe>"
+              placeholder="https://.../stream or <iframe src='https://...'></iframe>"
               className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
             />
             {parsedPreview && (

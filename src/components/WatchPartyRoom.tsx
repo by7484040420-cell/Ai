@@ -4,11 +4,10 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
-  Eye,
-  EyeOff,
   Film,
   Languages,
   Link2,
+  Loader2,
   LogIn,
   Maximize2,
   MessageCircle,
@@ -25,6 +24,7 @@ import {
   Send,
   Share2,
   SlidersHorizontal,
+  Upload,
   Users,
   Video,
   VideoOff,
@@ -45,6 +45,8 @@ import {
   WATCH_LANGUAGES,
   type SubtitleCue,
 } from '../utils/onDeviceDub.ts';
+import { CleanCinemaFrame } from './CleanCinemaFrame.tsx';
+import { apiUrl, resolveMediaUrl, wsUrl } from '../utils/appRuntime.ts';
 
 function formatClockTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -80,6 +82,7 @@ interface WatchPartyRoomProps {
   catalogVideos: VideoItem[];
   initialVideo?: VideoItem | null;
   initialRoomCode?: string | null;
+  dataSaver?: boolean;
 }
 
 const RTC_CONFIG: RTCConfiguration = {
@@ -114,6 +117,7 @@ export function WatchPartyRoom({
   catalogVideos,
   initialVideo,
   initialRoomCode,
+  dataSaver = false,
 }: WatchPartyRoomProps) {
   const defaultMovie = useMemo(() => {
     if (initialVideo && initialVideo.servers.length > 0) return initialVideo;
@@ -181,23 +185,28 @@ export function WatchPartyRoom({
   const [durationSec, setDurationSec] = useState(0);
   const [isVideoPlaying, setIsVideoPlaying] = useState(false);
   const [movieMuted, setMovieMuted] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
 
-  // Full Display Watch Party state (Side Chat + Incoming SMS Popups + Resizable S/M/L Call Faces)
+  // Full Display Watch Party state (Side Chat + Incoming SMS Popups + Hand-Zoom/Drag Faces)
   const [isFullDisplay, setIsFullDisplay] = useState(false);
+  const [hudVisible, setHudVisible] = useState(true);
   const [fullDisplayChatOpen, setFullDisplayChatOpen] = useState(false);
-  const [showFacesInFullDisplay, setShowFacesInFullDisplay] = useState(true);
-  const [faceSize, setFaceSize] = useState<'sm' | 'md' | 'lg'>('md');
+  const [faceScale, setFaceScale] = useState(1);
+  const [facePos, setFacePos] = useState<{ x: number; y: number } | null>(null);
   const [unreadFullDisplayCount, setUnreadFullDisplayCount] = useState(0);
   const [toastMessages, setToastMessages] = useState<PartyChatMessage[]>([]);
 
-  // Custom Direct Link or <iframe> input inside Watch Party
+  // Custom Direct Link, <iframe>, or Phone/PC Video Upload inside Watch Party
   const [customLinkInput, setCustomLinkInput] = useState('');
   const [customTitleInput, setCustomTitleInput] = useState('');
   const [customLinkError, setCustomLinkError] = useState<string | null>(null);
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const stageWrapperRef = useRef<HTMLDivElement | null>(null);
   const usedNativeFullscreenRef = useRef(false);
+  const hudHideTimerRef = useRef<number | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
   const fullChatBottomRef = useRef<HTMLDivElement | null>(null);
@@ -212,6 +221,24 @@ export function WatchPartyRoom({
   const membersRef = useRef<PartyMember[]>([]);
   const isFullDisplayRef = useRef(false);
   const fullDisplayChatOpenRef = useRef(false);
+
+  // Hand gesture refs for Call Faces (Drag to move + Pinch / Corner-Drag to zoom)
+  const faceDragRef = useRef<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+  } | null>(null);
+  const faceZoomRef = useRef<{
+    startX: number;
+    startY: number;
+    origScale: number;
+  } | null>(null);
+  const pinchRef = useRef<{
+    startDist: number;
+    origScale: number;
+  } | null>(null);
 
   useEffect(() => {
     membersRef.current = members;
@@ -439,8 +466,7 @@ export function WatchPartyRoom({
       setConnState('connecting');
       setPartyError(null);
 
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${protocol}//${window.location.host}/ws/watch-party`);
+      const ws = new WebSocket(wsUrl('/ws/watch-party'));
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -650,18 +676,38 @@ export function WatchPartyRoom({
     }
   }, [messages.length, fullDisplayChatOpen]);
 
+  const scheduleHudAutoHide = useCallback(() => {
+    if (hudHideTimerRef.current) window.clearTimeout(hudHideTimerRef.current);
+    setHudVisible(true);
+    hudHideTimerRef.current = window.setTimeout(() => {
+      if (isFullDisplayRef.current && videoRef.current && !videoRef.current.paused) {
+        setHudVisible(false);
+      }
+    }, 3800);
+  }, []);
+
   useEffect(() => {
     const onFullscreenChange = () => {
       if (!document.fullscreenElement && usedNativeFullscreenRef.current) {
         usedNativeFullscreenRef.current = false;
         setIsFullDisplay(false);
         setFullDisplayChatOpen(false);
+        try {
+          (screen.orientation as { unlock?: () => void })?.unlock?.();
+        } catch {
+          // Ignore orientation unlock errors
+        }
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isFullDisplayRef.current && !document.fullscreenElement) {
         setIsFullDisplay(false);
         setFullDisplayChatOpen(false);
+        try {
+          (screen.orientation as { unlock?: () => void })?.unlock?.();
+        } catch {
+          // Ignore orientation unlock errors
+        }
       }
     };
     document.addEventListener('fullscreenchange', onFullscreenChange);
@@ -669,12 +715,14 @@ export function WatchPartyRoom({
     return () => {
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       window.removeEventListener('keydown', onKeyDown);
+      if (hudHideTimerRef.current) window.clearTimeout(hudHideTimerRef.current);
     };
   }, []);
 
   const enterFullDisplay = async () => {
     setUnreadFullDisplayCount(0);
     setIsFullDisplay(true);
+    scheduleHudAutoHide();
     const container = stageWrapperRef.current;
     if (container?.requestFullscreen) {
       try {
@@ -684,6 +732,12 @@ export function WatchPartyRoom({
         usedNativeFullscreenRef.current = false;
       }
     }
+    try {
+      const ori = screen.orientation as { lock?: (mode: string) => Promise<void> };
+      await ori?.lock?.('landscape');
+    } catch {
+      // Orientation lock is optional on desktop/iOS browsers
+    }
   };
 
   const exitFullDisplay = () => {
@@ -691,6 +745,11 @@ export function WatchPartyRoom({
     setIsFullDisplay(false);
     setFullDisplayChatOpen(false);
     setUnreadFullDisplayCount(0);
+    try {
+      (screen.orientation as { unlock?: () => void })?.unlock?.();
+    } catch {
+      // Ignore orientation unlock errors
+    }
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
     }
@@ -704,15 +763,20 @@ export function WatchPartyRoom({
     } else {
       el.pause();
     }
+    if (isFullDisplayRef.current) scheduleHudAutoHide();
   };
 
   const handleSeekRelative = (deltaSec: number) => {
     const el = videoRef.current;
     if (!el) return;
     const maxDur = Number.isFinite(el.duration) ? el.duration : durationSec || 0;
-    const target = Math.max(0, Math.min(maxDur || el.currentTime + deltaSec, el.currentTime + deltaSec));
+    const target = Math.max(
+      0,
+      Math.min(maxDur || el.currentTime + deltaSec, el.currentTime + deltaSec)
+    );
     el.currentTime = target;
     setCurrentTimeSec(target);
+    if (isFullDisplayRef.current) scheduleHudAutoHide();
   };
 
   const handleScrubVideo = (nextSec: number) => {
@@ -720,12 +784,43 @@ export function WatchPartyRoom({
     if (!el) return;
     el.currentTime = nextSec;
     setCurrentTimeSec(nextSec);
+    if (isFullDisplayRef.current) scheduleHudAutoHide();
+  };
+
+  const handleCyclePlaybackRate = () => {
+    const rates = [1, 1.25, 1.5];
+    const next = rates[(rates.indexOf(playbackRate) + 1) % rates.length] ?? 1;
+    setPlaybackRate(next);
+    if (videoRef.current) {
+      videoRef.current.playbackRate = next;
+    }
   };
 
   const handleCustomLinkSubmit = (e: FormEvent) => {
     e.preventDefault();
     setCustomLinkError(null);
-    const parsed = parseEmbedInput(customLinkInput);
+    const trimmed = customLinkInput.trim();
+
+    // If someone pastes a Watch Party invite URL (?party=8JJUXR), join that room directly!
+    try {
+      const maybeUrl = new URL(trimmed);
+      const partyParam = maybeUrl.searchParams.get('party')?.trim();
+      if (partyParam && partyParam.length >= 4) {
+        const nextRoom = partyParam.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+        cleanupAllRtc();
+        setMessages([]);
+        setRoomCodeInput(nextRoom);
+        setActiveRoomId(nextRoom);
+        setCustomLinkInput('');
+        setShowMediaOptions(false);
+        setSyncNotice(`Joined Watch Party room ${nextRoom}.`);
+        return;
+      }
+    } catch {
+      // Not a URL with ?party=, continue parsing as video/iframe link
+    }
+
+    const parsed = parseEmbedInput(trimmed);
     if (!parsed.ok) {
       setCustomLinkError(parsed.error);
       return;
@@ -751,7 +846,73 @@ export function WatchPartyRoom({
     setCustomLinkInput('');
     setCustomTitleInput('');
     setShowMediaOptions(false);
-    setSyncNotice(`Loaded ${parsed.kind === 'video' ? 'ad-free Direct Stream' : 'Embed Stream'} for everyone.`);
+    setSyncNotice(
+      `Loaded ${parsed.kind === 'video' ? 'ad-free Direct Stream' : 'Embed Stream'} for everyone.`
+    );
+  };
+
+  const handleUploadPartyVideo = (file: File | undefined) => {
+    if (!file) return;
+    setUploadError(null);
+    if (file.size > 180 * 1024 * 1024) {
+      setUploadError('Please choose a video up to 180 MB for Watch Party upload.');
+      return;
+    }
+    setUploadPct(1);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', apiUrl(`/api/party/upload?filename=${encodeURIComponent(file.name)}`));
+    xhr.setRequestHeader('Content-Type', file.type || 'video/mp4');
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        setUploadPct(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+      }
+    };
+
+    xhr.onload = () => {
+      setUploadPct(null);
+      try {
+        const res = JSON.parse(xhr.responseText) as {
+          ok?: boolean;
+          url?: string;
+          title?: string;
+          error?: string;
+        };
+        if (xhr.status >= 200 && xhr.status < 300 && res.url) {
+          const uploadId = `upload-${Date.now().toString(36)}`;
+          const nextTitle = res.title || file.name;
+          window.speechSynthesis?.cancel();
+          setSelectedLang('en');
+          setRoomVideoId(uploadId);
+          setRoomVideoTitle(nextTitle);
+          setRoomEmbedUrl(res.url);
+          setRoomKind('video');
+          setCurrentTimeSec(0);
+          setDurationSec(0);
+          setIsVideoPlaying(false);
+          emitVideoSync(false, 0, {
+            videoId: uploadId,
+            videoTitle: nextTitle,
+            embedUrl: res.url,
+            kind: 'video',
+          });
+          setShowMediaOptions(false);
+          setSyncNotice(`Uploaded "${nextTitle}" — now playing for everyone in room ${activeRoomId}!`);
+        } else {
+          setUploadError(res.error || 'Video upload failed.');
+        }
+      } catch {
+        setUploadError('Unexpected response while uploading video.');
+      }
+    };
+
+    xhr.onerror = () => {
+      setUploadPct(null);
+      setUploadError('Network error while uploading video.');
+    };
+
+    xhr.send(file);
   };
 
   const emitVideoSync = (
@@ -966,7 +1127,7 @@ export function WatchPartyRoom({
         let baseCues: SubtitleCue[] | null = null;
         if (activeCatalogItem?.srtUrl) {
           const srtRes = await fetch(
-            `/api/dub/archive-srt?url=${encodeURIComponent(activeCatalogItem.srtUrl)}`
+            apiUrl(`/api/dub/archive-srt?url=${encodeURIComponent(activeCatalogItem.srtUrl)}`)
           );
           if (srtRes.ok) {
             baseCues = parseSrtOrVtt(await srtRes.text());
@@ -1173,11 +1334,20 @@ export function WatchPartyRoom({
             <div
               className={
                 isFullDisplay
-                  ? 'relative flex-1 min-w-0 h-full bg-black flex flex-col justify-center'
+                  ? 'relative flex-1 min-w-0 h-full bg-black flex flex-col justify-center overflow-hidden'
                   : 'w-full'
               }
             >
               <div
+                onClick={() => {
+                  if (isFullDisplay) {
+                    if (hudVisible) {
+                      setHudVisible(false);
+                    } else {
+                      scheduleHudAutoHide();
+                    }
+                  }
+                }}
                 className={
                   isFullDisplay
                     ? 'relative w-full h-full bg-black flex items-center justify-center'
@@ -1189,13 +1359,24 @@ export function WatchPartyRoom({
                     <video
                       ref={videoRef}
                       key={roomEmbedUrl}
-                      src={roomEmbedUrl}
+                      src={resolveMediaUrl(roomEmbedUrl)}
+                      preload={dataSaver ? 'metadata' : 'auto'}
+                      controls={!isFullDisplay}
+                      controlsList="nodownload nofullscreen"
                       playsInline
                       muted={movieMuted}
-                      controlsList="nodownload nofullscreen"
-                      onClick={handleTogglePlayPause}
+                      onClick={(e) => {
+                        if (isFullDisplay) {
+                          e.stopPropagation();
+                          if (hudVisible) setHudVisible(false);
+                          else scheduleHudAutoHide();
+                        }
+                      }}
                       onLoadedMetadata={(e) => {
-                        setDurationSec(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0);
+                        setDurationSec(
+                          Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0
+                        );
+                        e.currentTarget.playbackRate = playbackRate;
                         if (pendingStateRef.current) {
                           const { isPlaying, currentTime } = pendingStateRef.current;
                           pendingStateRef.current = null;
@@ -1210,9 +1391,11 @@ export function WatchPartyRoom({
                       onPlay={(e) => {
                         setIsVideoPlaying(true);
                         emitVideoSync(true, e.currentTarget.currentTime);
+                        if (isFullDisplayRef.current) scheduleHudAutoHide();
                       }}
                       onPause={(e) => {
                         setIsVideoPlaying(false);
+                        setHudVisible(true);
                         window.speechSynthesis?.cancel();
                         emitVideoSync(false, e.currentTarget.currentTime);
                       }}
@@ -1222,13 +1405,13 @@ export function WatchPartyRoom({
                         emitVideoSync(!e.currentTarget.paused, e.currentTarget.currentTime);
                       }}
                       onTimeUpdate={handleVideoTimeUpdate}
-                      className="h-full w-full object-contain cursor-pointer"
+                      className="h-full w-full object-contain"
                     />
 
                     {activeSubtitle && selectedLang !== 'en' && (
                       <div
                         className={`pointer-events-none absolute inset-x-4 flex justify-center ${
-                          isFullDisplay ? 'bottom-20' : 'bottom-14'
+                          isFullDisplay ? 'bottom-16' : 'bottom-12'
                         }`}
                       >
                         <div className="rounded-xl bg-black/85 px-3 py-1.5 text-center backdrop-blur-sm border border-zinc-700/60 max-w-lg">
@@ -1240,13 +1423,11 @@ export function WatchPartyRoom({
                     )}
                   </>
                 ) : (
-                  <iframe
-                    key={roomEmbedUrl}
-                    src={roomEmbedUrl}
+                  <CleanCinemaFrame
+                    embedUrl={roomEmbedUrl}
                     title={roomVideoTitle}
-                    className="h-full w-full border-0"
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                    referrerPolicy="strict-origin-when-cross-origin"
+                    dataSaver={dataSaver}
+                    compact
                   />
                 )}
 
@@ -1273,159 +1454,256 @@ export function WatchPartyRoom({
                     type="button"
                     onClick={enterFullDisplay}
                     aria-label="Enter Full Display with Chat and Faces"
-                    className="absolute right-2.5 top-2.5 inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/20 bg-black/75 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-md hover:bg-rose-600 transition-colors"
+                    className="absolute right-2.5 top-2.5 inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/25 bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-md hover:bg-rose-600 transition-colors"
                   >
                     <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Full Display</span>
                   </button>
                 )}
 
-                {/* FULL DISPLAY OVERLAYS (Stay visible over movie during landscape/fullscreen!) */}
+                {/* FULL DISPLAY CINEMA OVERLAYS (Edge-to-Edge Landscape + Hand-Zoomable Faces + Side Chat + Video Options) */}
                 {isFullDisplay && (
                   <>
-                    {/* Top-Left Full Display Bar: Exit + Side Chat Toggle + Movie Title */}
-                    <div className="absolute left-3 top-3 z-20 flex flex-wrap items-center gap-1.5 max-w-[55%]">
-                      <button
-                        type="button"
-                        onClick={exitFullDisplay}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/20 bg-black/75 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur-md hover:bg-zinc-800 whitespace-nowrap"
+                    {/* Always-accessible tiny Chat + Video Call quick floating pill even when HUD auto-hides */}
+                    {!hudVisible && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute left-3 bottom-3 z-20 flex items-center gap-1.5"
                       >
-                        <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Exit</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setFullDisplayChatOpen((open) => !open);
-                          window.setTimeout(() => fullChatInputRef.current?.focus(), 80);
-                        }}
-                        className={`relative inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold backdrop-blur-md transition-colors whitespace-nowrap ${
-                          fullDisplayChatOpen
-                            ? 'border-rose-500 bg-rose-600 text-white'
-                            : 'border-white/20 bg-black/75 text-white hover:bg-zinc-800'
-                        }`}
-                      >
-                        {fullDisplayChatOpen ? (
-                          <PanelRightClose className="h-3.5 w-3.5" aria-hidden="true" />
-                        ) : (
-                          <PanelRightOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                        )}
-                        <span>Side Chat</span>
-                        {!fullDisplayChatOpen && unreadFullDisplayCount > 0 && (
-                          <span className="font-mono-tabular rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                            {unreadFullDisplayCount}
-                          </span>
-                        )}
-                      </button>
-
-                      <span className="hidden sm:inline-block truncate rounded-xl border border-white/10 bg-black/60 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 backdrop-blur-md">
-                        {roomVideoTitle}
-                      </span>
-                    </div>
-
-                    {/* Top-Right Resizable Video/Voice Call Faces Dock inside Full Display */}
-                    <div className="absolute right-3 top-3 z-20 flex flex-col items-end gap-1.5 max-w-[44%]">
-                      <div className="flex flex-wrap items-center justify-end gap-1 rounded-xl border border-white/15 bg-black/75 p-1 backdrop-blur-md">
                         <button
                           type="button"
-                          onClick={handleToggleMic}
-                          aria-label={micEnabled ? 'Mute mic' : 'Enable voice call'}
-                          className={`inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded-lg px-2 text-[11px] font-semibold transition-colors ${
-                            micEnabled
-                              ? 'bg-emerald-600 text-white'
-                              : 'bg-zinc-800/90 text-zinc-200 hover:bg-zinc-700'
-                          }`}
+                          onClick={() => {
+                            setFullDisplayChatOpen((o) => !o);
+                            window.setTimeout(() => fullChatInputRef.current?.focus(), 80);
+                          }}
+                          className="relative inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-white/20 bg-black/65 px-3 py-1 text-[11px] font-semibold text-white backdrop-blur-md hover:bg-rose-600"
                         >
-                          {micEnabled ? (
-                            <Mic className="h-3.5 w-3.5" aria-hidden="true" />
-                          ) : (
-                            <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
-                          )}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={handleToggleCam}
-                          aria-label={camEnabled ? 'Turn camera off' : 'Enable video call'}
-                          className={`inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded-lg px-2 text-[11px] font-semibold transition-colors ${
-                            camEnabled
-                              ? 'bg-rose-600 text-white'
-                              : 'bg-zinc-800/90 text-zinc-200 hover:bg-zinc-700'
-                          }`}
-                        >
-                          {camEnabled ? (
-                            <Video className="h-3.5 w-3.5" aria-hidden="true" />
-                          ) : (
-                            <VideoOff className="h-3.5 w-3.5" aria-hidden="true" />
-                          )}
-                        </button>
-
-                        <div className="h-4 w-px bg-white/15 mx-0.5" aria-hidden="true" />
-
-                        {(['sm', 'md', 'lg'] as const).map((sz) => (
-                          <button
-                            key={sz}
-                            type="button"
-                            onClick={() => {
-                              setFaceSize(sz);
-                              setShowFacesInFullDisplay(true);
-                            }}
-                            title={`Face size ${sz.toUpperCase()}`}
-                            className={`min-h-[32px] rounded-lg px-2 text-[10px] font-bold uppercase transition-colors ${
-                              faceSize === sz && showFacesInFullDisplay
-                                ? 'bg-white text-zinc-950'
-                                : 'text-zinc-300 hover:bg-zinc-800'
-                            }`}
-                          >
-                            {sz === 'sm' ? 'S' : sz === 'md' ? 'M' : 'L'}
-                          </button>
-                        ))}
-
-                        <button
-                          type="button"
-                          onClick={() => setShowFacesInFullDisplay((v) => !v)}
-                          aria-label={showFacesInFullDisplay ? 'Hide call faces' : 'Show call faces'}
-                          className="inline-flex min-h-[32px] min-w-[32px] items-center justify-center rounded-lg text-zinc-300 hover:bg-zinc-800"
-                        >
-                          {showFacesInFullDisplay ? (
-                            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                          ) : (
-                            <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                          <MessageCircle className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+                          <span>Chat</span>
+                          {!fullDisplayChatOpen && unreadFullDisplayCount > 0 && (
+                            <span className="font-mono-tabular rounded-full bg-rose-500 px-1.5 py-0.2 text-[10px] font-bold text-white">
+                              {unreadFullDisplayCount}
+                            </span>
                           )}
                         </button>
                       </div>
+                    )}
 
-                      {showFacesInFullDisplay && (
-                        <div className="flex flex-wrap justify-end gap-1.5">
-                          {members.map((member) => {
-                            const isMe = member.peerId === myPeerId;
-                            const stream = isMe
-                              ? localPreviewStream
-                              : remoteStreams[member.peerId] ?? null;
-                            const hasVideoTrack = Boolean(
-                              stream && stream.getVideoTracks().some((t) => t.readyState === 'live')
-                            );
+                    {/* Auto-hiding Top Bar inside Full Display (Visible on tap or when paused) */}
+                    {hudVisible && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute inset-x-0 top-0 z-20 flex flex-wrap items-center justify-between gap-2 bg-gradient-to-b from-black/90 via-black/60 to-transparent px-3 pt-2.5 pb-6"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <button
+                            type="button"
+                            onClick={exitFullDisplay}
+                            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/20 bg-black/70 px-2.5 py-1 text-xs font-semibold text-white backdrop-blur-md hover:bg-zinc-800 whitespace-nowrap"
+                          >
+                            <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Exit</span>
+                          </button>
 
-                            return (
-                              <CallParticipantTile
-                                key={`fd-${member.peerId}`}
-                                member={member}
-                                isMe={isMe}
-                                stream={stream}
-                                hasVideoTrack={hasVideoTrack}
-                                muted={isMe || voiceMuteOutput}
-                                size={faceSize}
-                              />
-                            );
-                          })}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFullDisplayChatOpen((open) => !open);
+                              window.setTimeout(() => fullChatInputRef.current?.focus(), 80);
+                            }}
+                            className={`relative inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-semibold backdrop-blur-md transition-colors whitespace-nowrap ${
+                              fullDisplayChatOpen
+                                ? 'border-rose-500 bg-rose-600 text-white'
+                                : 'border-white/20 bg-black/70 text-white hover:bg-zinc-800'
+                            }`}
+                          >
+                            {fullDisplayChatOpen ? (
+                              <PanelRightClose className="h-3.5 w-3.5" aria-hidden="true" />
+                            ) : (
+                              <PanelRightOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span>Chat</span>
+                            {!fullDisplayChatOpen && unreadFullDisplayCount > 0 && (
+                              <span className="font-mono-tabular rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                {unreadFullDisplayCount}
+                              </span>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleToggleMic}
+                            className={`inline-flex min-h-[38px] items-center gap-1 rounded-xl border px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
+                              micEnabled
+                                ? 'border-emerald-500 bg-emerald-600 text-white'
+                                : 'border-white/20 bg-black/70 text-zinc-100'
+                            }`}
+                          >
+                            {micEnabled ? (
+                              <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+                            ) : (
+                              <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span className="hidden sm:inline">Voice</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleToggleCam}
+                            className={`inline-flex min-h-[38px] items-center gap-1 rounded-xl border px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
+                              camEnabled
+                                ? 'border-rose-500 bg-rose-600 text-white'
+                                : 'border-white/20 bg-black/70 text-zinc-100'
+                            }`}
+                          >
+                            {camEnabled ? (
+                              <Video className="h-3.5 w-3.5" aria-hidden="true" />
+                            ) : (
+                              <VideoOff className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span className="hidden sm:inline">Video Call</span>
+                          </button>
                         </div>
-                      )}
+
+                        <span className="hidden md:inline-block truncate max-w-xs rounded-xl bg-black/50 px-2.5 py-1 text-[11px] font-medium text-zinc-200">
+                          {roomVideoTitle}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Hand-Draggable & Pinch-Zoomable Video Call Faces (ZERO preset S/M/L buttons — drag & pinch/corner-zoom directly by hand!) */}
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      onPointerDown={(e) => {
+                        if ((e.target as HTMLElement).dataset.zoomHandle === 'true') return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const currentX = facePos?.x ?? rect.left;
+                        const currentY = facePos?.y ?? rect.top;
+                        faceDragRef.current = {
+                          startX: e.clientX,
+                          startY: e.clientY,
+                          origX: currentX,
+                          origY: currentY,
+                          moved: false,
+                        };
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                      }}
+                      onPointerMove={(e) => {
+                        if (faceZoomRef.current) {
+                          const dx = e.clientX - faceZoomRef.current.startX;
+                          const dy = e.clientY - faceZoomRef.current.startY;
+                          const delta = (dx + dy) / 140;
+                          setFaceScale(
+                            Math.max(0.55, Math.min(2.4, faceZoomRef.current.origScale + delta))
+                          );
+                          return;
+                        }
+                        if (!faceDragRef.current) return;
+                        const dx = e.clientX - faceDragRef.current.startX;
+                        const dy = e.clientY - faceDragRef.current.startY;
+                        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+                          faceDragRef.current.moved = true;
+                        }
+                        const maxW = window.innerWidth - 72;
+                        const maxH = window.innerHeight - 64;
+                        setFacePos({
+                          x: Math.max(8, Math.min(maxW, faceDragRef.current.origX + dx)),
+                          y: Math.max(8, Math.min(maxH, faceDragRef.current.origY + dy)),
+                        });
+                      }}
+                      onPointerUp={() => {
+                        faceDragRef.current = null;
+                        faceZoomRef.current = null;
+                      }}
+                      onTouchStart={(e) => {
+                        if (e.touches.length === 2) {
+                          const dist = Math.hypot(
+                            e.touches[0].clientX - e.touches[1].clientX,
+                            e.touches[0].clientY - e.touches[1].clientY
+                          );
+                          pinchRef.current = { startDist: dist || 1, origScale: faceScale };
+                          faceDragRef.current = null;
+                        }
+                      }}
+                      onTouchMove={(e) => {
+                        if (e.touches.length === 2 && pinchRef.current) {
+                          const dist = Math.hypot(
+                            e.touches[0].clientX - e.touches[1].clientX,
+                            e.touches[0].clientY - e.touches[1].clientY
+                          );
+                          const ratio = dist / pinchRef.current.startDist;
+                          setFaceScale(
+                            Math.max(0.55, Math.min(2.4, pinchRef.current.origScale * ratio))
+                          );
+                        }
+                      }}
+                      onTouchEnd={(e) => {
+                        if (e.touches.length < 2) {
+                          pinchRef.current = null;
+                        }
+                      }}
+                      style={
+                        facePos
+                          ? { left: `${facePos.x}px`, top: `${facePos.y}px` }
+                          : { right: '12px', top: '54px' }
+                      }
+                      title="Drag to move · Pinch or drag corner to zoom face size"
+                      className="fixed z-30 touch-none select-none cursor-grab active:cursor-grabbing flex flex-wrap gap-1.5 max-w-[90vw]"
+                    >
+                      {members.map((member, idx) => {
+                        const isMe = member.peerId === myPeerId;
+                        const stream = isMe
+                          ? localPreviewStream
+                          : remoteStreams[member.peerId] ?? null;
+                        const hasVideoTrack = Boolean(
+                          stream && stream.getVideoTracks().some((t) => t.readyState === 'live')
+                        );
+                        const tileW = Math.round(92 * faceScale);
+                        const tileH = Math.round(74 * faceScale);
+
+                        return (
+                          <div key={`fd-wrap-${member.peerId}`} className="relative">
+                            <CallParticipantTile
+                              member={member}
+                              isMe={isMe}
+                              stream={stream}
+                              hasVideoTrack={hasVideoTrack}
+                              muted={isMe || voiceMuteOutput}
+                              customWidth={tileW}
+                              customHeight={tileH}
+                            />
+                            {/* Bottom-right corner resize grip on the last visible face tile */}
+                            {idx === members.length - 1 && (
+                              <div
+                                data-zoom-handle="true"
+                                onPointerDown={(e) => {
+                                  e.stopPropagation();
+                                  faceZoomRef.current = {
+                                    startX: e.clientX,
+                                    startY: e.clientY,
+                                    origScale: faceScale,
+                                  };
+                                  (e.currentTarget.parentElement?.parentElement as HTMLElement | null)?.setPointerCapture?.(
+                                    e.pointerId
+                                  );
+                                }}
+                                aria-label="Drag to resize video call face"
+                                className="absolute -right-1 -bottom-1 z-10 flex h-6 w-6 items-center justify-center rounded-full border border-white/30 bg-black/80 text-[10px] font-bold text-white shadow cursor-nwse-resize"
+                              >
+                                ↘
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
 
                     {/* On-Screen Incoming SMS / Chat Popups inside Full Display (tap to reply!) */}
                     {!fullDisplayChatOpen && toastMessages.length > 0 && (
-                      <div className="absolute bottom-16 left-3 z-20 flex flex-col gap-1.5 max-w-[78%] sm:max-w-sm">
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute bottom-14 left-3 z-20 flex flex-col gap-1.5 max-w-[75%] sm:max-w-sm"
+                      >
                         {toastMessages.map((msg) => (
                           <button
                             key={`toast-${msg.id}`}
@@ -1444,16 +1722,19 @@ export function WatchPartyRoom({
                             </span>
                             <span className="break-words">{msg.text}</span>
                             <span className="ml-2 text-[10px] text-rose-400 font-medium">
-                              Tap to reply
+                              Reply
                             </span>
                           </button>
                         ))}
                       </div>
                     )}
 
-                    {/* Custom Bottom Playback Controls Bar inside Full Display */}
-                    {roomKind === 'video' && (
-                      <div className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-3 pb-2.5 pt-6">
+                    {/* Auto-Hiding Bottom Video Options Bar inside Full Display */}
+                    {hudVisible && roomKind === 'video' && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-3 pb-2.5 pt-6 space-y-1.5"
+                      >
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
@@ -1472,7 +1753,7 @@ export function WatchPartyRoom({
                             type="button"
                             onClick={() => handleSeekRelative(-10)}
                             aria-label="Back 10 seconds"
-                            className="hidden sm:inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg bg-zinc-900/80 text-zinc-200 hover:bg-zinc-800 shrink-0"
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg bg-zinc-900/80 text-zinc-200 hover:bg-zinc-800 shrink-0"
                           >
                             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
@@ -1481,7 +1762,7 @@ export function WatchPartyRoom({
                             type="button"
                             onClick={() => handleSeekRelative(10)}
                             aria-label="Forward 10 seconds"
-                            className="hidden sm:inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg bg-zinc-900/80 text-zinc-200 hover:bg-zinc-800 shrink-0"
+                            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg bg-zinc-900/80 text-zinc-200 hover:bg-zinc-800 shrink-0"
                           >
                             <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
@@ -1503,6 +1784,28 @@ export function WatchPartyRoom({
 
                           <button
                             type="button"
+                            onClick={handleCyclePlaybackRate}
+                            title="Playback speed"
+                            className="min-h-[36px] rounded-lg bg-zinc-900/80 px-2 text-[11px] font-mono-tabular font-semibold text-zinc-200 hover:bg-zinc-800 shrink-0"
+                          >
+                            {playbackRate}x
+                          </button>
+
+                          <select
+                            aria-label="Movie audio language"
+                            value={selectedLang}
+                            onChange={(e) => handleSelectPartyLanguage(e.target.value)}
+                            className="min-h-[36px] rounded-lg border border-zinc-700 bg-zinc-900/90 px-2 text-[11px] font-medium text-white focus:outline-none"
+                          >
+                            {WATCH_LANGUAGES.map((l) => (
+                              <option key={`fd-lang-${l.code}`} value={l.code}>
+                                {l.label}
+                              </option>
+                            ))}
+                          </select>
+
+                          <button
+                            type="button"
                             onClick={() => setMovieMuted((m) => !m)}
                             aria-label={movieMuted ? 'Unmute movie' : 'Mute movie'}
                             className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg bg-zinc-900/80 text-zinc-200 hover:bg-zinc-800 shrink-0"
@@ -1519,52 +1822,6 @@ export function WatchPartyRoom({
                   </>
                 )}
               </div>
-
-              {/* Clean Custom Playback Scrubber in Normal Mode (Prevents native video fullscreen hijack) */}
-              {!isFullDisplay && roomKind === 'video' && (
-                <div className="flex items-center gap-2 border-t border-zinc-800/80 bg-zinc-950 px-3 py-2">
-                  <button
-                    type="button"
-                    onClick={handleTogglePlayPause}
-                    aria-label={isVideoPlaying ? 'Pause' : 'Play'}
-                    className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg bg-rose-600 text-white hover:bg-rose-500 shrink-0"
-                  >
-                    {isVideoPlaying ? (
-                      <Pause className="h-4 w-4" aria-hidden="true" />
-                    ) : (
-                      <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-                    )}
-                  </button>
-
-                  <input
-                    type="range"
-                    min={0}
-                    max={durationSec || 100}
-                    step={0.5}
-                    value={Math.min(currentTimeSec, durationSec || 100)}
-                    onChange={(e) => handleScrubVideo(Number(e.target.value))}
-                    aria-label="Movie timeline"
-                    className="flex-1 accent-rose-500 cursor-pointer"
-                  />
-
-                  <span className="font-mono-tabular text-[11px] text-zinc-400 whitespace-nowrap shrink-0">
-                    {formatClockTime(currentTimeSec)} / {formatClockTime(durationSec)}
-                  </span>
-
-                  <button
-                    type="button"
-                    onClick={() => setMovieMuted((m) => !m)}
-                    aria-label={movieMuted ? 'Unmute movie' : 'Mute movie'}
-                    className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 shrink-0"
-                  >
-                    {movieMuted ? (
-                      <VolumeX className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
-                    ) : (
-                      <Volume2 className="h-3.5 w-3.5 text-zinc-200" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
-              )}
 
               {/* 1-Row Quick Call & Movie Controls Dock (Visible right below video in normal mode) */}
               {!isFullDisplay && (
@@ -1646,19 +1903,19 @@ export function WatchPartyRoom({
                         onClick={() => setShowMediaOptions((v) => !v)}
                         className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap"
                       >
-                        <Link2 className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
-                        <span>Link / Lang</span>
+                        <Upload className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+                        <span>Upload / Link</span>
                       </button>
                     </div>
                   </div>
 
-                  {/* Collapsible Movie Switcher, Direct Link / Iframe Paste & Dubbing Language */}
+                  {/* Collapsible Movie Switcher, Upload Video from Phone/PC, Direct Link / Iframe Paste & Dubbing Language */}
                   {showMediaOptions && (
                     <div className="border-t border-zinc-800 bg-zinc-950/70 p-3.5 space-y-3.5">
                       <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                         <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-300 shrink-0">
                           <Film className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
-                          <span>Catalog Movie:</span>
+                          <span>Catalog &amp; Hindi Dub:</span>
                         </span>
                         <select
                           aria-label="Choose movie for Watch Party"
@@ -1675,6 +1932,48 @@ export function WatchPartyRoom({
                         </select>
                       </div>
 
+                      {/* Upload Video File directly from Phone/PC so everyone in the room watches it together */}
+                      <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3 flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-zinc-200">
+                            Upload Video from Phone / PC
+                          </p>
+                          <p className="text-[11px] text-zinc-400">
+                            Uploads up to 180 MB so everyone in room {activeRoomId} watches together.
+                          </p>
+                        </div>
+                        <label className="inline-flex min-h-[38px] cursor-pointer items-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 whitespace-nowrap shrink-0">
+                          {uploadPct !== null ? (
+                            <>
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                              <span>Uploading {uploadPct}%</span>
+                            </>
+                          ) : (
+                            <>
+                              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Choose Video</span>
+                            </>
+                          )}
+                          <input
+                            type="file"
+                            accept="video/mp4,video/webm,video/quicktime,video/*"
+                            disabled={uploadPct !== null}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              handleUploadPartyVideo(file);
+                            }}
+                            className="sr-only"
+                          />
+                        </label>
+                      </div>
+
+                      {uploadError && (
+                        <p className="text-[11px] text-rose-400" role="alert">
+                          {uploadError}
+                        </p>
+                      )}
+
                       {/* Paste Direct Video URL (.mp4/.webm) or <iframe> Link */}
                       <form
                         onSubmit={handleCustomLinkSubmit}
@@ -1683,7 +1982,7 @@ export function WatchPartyRoom({
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-semibold text-zinc-200 inline-flex items-center gap-1.5">
                             <Link2 className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
-                            <span>Paste Direct MP4 Link or &lt;iframe&gt;</span>
+                            <span>Paste Direct MP4 Link, Stream URL or &lt;iframe&gt;</span>
                           </span>
                           <span className="text-[10px] text-emerald-400">
                             Direct MP4 = 0 ads &amp; 0 logos
@@ -1981,6 +2280,8 @@ function CallParticipantTile({
   hasVideoTrack,
   muted,
   size = 'md',
+  customWidth,
+  customHeight,
 }: {
   member: PartyMember;
   isMe: boolean;
@@ -1988,6 +2289,8 @@ function CallParticipantTile({
   hasVideoTrack: boolean;
   muted: boolean;
   size?: 'sm' | 'md' | 'lg';
+  customWidth?: number;
+  customHeight?: number;
 }) {
   const mediaRef = useRef<HTMLVideoElement | null>(null);
 
@@ -1998,7 +2301,9 @@ function CallParticipantTile({
   }, [stream]);
 
   const sizeClass =
-    size === 'sm'
+    customWidth && customHeight
+      ? ''
+      : size === 'sm'
       ? 'w-16 h-12 sm:w-20 sm:h-16'
       : size === 'lg'
       ? 'w-36 h-28 sm:w-44 sm:h-36'
@@ -2006,7 +2311,12 @@ function CallParticipantTile({
 
   return (
     <div
-      className={`relative ${sizeClass} shrink-0 rounded-xl border border-zinc-700/80 bg-zinc-900/95 overflow-hidden flex items-center justify-center shadow-lg transition-all`}
+      style={
+        customWidth && customHeight
+          ? { width: `${customWidth}px`, height: `${customHeight}px` }
+          : undefined
+      }
+      className={`relative ${sizeClass} shrink-0 rounded-xl border border-white/20 bg-zinc-900/95 overflow-hidden flex items-center justify-center shadow-lg`}
     >
       {stream && (
         <video
@@ -2024,16 +2334,14 @@ function CallParticipantTile({
 
       {!(hasVideoTrack && member.camEnabled) && (
         <div
-          className={`rounded-full flex items-center justify-center font-bold text-white ${
-            size === 'sm' ? 'h-6 w-6 text-[10px]' : size === 'lg' ? 'h-12 w-12 text-base' : 'h-9 w-9 text-xs'
-          }`}
+          className="h-9 w-9 rounded-full flex items-center justify-center text-xs font-bold text-white"
           style={{ backgroundColor: member.color }}
         >
           {(member.name[0] || 'U').toUpperCase()}
         </div>
       )}
 
-      <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-1 bg-gradient-to-t from-black/90 to-transparent px-1.5 py-1 text-[10px] text-white">
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-1 bg-gradient-to-t from-black/90 to-transparent px-1.5 py-1 text-[10px] text-white">
         <span className="truncate">{isMe ? 'You' : member.name}</span>
         {member.micEnabled ? (
           <Mic className="h-3 w-3 text-emerald-400 shrink-0" aria-hidden="true" />

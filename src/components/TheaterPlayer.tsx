@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   Bookmark,
   Download,
-  ExternalLink,
   FileText,
   Languages,
   Loader2,
@@ -17,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import type { VideoItem } from '../types/video.ts';
+import { CleanCinemaFrame } from './CleanCinemaFrame.tsx';
 import {
   computeLipSyncRate,
   DEMO_SINTEL_CUES,
@@ -29,10 +29,13 @@ import {
   WATCH_LANGUAGES,
   type SubtitleCue,
 } from '../utils/onDeviceDub.ts';
+import { apiUrl, resolveMediaUrl } from '../utils/appRuntime.ts';
+import { getCleanServerLabel, sanitizeDisplayTitle } from '../utils/brandSanitizer.ts';
 
 interface TheaterPlayerProps {
   video: VideoItem;
   isSaved: boolean;
+  dataSaver?: boolean;
   onToggleSave: (id: string) => void;
   onToggleUnavailable: (id: string) => void;
   onOpenAiDub: (video: VideoItem) => void;
@@ -43,6 +46,7 @@ interface TheaterPlayerProps {
 export function TheaterPlayer({
   video,
   isSaved,
+  dataSaver = false,
   onToggleSave,
   onToggleUnavailable,
   onOpenAiDub,
@@ -243,7 +247,9 @@ export function TheaterPlayer({
     try {
       let baseCues = archiveBaseCues;
       if (!baseCues && video.srtUrl) {
-        const srtRes = await fetch(`/api/dub/archive-srt?url=${encodeURIComponent(video.srtUrl)}`);
+        const srtRes = await fetch(
+          apiUrl(`/api/dub/archive-srt?url=${encodeURIComponent(video.srtUrl)}`)
+        );
         if (srtRes.ok) {
           const rawSrt = await srtRes.text();
           const parsed = parseSrtOrVtt(rawSrt);
@@ -326,7 +332,7 @@ export function TheaterPlayer({
                     : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
                 }`}
               >
-                {srv.label || `Server ${idx + 1}`}
+                {getCleanServerLabel(srv.label, idx, srv.kind)}
                 {srv.quality ? ` (${srv.quality})` : ''}
               </button>
             );
@@ -386,17 +392,6 @@ export function TheaterPlayer({
                   <span>Try Embed Again</span>
                 </button>
               )}
-              {activeServer && (
-                <a
-                  href={activeServer.sourceUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-xs font-medium text-white hover:bg-rose-500 transition-colors whitespace-nowrap shrink-0"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Open Source</span>
-                </a>
-              )}
             </div>
           </div>
         ) : activeServer.kind === 'video' ? (
@@ -404,7 +399,8 @@ export function TheaterPlayer({
             <video
               ref={videoElRef}
               key={activeServer.id}
-              src={activeServer.embedUrl}
+              src={resolveMediaUrl(activeServer.embedUrl)}
+              preload={dataSaver ? 'metadata' : 'auto'}
               controls
               playsInline
               onTimeUpdate={handleVideoTimeUpdate}
@@ -424,14 +420,12 @@ export function TheaterPlayer({
             )}
           </>
         ) : (
-          <iframe
-            key={activeServer.id}
-            src={activeServer.embedUrl}
-            title={`${video.title} — ${activeServer.label}`}
-            className="h-full w-full border-0"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-            referrerPolicy="strict-origin-when-cross-origin"
-            allowFullScreen
+          <CleanCinemaFrame
+            embedUrl={activeServer.embedUrl}
+            title={video.title}
+            category={video.category}
+            duration={video.duration}
+            dataSaver={dataSaver}
           />
         )}
       </div>
@@ -560,7 +554,7 @@ export function TheaterPlayer({
         <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
           <div className="space-y-2 min-w-0">
             <h2 className="text-xl sm:text-2xl font-bold text-white leading-snug">
-              {video.title}
+              {sanitizeDisplayTitle(video.title)}
             </h2>
 
             <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
@@ -655,20 +649,8 @@ export function TheaterPlayer({
               className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-3.5 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0"
             >
               <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{video.isUnavailable ? 'Restore Embed' : 'Mark Unavailable'}</span>
+              <span>{video.isUnavailable ? 'Restore Stream' : 'Report Issue'}</span>
             </button>
-
-            {activeServer && (
-              <a
-                href={activeServer.sourceUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-3.5 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white transition-colors whitespace-nowrap shrink-0"
-              >
-                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Source</span>
-              </a>
-            )}
           </div>
         </div>
 

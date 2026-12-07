@@ -9,7 +9,7 @@
 
   body {
     font-family: var(--font-sans);
-    background-color: #09090b;
+    background-color: #070709;
     color: #f4f4f5;
   }
 
@@ -20,6 +20,15 @@
   .font-mono-tabular {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Subtle clean scrollbar hide for OTT shelves & category rails */
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
   }
 }
 

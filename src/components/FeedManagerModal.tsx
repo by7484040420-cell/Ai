@@ -18,6 +18,9 @@ interface FeedManagerModalProps {
 }
 
 const VALID_CATEGORIES = new Set<VideoCategory>([
+  'Hindi Dub',
+  'Hindi Songs',
+  'Bhojpuri Songs',
   'Sci-Fi',
   'Animation',
   'Documentary',

@@ -1,4 +1,10 @@
 export type VideoCategory =
+  | 'Live Cricket'
+  | 'Cricket News'
+  | 'Live News'
+  | 'Hindi Dub'
+  | 'Hindi Songs'
+  | 'Bhojpuri Songs'
   | 'Sci-Fi'
   | 'Animation'
   | 'Documentary'

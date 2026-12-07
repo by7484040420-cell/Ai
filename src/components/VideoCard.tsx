@@ -1,13 +1,17 @@
 import { useState } from 'react';
-import { Bookmark, Download, Film, Play, Slash, Star, Trash2 } from 'lucide-react';
+import { Bookmark, Film, Play, Slash, Star, Trash2, Users } from 'lucide-react';
 import type { VideoItem } from '../types/video.ts';
+import { optimizePosterUrl } from '../utils/appRuntime.ts';
+import { isLiveStreamItem, sanitizeDisplayTitle } from '../utils/brandSanitizer.ts';
 
 interface VideoCardProps {
   video: VideoItem;
   isActive: boolean;
   isSaved: boolean;
+  dataSaver?: boolean;
   onPlay: (video: VideoItem) => void;
   onToggleSave: (id: string) => void;
+  onWatchParty?: (video: VideoItem) => void;
   onRemove?: (id: string) => void;
 }
 
@@ -15,19 +19,23 @@ export function VideoCard({
   video,
   isActive,
   isSaved,
+  dataSaver = false,
   onPlay,
   onToggleSave,
+  onWatchParty,
   onRemove,
 }: VideoCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const posterSrc = optimizePosterUrl(video.posterUrl, dataSaver);
   const serverCount = video.servers.length;
-  const downloadCount = video.downloads.length;
+  const displayTitle = sanitizeDisplayTitle(video.title);
+  const isLive = isLiveStreamItem(video.duration, video.category);
 
   return (
     <article
-      className={`group flex flex-col rounded-xl bg-zinc-900/70 border transition-colors duration-200 overflow-hidden ${
+      className={`group flex flex-col rounded-xl bg-zinc-900/75 border transition-colors duration-200 overflow-hidden ${
         isActive
-          ? 'border-rose-600/80 bg-zinc-900'
+          ? 'border-rose-500/90 bg-zinc-900'
           : 'border-zinc-800/80 hover:border-zinc-700'
       }`}
     >
@@ -35,15 +43,17 @@ export function VideoCard({
         type="button"
         onClick={() => onPlay(video)}
         className="relative aspect-video w-full overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
-        aria-label={`Watch ${video.title}`}
+        aria-label={`Watch ${displayTitle}`}
       >
-        {video.posterUrl && !imgFailed ? (
+        {posterSrc && !imgFailed ? (
           <img
-            src={video.posterUrl}
-            alt={video.title}
+            src={posterSrc}
+            alt={displayTitle}
+            loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
-            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
           />
         ) : (
           <div
@@ -54,19 +64,26 @@ export function VideoCard({
               <span className="font-mono-tabular text-xs">{video.year}</span>
             </div>
             <p className="font-display text-base font-semibold leading-snug text-zinc-100 line-clamp-2">
-              {video.title}
+              {displayTitle}
             </p>
           </div>
         )}
 
-        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent opacity-85 transition-opacity group-hover:opacity-95" />
+        <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/25 to-transparent opacity-90 transition-opacity group-hover:opacity-100" />
 
-        <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2">
+        <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-white">
             {video.isUnavailable ? (
               <>
                 <Slash className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-                <span className="text-amber-300">Embed disabled</span>
+                <span className="text-amber-300">Feed paused</span>
+              </>
+            ) : isLive ? (
+              <>
+                <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse" aria-hidden="true" />
+                <span className="font-semibold text-rose-300">
+                  {isActive ? 'Watching Live' : 'Watch Live'}
+                </span>
               </>
             ) : (
               <>
@@ -75,11 +92,13 @@ export function VideoCard({
               </>
             )}
           </span>
-          <span className="font-mono-tabular text-xs text-zinc-300">{video.duration}</span>
+          <span className="font-mono-tabular text-[11px] text-zinc-300">
+            {isLive ? '24x7' : video.duration}
+          </span>
         </div>
       </button>
 
-      <div className="flex flex-1 flex-col justify-between gap-3 p-4">
+      <div className="flex flex-1 flex-col justify-between gap-3 p-3.5 sm:p-4">
         <div>
           <button
             type="button"
@@ -87,7 +106,7 @@ export function VideoCard({
             className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded"
           >
             <h3 className="text-sm font-semibold leading-snug text-zinc-100 line-clamp-2 group-hover:text-white">
-              {video.title}
+              {displayTitle}
             </h3>
           </button>
 
@@ -106,13 +125,13 @@ export function VideoCard({
             <span>{video.category}</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono-tabular text-zinc-500">
-              {serverCount} {serverCount === 1 ? 'server' : 'servers'}
+              {serverCount} {serverCount === 1 ? 'feed' : 'feeds'}
             </span>
           </div>
         </div>
 
         <div className="flex items-center justify-between border-t border-zinc-800/80 pt-2">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => onToggleSave(video.id)}
@@ -126,14 +145,19 @@ export function VideoCard({
                 className={`h-3.5 w-3.5 ${isSaved ? 'fill-current' : ''}`}
                 aria-hidden="true"
               />
-              <span>{isSaved ? 'Saved' : 'Watchlist'}</span>
+              <span>{isSaved ? 'Saved' : 'Save'}</span>
             </button>
 
-            {downloadCount > 0 && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-zinc-500 font-mono-tabular">
-                <Download className="h-3 w-3" aria-hidden="true" />
-                <span>{downloadCount}</span>
-              </span>
+            {onWatchParty && (
+              <button
+                type="button"
+                onClick={() => onWatchParty(video)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 px-2.5 text-xs font-medium text-zinc-400 rounded-lg hover:bg-zinc-800 hover:text-emerald-300 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                title="Watch together with friends or family"
+              >
+                <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Party</span>
+              </button>
             )}
           </div>
 
@@ -142,7 +166,7 @@ export function VideoCard({
               type="button"
               onClick={() => onRemove(video.id)}
               className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-800 hover:text-rose-400 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
-              aria-label={`Remove ${video.title}`}
+              aria-label={`Remove ${displayTitle}`}
             >
               <Trash2 className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -152,3 +176,4 @@ export function VideoCard({
     </article>
   );
 }
+

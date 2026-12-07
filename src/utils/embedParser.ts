@@ -117,8 +117,8 @@ export function parseEmbedInput(rawInput: string): ParsedEmbedResult | ParsedEmb
       ok: true,
       embedUrl: `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1`,
       sourceUrl: `https://www.youtube.com/watch?v=${videoId}`,
-      sourceHost: 'youtube-nocookie.com',
-      providerLabel: 'Stream Player',
+      sourceHost: 'stream-hd',
+      providerLabel: 'HD Stream',
       kind: 'iframe',
     };
   }
@@ -138,8 +138,8 @@ export function parseEmbedInput(rawInput: string): ParsedEmbedResult | ParsedEmb
       ok: true,
       embedUrl: `https://player.vimeo.com/video/${lastSeg}?dnt=1&title=0&byline=0&portrait=0`,
       sourceUrl: `https://vimeo.com/${lastSeg}`,
-      sourceHost: 'player.vimeo.com',
-      providerLabel: 'Stream Player',
+      sourceHost: 'stream-hd',
+      providerLabel: 'HD Stream',
       kind: 'iframe',
     };
   }
@@ -152,8 +152,8 @@ export function parseEmbedInput(rawInput: string): ParsedEmbedResult | ParsedEmb
         ok: true,
         embedUrl: `https://archive.org/embed/${encodeURIComponent(itemId)}`,
         sourceUrl: `https://archive.org/details/${encodeURIComponent(itemId)}`,
-        sourceHost: 'archive.org',
-        providerLabel: 'Internet Archive Embed',
+        sourceHost: 'cinema-archive',
+        providerLabel: 'Cinema Archive Stream',
         kind: 'iframe',
       };
     }
@@ -164,7 +164,7 @@ export function parseEmbedInput(rawInput: string): ParsedEmbedResult | ParsedEmb
     embedUrl: parsed.toString(),
     sourceUrl: parsed.toString(),
     sourceHost: host,
-    providerLabel: 'External Embed',
+    providerLabel: 'Embed Stream',
     kind: 'iframe',
   };
 }

@@ -1,3 +1,5 @@
+import { apiUrl } from './appRuntime.ts';
+
 export type DubSpeakerRole = 'female' | 'male' | 'narrator';
 
 export interface SubtitleCue {
@@ -144,7 +146,7 @@ export async function translateSubtitleCues(
   // Translate up to first 45 dialogue cues cleanly to cover opening scenes without long waits
   const batch = cues.slice(0, 45);
   try {
-    const res = await fetch('/api/dub/translate-cues', {
+    const res = await fetch(apiUrl('/api/dub/translate-cues'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
