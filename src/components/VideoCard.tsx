@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bookmark, Download, Film, Play, Slash, Star, Trash2, Users } from 'lucide-react';
+import { Bookmark, Download, Eye, Film, Slash, Star, Trash2, Users } from 'lucide-react';
 import type { VideoItem } from '../types/video.ts';
 import { optimizePosterUrl } from '../utils/appRuntime.ts';
 import { isLiveStreamItem, sanitizeDisplayTitle } from '../utils/brandSanitizer.ts';
@@ -65,7 +65,7 @@ export function VideoCard({
               <Film className="h-5 w-5" aria-hidden="true" />
               <span className="font-mono-tabular text-xs">{video.year}</span>
             </div>
-            <p className="font-display text-base font-semibold leading-snug text-zinc-100 line-clamp-2">
+            <p className="font-display text-sm sm:text-base font-semibold leading-snug text-zinc-100 line-clamp-2">
               {displayTitle}
             </p>
           </div>
@@ -73,8 +73,8 @@ export function VideoCard({
 
         <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/25 to-transparent opacity-90 transition-opacity group-hover:opacity-100" />
 
-        <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-white">
+        <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-medium text-white">
             {video.isUnavailable ? (
               <>
                 <Slash className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
@@ -89,8 +89,8 @@ export function VideoCard({
               </>
             ) : (
               <>
-                <Play className="h-3.5 w-3.5 fill-current text-rose-500" aria-hidden="true" />
-                <span>{isActive ? 'Playing' : 'Watch'}</span>
+                <Eye className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+                <span>{isActive ? 'Watching' : 'Watch'}</span>
               </>
             )}
           </span>
@@ -100,14 +100,14 @@ export function VideoCard({
         </div>
       </button>
 
-      <div className="flex flex-1 flex-col justify-between gap-3 p-3.5 sm:p-4">
+      <div className="flex flex-1 flex-col justify-between gap-2.5 p-3">
         <div>
           <button
             type="button"
             onClick={() => onPlay(video)}
             className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded"
           >
-            <h3 className="text-sm font-semibold leading-snug text-zinc-100 line-clamp-2 group-hover:text-white">
+            <h3 className="text-xs sm:text-sm font-semibold leading-snug text-zinc-100 line-clamp-2 group-hover:text-white">
               {displayTitle}
             </h3>
           </button>

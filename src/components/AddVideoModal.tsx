@@ -7,13 +7,14 @@ import { isValidHttpsUrl, parseEmbedInput } from '../utils/embedParser.ts';
 interface AddVideoModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onAddVideo: (video: VideoItem) => void;
+  onAddVideo: (video: VideoItem, publishLive?: boolean) => void;
 }
 
 const CATEGORIES: VideoCategory[] = [
   'Live Cricket',
   'Cricket News',
   'Live News',
+  'TV Shows',
   'Hindi Dub',
   'Hindi Songs',
   'Bhojpuri Songs',
@@ -39,6 +40,7 @@ export function AddVideoModal({ isOpen, onClose, onAddVideo }: AddVideoModalProp
   const [autoPosterUrl, setAutoPosterUrl] = useState<string | undefined>(undefined);
   const [autoDirectServers, setAutoDirectServers] = useState<EmbedServer[]>([]);
   const [fetchingMeta, setFetchingMeta] = useState(false);
+  const [publishLiveToAll, setPublishLiveToAll] = useState(true);
 
   const parsedPreview = useMemo(() => {
     if (!rawUrl.trim()) return null;
@@ -174,7 +176,7 @@ export function AddVideoModal({ isOpen, onClose, onAddVideo }: AddVideoModalProp
       isCustom: true,
     };
 
-    onAddVideo(newItem);
+    onAddVideo(newItem, publishLiveToAll);
     setRawUrl('');
     setBackupDirectUrl('');
     setTitle('');
@@ -379,6 +381,16 @@ export function AddVideoModal({ isOpen, onClose, onAddVideo }: AddVideoModalProp
               className="w-full min-h-[44px] rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
             />
           </div>
+
+          <label className="flex items-center gap-2.5 rounded-xl border border-zinc-800 bg-zinc-900/60 px-3.5 py-2.5 text-xs text-zinc-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={publishLiveToAll}
+              onChange={(e) => setPublishLiveToAll(e.target.checked)}
+              className="accent-rose-600 h-4 w-4 shrink-0"
+            />
+            <span>Publish Live to All Users (push automatically to everyone&apos;s app)</span>
+          </label>
 
           {submitError && (
             <p className="text-xs text-rose-400" role="alert">

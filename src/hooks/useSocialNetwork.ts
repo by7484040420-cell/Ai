@@ -6,6 +6,7 @@ import type {
   ReelComment,
   SocialUser,
 } from '../types/social.ts';
+import type { AppReleaseInfo, VideoItem } from '../types/video.ts';
 import { wsUrl } from '../utils/appRuntime.ts';
 
 const PROFILE_STORAGE_KEY = 'openframe_social_me_v1';
@@ -82,7 +83,17 @@ export interface ReelUpdateEvent {
   reel?: unknown;
 }
 
-export function useSocialNetwork(onReelEvent?: (evt: ReelUpdateEvent) => void) {
+export type SystemSyncEvent =
+  | { type: 'init_sync'; catalogRevision: number; appRelease?: AppReleaseInfo }
+  | { type: 'catalog_upsert'; item: VideoItem; catalogRevision: number }
+  | { type: 'catalog_bulk'; items: VideoItem[]; catalogRevision: number }
+  | { type: 'catalog_delete'; id: string; catalogRevision: number }
+  | { type: 'app_update'; release: AppReleaseInfo };
+
+export function useSocialNetwork(
+  onReelEvent?: (evt: ReelUpdateEvent) => void,
+  onSystemEvent?: (evt: SystemSyncEvent) => void
+) {
   const [me, setMe] = useState<LocalSocialIdentity>(getOrCreateIdentity);
   const [connState, setConnState] = useState<'connecting' | 'connected' | 'disconnected'>(
     'connecting'
@@ -133,6 +144,7 @@ export function useSocialNetwork(onReelEvent?: (evt: ReelUpdateEvent) => void) {
   const meRef = useRef<LocalSocialIdentity>(me);
   const activeChatRef = useRef<string | null>(activeChatPartnerId);
   const onReelEventRef = useRef(onReelEvent);
+  const onSystemEventRef = useRef(onSystemEvent);
 
   useEffect(() => {
     callStateRef.current = callState;
@@ -149,6 +161,10 @@ export function useSocialNetwork(onReelEvent?: (evt: ReelUpdateEvent) => void) {
   useEffect(() => {
     onReelEventRef.current = onReelEvent;
   }, [onReelEvent]);
+
+  useEffect(() => {
+    onSystemEventRef.current = onSystemEvent;
+  }, [onSystemEvent]);
 
   useEffect(() => {
     try {
@@ -309,6 +325,48 @@ export function useSocialNetwork(onReelEvent?: (evt: ReelUpdateEvent) => void) {
               return merged;
             });
           }
+          if (typeof msg.catalogRevision === 'number' || msg.appRelease) {
+            onSystemEventRef.current?.({
+              type: 'init_sync',
+              catalogRevision: Number(msg.catalogRevision ?? 0),
+              appRelease: (msg.appRelease as AppReleaseInfo | undefined) ?? undefined,
+            });
+          }
+          return;
+        }
+
+        if (type === 'catalog:upsert' && msg.item) {
+          onSystemEventRef.current?.({
+            type: 'catalog_upsert',
+            item: msg.item as VideoItem,
+            catalogRevision: Number(msg.catalogRevision ?? 0),
+          });
+          return;
+        }
+
+        if (type === 'catalog:bulk' && Array.isArray(msg.items)) {
+          onSystemEventRef.current?.({
+            type: 'catalog_bulk',
+            items: msg.items as VideoItem[],
+            catalogRevision: Number(msg.catalogRevision ?? 0),
+          });
+          return;
+        }
+
+        if (type === 'catalog:delete' && typeof msg.id === 'string') {
+          onSystemEventRef.current?.({
+            type: 'catalog_delete',
+            id: msg.id,
+            catalogRevision: Number(msg.catalogRevision ?? 0),
+          });
+          return;
+        }
+
+        if (type === 'app:update' && msg.release) {
+          onSystemEventRef.current?.({
+            type: 'app_update',
+            release: msg.release as AppReleaseInfo,
+          });
           return;
         }
 

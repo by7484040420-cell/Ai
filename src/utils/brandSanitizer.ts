@@ -1,8 +1,8 @@
 const THIRD_PARTY_CHANNEL_TAIL_RE =
-  /\s*[|•·\-–—]\s*(goldmines[^|]*|t-series[^|]*|saregama[^|]*|tips\s*official[^|]*|zee\s*music[^|]*|aaj\s*tak[^|]*|abp\s*news[^|]*|ndtv[^|]*|india\s*tv[^|]*|news18[^|]*|republic[^|]*|zee\s*news[^|]*|wion[^|]*|cnn[^|]*|bbc[^|]*|sony\s*liv[^|]*|star\s*sports[^|]*|jio\s*cinema[^|]*|fancode[^|]*|adwise[^|]*|eagle[^|]*|aadishakti[^|]*|wave\s*music[^|]*|bhojpuri\s*hits[^|]*|youtube[^|]*|dailymotion[^|]*|archive\.org[^|]*)$/i;
+  /\s*[|•·\-–—]\s*(goldmines[^|]*|t-series[^|]*|saregama[^|]*|tips\s*official[^|]*|zee\s*music[^|]*|aaj\s*tak[^|]*|abp\s*news[^|]*|ndtv[^|]*|india\s*tv[^|]*|news18[^|]*|republic[^|]*|zee\s*news[^|]*|wion[^|]*|cnn[^|]*|bbc[^|]*|sony\s*liv[^|]*|sony\s*tv[^|]*|sony\s*sab[^|]*|set\s*india[^|]*|colors\s*tv[^|]*|dangal\s*tv[^|]*|star\s*plus[^|]*|zee\s*tv[^|]*|star\s*sports[^|]*|jio\s*cinema[^|]*|hotstar[^|]*|netflix[^|]*|fancode[^|]*|adwise[^|]*|eagle[^|]*|aadishakti[^|]*|wave\s*music[^|]*|bhojpuri\s*hits[^|]*|youtube[^|]*|dailymotion[^|]*|archive\.org[^|]*)$/i;
 
 const INLINE_BRAND_NOISE_RE =
-  /\b(goldmines|t-series|aadishakti\s*films?|aaj\s*tak\s*live?|abp\s*news|ndtv\s*profit|ndtv\s*india|india\s*tv|zee\s*news|news18|republic\s*bharat|youtube|dailymotion|archive\.org)\b/gi;
+  /\b(goldmines|t-series|aadishakti\s*films?|aaj\s*tak\s*live?|abp\s*news|ndtv\s*profit|ndtv\s*india|india\s*tv|zee\s*news|news18|republic\s*bharat|colors\s*tv|sony\s*tv|set\s*india|sony\s*sab|dangal\s*tv|sony\s*liv|youtube|dailymotion|archive\.org)\b/gi;
 
 export function sanitizeDisplayTitle(rawTitle: string): string {
   if (!rawTitle) return 'Untitled Stream';

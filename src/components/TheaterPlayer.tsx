@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Bookmark,
   Check,
   Download,
   Expand,
+  Eye,
   FileText,
   HardDriveDownload,
   Languages,
@@ -13,12 +15,12 @@ import {
   Maximize2,
   Minimize2,
   PictureInPicture2,
-  Play,
   RefreshCw,
   RotateCcw,
   RotateCw,
   Server,
   ShieldCheck,
+  SlidersHorizontal,
   Star,
   Users,
   Volume2,
@@ -40,7 +42,7 @@ import {
   WATCH_LANGUAGES,
   type SubtitleCue,
 } from '../utils/onDeviceDub.ts';
-import { apiUrl, resolveMediaUrl } from '../utils/appRuntime.ts';
+import { apiUrl, resolveMediaUrl, setNativeImmersiveMode } from '../utils/appRuntime.ts';
 import { getCleanServerLabel, sanitizeDisplayTitle } from '../utils/brandSanitizer.ts';
 import { parseEmbedInput } from '../utils/embedParser.ts';
 import {
@@ -67,6 +69,7 @@ interface TheaterPlayerProps {
   onStartWatchParty: (video: VideoItem) => void;
   onPlayVideo?: (video: VideoItem) => void;
   onOfflineVaultChanged?: () => void;
+  onFullDisplayChange?: (active: boolean) => void;
   onClose: () => void;
 }
 
@@ -113,6 +116,7 @@ export function TheaterPlayer({
   onStartWatchParty,
   onPlayVideo,
   onOfflineVaultChanged,
+  onFullDisplayChange,
   onClose,
 }: TheaterPlayerProps) {
   const [selectedServerId, setSelectedServerId] = useState<string>(video.servers[0]?.id ?? '');
@@ -153,8 +157,10 @@ export function TheaterPlayer({
   // Full Display & Edge-to-Edge Fill Screen state
   const [isFullDisplay, setIsFullDisplay] = useState(false);
   const [fillCover, setFillCover] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const controlsTimerRef = useRef<number | null>(null);
   const usedNativeFullscreenRef = useRef(false);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const lastTriggeredIdxRef = useRef<number>(-1);
@@ -220,8 +226,25 @@ export function TheaterPlayer({
     };
   }, [video.id, video.servers, stopSpeech]);
 
+  const scheduleHideControls = useCallback(() => {
+    if (controlsTimerRef.current !== null) {
+      window.clearTimeout(controlsTimerRef.current);
+      controlsTimerRef.current = null;
+    }
+    setControlsVisible(true);
+    controlsTimerRef.current = window.setTimeout(() => {
+      setControlsVisible(false);
+      controlsTimerRef.current = null;
+    }, 2400);
+  }, []);
+
   const enterFullDisplay = useCallback(async () => {
     setIsFullDisplay(true);
+    setFillCover(true);
+    onFullDisplayChange?.(true);
+    setNativeImmersiveMode(true);
+    scheduleHideControls();
+
     const stageEl = stageRef.current as
       | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
       | null;
@@ -244,10 +267,18 @@ export function TheaterPlayer({
     } catch {
       // Orientation lock optional in desktop browsers / iOS
     }
-  }, []);
+  }, [onFullDisplayChange, scheduleHideControls]);
 
   const exitFullDisplay = useCallback(() => {
+    if (controlsTimerRef.current !== null) {
+      window.clearTimeout(controlsTimerRef.current);
+      controlsTimerRef.current = null;
+    }
     setIsFullDisplay(false);
+    setFillCover(false);
+    setControlsVisible(true);
+    onFullDisplayChange?.(false);
+    setNativeImmersiveMode(false);
     try {
       (screen.orientation as { unlock?: () => void })?.unlock?.();
     } catch {
@@ -257,7 +288,7 @@ export function TheaterPlayer({
       void document.exitFullscreen().catch(() => {});
     }
     usedNativeFullscreenRef.current = false;
-  }, []);
+  }, [onFullDisplayChange]);
 
   const toggleFullDisplay = useCallback(() => {
     if (isFullDisplay) exitFullDisplay();
@@ -265,15 +296,26 @@ export function TheaterPlayer({
   }, [isFullDisplay, enterFullDisplay, exitFullDisplay]);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const win = window as unknown as { __openframeExitFullDisplay?: () => void };
+    if (isFullDisplay) {
+      win.__openframeExitFullDisplay = exitFullDisplay;
+      document.body.style.overflow = 'hidden';
+    } else {
+      delete win.__openframeExitFullDisplay;
+      document.body.style.overflow = '';
+    }
+    return () => {
+      delete win.__openframeExitFullDisplay;
+      document.body.style.overflow = '';
+    };
+  }, [isFullDisplay, exitFullDisplay]);
+
+  useEffect(() => {
     const onFsChange = () => {
       if (!document.fullscreenElement && usedNativeFullscreenRef.current) {
         usedNativeFullscreenRef.current = false;
-        setIsFullDisplay(false);
-        try {
-          (screen.orientation as { unlock?: () => void })?.unlock?.();
-        } catch {
-          // Ignore
-        }
+        exitFullDisplay();
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -286,9 +328,14 @@ export function TheaterPlayer({
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
       window.removeEventListener('keydown', onKeyDown);
+      if (controlsTimerRef.current !== null) {
+        window.clearTimeout(controlsTimerRef.current);
+      }
+      setNativeImmersiveMode(false);
+      onFullDisplayChange?.(false);
       stopSpeech();
     };
-  }, [isFullDisplay, exitFullDisplay, stopSpeech]);
+  }, [isFullDisplay, exitFullDisplay, onFullDisplayChange, stopSpeech]);
 
   const activeServer =
     allServers.find((s) => s.id === selectedServerId) ?? allServers[0] ?? null;
@@ -803,9 +850,23 @@ export function TheaterPlayer({
       aria-label="Video player and details"
       className="rounded-2xl border border-zinc-800 bg-zinc-900/90 overflow-hidden"
     >
-      {/* Multi-Server & Direct Link Recovery Bar */}
+      {/* Multi-Server & Direct Link Recovery Bar with YouTube/Netflix-style Back Arrow */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-zinc-800 bg-zinc-950/75 px-4 py-3">
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              stopSpeech();
+              exitFullDisplay();
+              onClose();
+            }}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-600 hover:border-rose-500 transition-colors whitespace-nowrap shrink-0 mr-1"
+            aria-label="Back to browse"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Back</span>
+          </button>
+
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 mr-1">
             <Server className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Servers:</span>
@@ -954,6 +1015,9 @@ export function TheaterPlayer({
       {/* 16:9 Cinema Stage OR True Edge-to-Edge Full Display */}
       <div
         ref={stageRef}
+        onPointerDown={() => {
+          if (isFullDisplay) scheduleHideControls();
+        }}
         className={
           isFullDisplay
             ? 'fixed inset-0 z-[120] h-[100dvh] w-screen bg-black flex items-center justify-center overflow-hidden'
@@ -1032,77 +1096,106 @@ export function TheaterPlayer({
               className={`h-full w-full ${fillCover ? 'object-cover' : 'object-contain'}`}
             />
 
-            {/* Floating Pro Video Controls (Skip, Speed, PiP, Fill Screen, Full Display) */}
-            <div className="absolute right-3 top-3 z-20 flex flex-wrap items-center justify-end gap-1.5">
-              <button
-                type="button"
-                onClick={() => handleSeekBy(-10)}
-                aria-label="Rewind 10 seconds"
-                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/20 bg-black/70 px-2 text-[11px] font-medium text-zinc-200 backdrop-blur-md hover:bg-zinc-800"
-              >
-                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>10s</span>
-              </button>
+            {/* Floating Pro Video Controls (auto-hides cleanly in Full Display after 2.4s) */}
+            {(!isFullDisplay || controlsVisible) && (
+              <div className="absolute inset-x-3 top-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+                <div className="pointer-events-auto flex items-center gap-2">
+                  {isFullDisplay && (
+                    <button
+                      type="button"
+                      onClick={exitFullDisplay}
+                      aria-label="Back from full display"
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-white/20 bg-black/75 px-3 text-[11px] font-semibold text-white backdrop-blur-md hover:bg-rose-600"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Back</span>
+                    </button>
+                  )}
+                </div>
 
-              <button
-                type="button"
-                onClick={() => handleSeekBy(10)}
-                aria-label="Forward 10 seconds"
-                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/20 bg-black/70 px-2 text-[11px] font-medium text-zinc-200 backdrop-blur-md hover:bg-zinc-800"
-              >
-                <span>10s</span>
-                <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+                <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSeekBy(-10)}
+                    aria-label="Rewind 10 seconds"
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/20 bg-black/70 px-2 text-[11px] font-medium text-zinc-200 backdrop-blur-md hover:bg-zinc-800"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>10s</span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={handleCycleSpeed}
-                aria-label="Change playback speed"
-                className="inline-flex min-h-[34px] items-center rounded-lg border border-white/20 bg-black/70 px-2 font-mono-tabular text-[11px] font-semibold text-zinc-100 backdrop-blur-md hover:bg-zinc-800"
-              >
-                {playbackSpeed}x
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSeekBy(10)}
+                    aria-label="Forward 10 seconds"
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/20 bg-black/70 px-2 text-[11px] font-medium text-zinc-200 backdrop-blur-md hover:bg-zinc-800"
+                  >
+                    <span>10s</span>
+                    <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => void handleTogglePiP()}
-                aria-label="Picture in Picture"
-                title="Mini Floating Player (PiP)"
-                className="hidden sm:inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/20 bg-black/70 px-2 text-[11px] font-medium text-zinc-200 backdrop-blur-md hover:bg-zinc-800"
-              >
-                <PictureInPicture2 className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+                  <button
+                    type="button"
+                    onClick={handleCycleSpeed}
+                    aria-label="Change playback speed"
+                    className="inline-flex min-h-[34px] items-center rounded-lg border border-white/20 bg-black/70 px-2 font-mono-tabular text-[11px] font-semibold text-zinc-100 backdrop-blur-md hover:bg-zinc-800"
+                  >
+                    {playbackSpeed}x
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => setFillCover((f) => !f)}
-                className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium backdrop-blur-md transition-colors ${
-                  fillCover
-                    ? 'border-rose-500 bg-rose-600/90 text-white'
-                    : 'border-white/20 bg-black/70 text-zinc-200 hover:bg-zinc-800'
-                }`}
-              >
-                <Expand className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{fillCover ? 'Fill ON' : 'Fill Screen'}</span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleTogglePiP()}
+                    aria-label="Picture in Picture"
+                    title="Mini Floating Player (PiP)"
+                    className="hidden sm:inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/20 bg-black/70 px-2 text-[11px] font-medium text-zinc-200 backdrop-blur-md hover:bg-zinc-800"
+                  >
+                    <PictureInPicture2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
 
+                  <button
+                    type="button"
+                    onClick={() => setFillCover((f) => !f)}
+                    className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium backdrop-blur-md transition-colors ${
+                      fillCover
+                        ? 'border-rose-500 bg-rose-600/90 text-white'
+                        : 'border-white/20 bg-black/70 text-zinc-200 hover:bg-zinc-800'
+                    }`}
+                  >
+                    <Expand className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{fillCover ? 'Fill ON' : 'Fill Screen'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={toggleFullDisplay}
+                    className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold backdrop-blur-md transition-colors ${
+                      isFullDisplay
+                        ? 'border-rose-500 bg-rose-600 text-white'
+                        : 'border-white/20 bg-black/70 text-white hover:bg-rose-600'
+                    }`}
+                  >
+                    {isFullDisplay ? (
+                      <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>{isFullDisplay ? 'Exit Full' : 'Full Display'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {isFullDisplay && !controlsVisible && (
               <button
                 type="button"
-                onClick={toggleFullDisplay}
-                className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold backdrop-blur-md transition-colors ${
-                  isFullDisplay
-                    ? 'border-rose-500 bg-rose-600 text-white'
-                    : 'border-white/20 bg-black/70 text-white hover:bg-rose-600'
-                }`}
+                onClick={scheduleHideControls}
+                aria-label="Show player controls"
+                className="absolute right-2.5 top-2.5 z-20 inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/40 text-white/60 hover:bg-black/80 hover:text-white backdrop-blur-sm"
               >
-                {isFullDisplay ? (
-                  <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                <span>{isFullDisplay ? 'Exit Full' : 'Full Display'}</span>
+                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
-            </div>
+            )}
 
             {activeSubtitle && selectedLang !== 'en' && (
               <div className="pointer-events-none absolute inset-x-4 bottom-14 flex justify-center">
@@ -1124,7 +1217,9 @@ export function TheaterPlayer({
             embedBlocked={embedBlocked}
             resolvingMirror={resolvingMirror}
             isFullDisplay={isFullDisplay}
+            controlsVisible={controlsVisible}
             fillCover={fillCover}
+            onRevealControls={scheduleHideControls}
             onToggleFullDisplay={toggleFullDisplay}
             onToggleFillCover={() => setFillCover((f) => !f)}
             onSwitchMirror={() => void runStreamResolver(activeServer, true)}
@@ -1219,7 +1314,7 @@ export function TheaterPlayer({
                   {isBusy ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   ) : isCurrent ? (
-                    <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                    <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                   ) : (
                     <Languages className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
                   )}
@@ -1440,12 +1535,12 @@ export function TheaterPlayer({
                     : 'border-zinc-800 bg-zinc-950 text-zinc-400'
                 }`}
               >
-                <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Autoplay Next: {autoPlayNext ? 'ON' : 'OFF'}</span>
               </button>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
               {relatedItems.slice(0, 12).map((rel) => (
                 <VideoCard
                   key={`rel-${rel.id}`}

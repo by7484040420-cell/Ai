@@ -192,7 +192,7 @@ export function CinemaCarouselShelf({
         {items.map((video) => (
           <div
             key={`${title}-${video.id}`}
-            className="w-[252px] sm:w-[280px] shrink-0 snap-start"
+            className="w-[180px] sm:w-[228px] md:w-[252px] shrink-0 snap-start"
           >
             <VideoCard
               video={video}

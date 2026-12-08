@@ -7,6 +7,7 @@ import cricketStadiumHero from '../assets/images/cricket_stadium_hero_1796662536
 import liveNewsDeskHero from '../assets/images/live_news_desk_1796662538667.jpg';
 import type { VideoItem } from '../types/video.ts';
 import { BUNDLED_MASS_CATALOG } from './bundledMassCatalog.ts';
+import { TV_SHOWS_CATALOG } from './tvShowsCatalog.ts';
 
 const BASE_STARTER_CATALOG: VideoItem[] = [
   {
@@ -2875,6 +2876,9 @@ const BASE_STARTER_CATALOG: VideoItem[] = [
 export const STARTER_CATALOG: VideoItem[] = (() => {
   const map = new Map<string, VideoItem>();
   for (const item of BASE_STARTER_CATALOG) map.set(item.id, item);
+  for (const item of TV_SHOWS_CATALOG) {
+    if (!map.has(item.id)) map.set(item.id, item);
+  }
   for (const item of BUNDLED_MASS_CATALOG) {
     if (!map.has(item.id)) map.set(item.id, item);
   }

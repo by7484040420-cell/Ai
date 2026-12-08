@@ -8,12 +8,14 @@ import {
   EyeOff,
   Loader2,
   Plus,
+  Rocket,
   Search,
   Server,
   Star,
   Trash2,
 } from 'lucide-react';
 import type {
+  AppReleaseInfo,
   DownloadOption,
   EmbedServer,
   MetadataSearchResult,
@@ -21,23 +23,27 @@ import type {
   VideoItem,
 } from '../types/video.ts';
 import { isValidHttpsUrl, parseEmbedInput } from '../utils/embedParser.ts';
-import { apiUrl } from '../utils/appRuntime.ts';
+import { OPENFRAME_APP_VERSION, apiUrl } from '../utils/appRuntime.ts';
 
 interface AdminPanelProps {
   videos: VideoItem[];
-  onSaveVideo: (video: VideoItem, isEdit: boolean) => void;
+  currentRelease?: AppReleaseInfo | null;
+  onlineUsersCount?: number;
+  onSaveVideo: (video: VideoItem, isEdit: boolean, publishLive?: boolean) => void;
   onDeleteVideo: (id: string) => void;
   onTogglePublished: (id: string) => void;
   onToggleFeatured: (id: string) => void;
   onOpenFeedManager: () => void;
+  onReleasePublished?: (release: AppReleaseInfo) => void;
 }
 
-type AdminSection = 'importer' | 'editor' | 'catalog';
+type AdminSection = 'importer' | 'editor' | 'catalog' | 'updates';
 
 const CATEGORIES: VideoCategory[] = [
   'Live Cricket',
   'Cricket News',
   'Live News',
+  'TV Shows',
   'Hindi Dub',
   'Hindi Songs',
   'Bhojpuri Songs',
@@ -74,11 +80,14 @@ function createEmptyDraft(): VideoItem {
 
 export function AdminPanel({
   videos,
+  currentRelease,
+  onlineUsersCount = 0,
   onSaveVideo,
   onDeleteVideo,
   onTogglePublished,
   onToggleFeatured,
   onOpenFeedManager,
+  onReleasePublished,
 }: AdminPanelProps) {
   const [section, setSection] = useState<AdminSection>('importer');
 
@@ -122,6 +131,20 @@ export function AdminPanel({
   const [newDlUrl, setNewDlUrl] = useState('');
   const [editorMessage, setEditorMessage] = useState<string | null>(null);
   const [editorError, setEditorError] = useState<string | null>(null);
+  const [syncLiveOnSave, setSyncLiveOnSave] = useState(true);
+
+  // App Update Broadcast state
+  const [relVersion, setRelVersion] = useState(
+    currentRelease?.version || OPENFRAME_APP_VERSION
+  );
+  const [relTitle, setRelTitle] = useState('New Movies, TV Shows & Features Update');
+  const [relNotes, setRelNotes] = useState(
+    'New movies, live TV shows (Bigg Boss, Kapil Comedy, CID), and app enhancements are live!'
+  );
+  const [relApkUrl, setRelApkUrl] = useState(currentRelease?.apkUrl || '');
+  const [relForceUpdate, setRelForceUpdate] = useState(false);
+  const [relSubmitting, setRelSubmitting] = useState(false);
+  const [relFeedback, setRelFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Catalog filter
   const [adminSearch, setAdminSearch] = useState('');
@@ -268,13 +291,60 @@ export function AdminPanel({
         year: draft.year.trim() || '2026',
         posterUrl: cleanPoster || undefined,
       },
-      Boolean(editingId)
+      Boolean(editingId),
+      syncLiveOnSave
     );
 
-    setEditorMessage(editingId ? 'Updated catalog entry.' : 'Published new catalog entry.');
+    setEditorMessage(
+      editingId
+        ? `Updated catalog entry${syncLiveOnSave ? ' and synced live to all users.' : '.'}`
+        : `Published new catalog entry${syncLiveOnSave ? ' live to all users.' : '.'}`
+    );
     setEditingId(null);
     setDraft(createEmptyDraft());
     setSection('catalog');
+  };
+
+  const handlePublishAppUpdate = async (e: FormEvent) => {
+    e.preventDefault();
+    setRelSubmitting(true);
+    setRelFeedback(null);
+    try {
+      const res = await fetch(apiUrl('/api/app-update'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          version: relVersion.trim() || OPENFRAME_APP_VERSION,
+          title: relTitle.trim(),
+          notes: relNotes.trim(),
+          apkUrl: relApkUrl.trim() || undefined,
+          forceUpdate: relForceUpdate,
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        release?: AppReleaseInfo;
+        onlineUsersNotified?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.release) {
+        throw new Error(data.error || 'Could not publish update.');
+      }
+      onReleasePublished?.(data.release);
+      setRelFeedback({
+        ok: true,
+        text: `Update v${data.release.version} (Build #${data.release.buildNumber}) pushed live! ${
+          data.onlineUsersNotified ?? 0
+        } connected user sessions notified immediately, and offline users will see it on next open.`,
+      });
+    } catch (err) {
+      setRelFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to push update.',
+      });
+    } finally {
+      setRelSubmitting(false);
+    }
   };
 
   const handleEditExisting = (item: VideoItem) => {
@@ -384,6 +454,18 @@ export function AdminPanel({
           }`}
         >
           3. Manage Catalog ({videos.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={section === 'updates'}
+          onClick={() => setSection('updates')}
+          className={`inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+            section === 'updates' ? 'bg-rose-600 text-white' : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>4. Push Live App Update</span>
         </button>
       </div>
 
@@ -810,6 +892,15 @@ export function AdminPanel({
                 />
                 <span>Featured Hero Banner</span>
               </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer text-emerald-300">
+                <input
+                  type="checkbox"
+                  checked={syncLiveOnSave}
+                  onChange={(e) => setSyncLiveOnSave(e.target.checked)}
+                  className="accent-emerald-500 h-4 w-4"
+                />
+                <span>Push Live to All Users</span>
+              </label>
             </div>
 
             <button
@@ -955,6 +1046,128 @@ export function AdminPanel({
               </tbody>
             </table>
           </div>
+        </section>
+      )}
+
+      {/* TAB 4: Push Live App & Feature Update Broadcast */}
+      {section === 'updates' && (
+        <section className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 sm:p-6 space-y-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-zinc-800 pb-4">
+            <div className="space-y-1">
+              <h2 className="text-base font-semibold text-white flex items-center gap-2">
+                <Rocket className="h-4.5 w-4.5 text-rose-500" aria-hidden="true" />
+                <span>Live App &amp; Feature Update Broadcast</span>
+              </h2>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Push new feature announcements, UI updates, or an updated Android APK link directly to all users. Movies &amp; TV shows published in Admin or Add Stream sync automatically without any reinstall.
+              </p>
+            </div>
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2 text-xs font-mono-tabular text-zinc-300 shrink-0">
+              <div>
+                Live Build: <span className="text-emerald-400 font-semibold">v{currentRelease?.version || OPENFRAME_APP_VERSION} (#{currentRelease?.buildNumber || 21})</span>
+              </div>
+              <div className="text-[11px] text-zinc-400 mt-0.5">
+                Online Users Connected: <span className="text-white font-semibold">{onlineUsersCount}</span>
+              </div>
+            </div>
+          </div>
+
+          <form onSubmit={handlePublishAppUpdate} className="space-y-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                  Version Number
+                </label>
+                <input
+                  type="text"
+                  value={relVersion}
+                  onChange={(e) => setRelVersion(e.target.value)}
+                  placeholder="2.2.0"
+                  required
+                  className="font-mono-tabular w-full min-h-[42px] rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 text-sm text-zinc-100 focus:border-rose-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                  Update Headline
+                </label>
+                <input
+                  type="text"
+                  value={relTitle}
+                  onChange={(e) => setRelTitle(e.target.value)}
+                  placeholder="Added Bigg Boss Live & New Hindi Movies"
+                  required
+                  className="w-full min-h-[42px] rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 text-sm text-zinc-100 focus:border-rose-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                What&apos;s New (Visible to All Users on Update Banner)
+              </label>
+              <textarea
+                rows={3}
+                value={relNotes}
+                onChange={(e) => setRelNotes(e.target.value)}
+                placeholder="Describe new features, TV shows, movies, or improvements..."
+                required
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-sm text-zinc-100 focus:border-rose-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                Optional Updated Android APK Download URL (HTTPS only, for native APK upgrades)
+              </label>
+              <input
+                type="url"
+                value={relApkUrl}
+                onChange={(e) => setRelApkUrl(e.target.value)}
+                placeholder="https://github.com/.../releases/latest/download/OpenFrame.apk"
+                className="w-full min-h-[42px] rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 text-sm text-zinc-100 focus:border-rose-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
+              <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={relForceUpdate}
+                  onChange={(e) => setRelForceUpdate(e.target.checked)}
+                  className="accent-rose-600 h-4 w-4"
+                />
+                <span>Keep Update Banner pinned until user updates</span>
+              </label>
+
+              <button
+                type="submit"
+                disabled={relSubmitting}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-rose-600 px-6 py-2 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50 whitespace-nowrap"
+              >
+                {relSubmitting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Rocket className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>{relSubmitting ? 'Broadcasting...' : 'Broadcast Update to All Users'}</span>
+              </button>
+            </div>
+
+            {relFeedback && (
+              <p
+                role="status"
+                className={`text-xs rounded-xl border px-3.5 py-2.5 ${
+                  relFeedback.ok
+                    ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-200'
+                    : 'border-rose-500/40 bg-rose-950/40 text-rose-200'
+                }`}
+              >
+                {relFeedback.text}
+              </p>
+            )}
+          </form>
         </section>
       )}
     </div>

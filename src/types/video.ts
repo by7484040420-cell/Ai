@@ -2,6 +2,7 @@ export type VideoCategory =
   | 'Live Cricket'
   | 'Cricket News'
   | 'Live News'
+  | 'TV Shows'
   | 'Hindi Dub'
   | 'Hindi Songs'
   | 'Bhojpuri Songs'
@@ -11,6 +12,17 @@ export type VideoCategory =
   | 'Series'
   | 'Classic'
   | 'Custom';
+
+export interface AppReleaseInfo {
+  version: string;
+  buildNumber: number;
+  title: string;
+  notes: string;
+  apkUrl?: string;
+  webAppUrl?: string;
+  forceUpdate: boolean;
+  updatedAt: number;
+}
 
 export interface EmbedServer {
   id: string;

@@ -77,9 +77,6 @@ define(['./workbox-5ccb27be'], (function (workbox) { 'use strict';
    * See https://goo.gl/S9QRab
    */
   workbox.precacheAndRoute([{
-    "url": "registerSW.js",
-    "revision": "1872c500de691dce40960bb85481de07"
-  }, {
     "url": "pwa-maskable-512x512.png",
     "revision": "367c4ada4fac249e2e1f7d6de7a393e2"
   }, {
@@ -90,7 +87,7 @@ define(['./workbox-5ccb27be'], (function (workbox) { 'use strict';
     "revision": "969267dc43b570989adf9572771ad7ea"
   }, {
     "url": "index.html",
-    "revision": "597f1fe191bcfc3b9616c6ffd06aeec9"
+    "revision": "ce8606a0050a08df9e6521ea6b440270"
   }, {
     "url": "icon.svg",
     "revision": "d28514691d2e05646f50d6c9f0b5411d"
@@ -98,10 +95,13 @@ define(['./workbox-5ccb27be'], (function (workbox) { 'use strict';
     "url": "apple-touch-icon.png",
     "revision": "c34a0e4b423cb98d576c5145e3ef417c"
   }, {
-    "url": "assets/index-Kem5CWoK.css",
+    "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
     "revision": null
   }, {
-    "url": "assets/index-DvlYA5Ek.js",
+    "url": "assets/index-WYq9wqow.css",
+    "revision": null
+  }, {
+    "url": "assets/index-Bieka7mg.js",
     "revision": null
   }, {
     "url": "assets/hls-3iQDLIyC.js",
@@ -127,7 +127,7 @@ define(['./workbox-5ccb27be'], (function (workbox) { 'use strict';
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html")));
-  workbox.registerRoute(/\/api\/(youtube|archive|free-movies|peertube|live-hub|ott-shelves).*/i, new workbox.StaleWhileRevalidate({
+  workbox.registerRoute(/\/api\/(youtube|archive|free-movies|peertube|live-hub|ott-shelves|tv-shows).*/i, new workbox.StaleWhileRevalidate({
     "cacheName": "openframe-catalog-api-cache",
     plugins: [new workbox.ExpirationPlugin({
       maxEntries: 80,

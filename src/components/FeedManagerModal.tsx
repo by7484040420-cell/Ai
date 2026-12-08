@@ -13,11 +13,15 @@ interface FeedManagerModalProps {
   isOpen: boolean;
   videos: VideoItem[];
   onClose: () => void;
-  onImportVideos: (items: VideoItem[], mode: 'merge' | 'replace') => void;
+  onImportVideos: (items: VideoItem[], mode: 'merge' | 'replace', publishLive?: boolean) => void;
   onResetDefaults: () => void;
 }
 
 const VALID_CATEGORIES = new Set<VideoCategory>([
+  'Live Cricket',
+  'Cricket News',
+  'Live News',
+  'TV Shows',
   'Hindi Dub',
   'Hindi Songs',
   'Bhojpuri Songs',
@@ -43,6 +47,7 @@ export function FeedManagerModal({
 }: FeedManagerModalProps) {
   const [importText, setImportText] = useState('');
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
+  const [publishLiveToAll, setPublishLiveToAll] = useState(true);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -209,9 +214,13 @@ export function FeedManagerModal({
         return;
       }
 
-      onImportVideos(validItems, importMode);
+      onImportVideos(validItems, importMode, publishLiveToAll);
       setImportText('');
-      setStatusMessage(`Imported ${validItems.length} verified entries (${importMode}).`);
+      setStatusMessage(
+        `Imported ${validItems.length} verified entries (${importMode})${
+          publishLiveToAll ? ' and synced live to all users.' : '.'
+        }`
+      );
     } catch {
       setStatusMessage('Invalid JSON syntax. Please check the playlist file or text.');
     }
@@ -346,6 +355,16 @@ export function FeedManagerModal({
               placeholder='Or paste JSON playlist here: { "version": 2, "items": [...] }'
               className="font-mono-tabular w-full rounded-xl border border-zinc-800 bg-zinc-900 p-3 text-xs text-zinc-200 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
             />
+
+            <label className="flex items-center gap-2.5 rounded-xl border border-zinc-800 bg-zinc-900/60 px-3.5 py-2.5 text-xs text-zinc-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={publishLiveToAll}
+                onChange={(e) => setPublishLiveToAll(e.target.checked)}
+                className="accent-rose-600 h-4 w-4 shrink-0"
+              />
+              <span>Publish imported titles live to all users immediately</span>
+            </label>
 
             <div className="flex items-center justify-between gap-3">
               <p className="text-xs text-zinc-400">

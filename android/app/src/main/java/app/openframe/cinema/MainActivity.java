@@ -1,20 +1,37 @@
 package app.openframe.cinema;
 
+import android.annotation.SuppressLint;
 import android.app.DownloadManager;
 import android.content.Context;
+import android.content.pm.ActivityInfo;
+import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
+import android.webkit.JavascriptInterface;
 import android.webkit.URLUtil;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.widget.FrameLayout;
 import android.widget.Toast;
+import androidx.activity.OnBackPressedCallback;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.BridgeWebViewClient;
 import java.io.ByteArrayInputStream;
 import java.util.Arrays;
@@ -23,6 +40,10 @@ import java.util.Locale;
 import java.util.Set;
 
 public class MainActivity extends BridgeActivity {
+
+    private View customFullscreenView = null;
+    private WebChromeClient.CustomViewCallback customViewCallback = null;
+    private long lastRootBackPressMs = 0L;
 
     private static final Set<String> AD_DOMAINS = new HashSet<>(Arrays.asList(
         "doubleclick.net",
@@ -127,20 +148,141 @@ public class MainActivity extends BridgeActivity {
         return new WebResourceResponse(mime, "utf-8", new ByteArrayInputStream(new byte[0]));
     }
 
+    private void applyCinemaWindowChrome(boolean immersiveLandscape) {
+        Window window = getWindow();
+        if (window == null) return;
+
+        window.getDecorView().setBackgroundColor(Color.BLACK);
+        window.setStatusBarColor(Color.BLACK);
+        window.setNavigationBarColor(Color.BLACK);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams lp = window.getAttributes();
+            lp.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            window.setAttributes(lp);
+        }
+
+        WindowInsetsControllerCompat controller =
+            WindowCompat.getInsetsController(window, window.getDecorView());
+
+        if (immersiveLandscape) {
+            WindowCompat.setDecorFitsSystemWindows(window, false);
+            if (controller != null) {
+                controller.setSystemBarsBehavior(
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                );
+                controller.hide(WindowInsetsCompat.Type.systemBars());
+            }
+            window.getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            );
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        } else {
+            WindowCompat.setDecorFitsSystemWindows(window, true);
+            if (controller != null) {
+                controller.setAppearanceLightStatusBars(false);
+                controller.setAppearanceLightNavigationBars(false);
+                controller.show(WindowInsetsCompat.Type.systemBars());
+            }
+            window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        }
+    }
+
+    private void hideNativeCustomFullscreen() {
+        if (customFullscreenView != null) {
+            ViewGroup decor = (ViewGroup) getWindow().getDecorView();
+            decor.removeView(customFullscreenView);
+            customFullscreenView = null;
+        }
+        if (customViewCallback != null) {
+            try {
+                customViewCallback.onCustomViewHidden();
+            } catch (Exception ignored) {}
+            customViewCallback = null;
+        }
+        applyCinemaWindowChrome(false);
+    }
+
+    public class OpenFrameNativeBridge {
+        @JavascriptInterface
+        public void setImmersiveMode(final boolean enabled) {
+            runOnUiThread(() -> applyCinemaWindowChrome(enabled));
+        }
+
+        @JavascriptInterface
+        public void setDesktopMode(final boolean enabled) {
+            runOnUiThread(() -> {
+                Bridge bridge = getBridge();
+                WebView wv = bridge != null ? bridge.getWebView() : null;
+                if (wv == null) return;
+                WebSettings ws = wv.getSettings();
+                ws.setUseWideViewPort(true);
+                ws.setLoadWithOverviewMode(enabled);
+                if (enabled) {
+                    wv.setInitialScale(0);
+                }
+            });
+        }
+    }
+
+    @SuppressLint("JavascriptInterface")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        applyCinemaWindowChrome(false);
 
         Bridge capBridge = getBridge();
         if (capBridge == null) return;
 
-        WebView webView = capBridge.getWebView();
+        final WebView webView = capBridge.getWebView();
         if (webView != null) {
+            webView.setBackgroundColor(Color.BLACK);
             WebSettings settings = webView.getSettings();
             settings.setSupportMultipleWindows(false);
             settings.setJavaScriptCanOpenWindowsAutomatically(false);
             settings.setMediaPlaybackRequiresUserGesture(false);
             settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+            settings.setUseWideViewPort(true);
+            settings.setLoadWithOverviewMode(true);
+            settings.setBuiltInZoomControls(true);
+            settings.setDisplayZoomControls(false);
+
+            webView.addJavascriptInterface(new OpenFrameNativeBridge(), "OpenFrameNative");
+
+            // Preserve Capacitor WebRTC permissions while supporting true edge-to-edge native fullscreen video
+            webView.setWebChromeClient(new BridgeWebChromeClient(capBridge) {
+                @Override
+                public void onShowCustomView(View view, CustomViewCallback callback) {
+                    if (customFullscreenView != null) {
+                        callback.onCustomViewHidden();
+                        return;
+                    }
+                    customFullscreenView = view;
+                    customViewCallback = callback;
+                    view.setBackgroundColor(Color.BLACK);
+                    FrameLayout decor = (FrameLayout) getWindow().getDecorView();
+                    decor.addView(
+                        view,
+                        new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    );
+                    applyCinemaWindowChrome(true);
+                }
+
+                @Override
+                public void onHideCustomView() {
+                    hideNativeCustomFullscreen();
+                }
+            });
 
             // Enable direct MP4/video saving to Android Phone Downloads folder
             webView.setDownloadListener(new DownloadListener() {
@@ -223,6 +365,44 @@ public class MainActivity extends BridgeActivity {
                     }
                 }
                 return super.shouldOverrideUrlLoading(view, request);
+            }
+        });
+
+        // YouTube / Netflix / Hotstar-style step-by-step Back Navigation
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (customFullscreenView != null) {
+                    hideNativeCustomFullscreen();
+                    return;
+                }
+                if (webView != null) {
+                    webView.evaluateJavascript(
+                        "(function(){ try { return window.__openframeHandleBack ? Boolean(window.__openframeHandleBack()) : false; } catch(e) { return false; } })()",
+                        new ValueCallback<String>() {
+                            @Override
+                            public void onReceiveValue(String value) {
+                                boolean handledInApp = "true".equalsIgnoreCase(value != null ? value.trim() : "");
+                                if (handledInApp) {
+                                    return;
+                                }
+                                long now = System.currentTimeMillis();
+                                if (now - lastRootBackPressMs <= 2000L) {
+                                    finish();
+                                } else {
+                                    lastRootBackPressMs = now;
+                                    Toast.makeText(
+                                        MainActivity.this,
+                                        "Press back again to exit OpenFrame",
+                                        Toast.LENGTH_SHORT
+                                    ).show();
+                                }
+                            }
+                        }
+                    );
+                } else {
+                    finish();
+                }
             }
         });
     }

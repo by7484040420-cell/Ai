@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Bookmark,
   Clapperboard,
   Disc3,
   Download,
+  Eye,
   Film,
   Globe,
   HardDrive,
@@ -12,11 +14,12 @@ import {
   Languages,
   Loader2,
   MessageCircle,
+  Monitor,
   Music,
   Newspaper,
-  Play,
   Plus,
   Radio,
+  Rocket,
   Search,
   Settings,
   Star,
@@ -42,15 +45,25 @@ import { VideoCard } from './components/VideoCard.tsx';
 import { WatchPartyRoom } from './components/WatchPartyRoom.tsx';
 import { WhatsAppCallOverlay } from './components/WhatsAppCallOverlay.tsx';
 import { STARTER_CATALOG } from './data/starterCatalog.ts';
-import { useSocialNetwork, type ReelUpdateEvent } from './hooks/useSocialNetwork.ts';
-import type { VideoCategory, VideoItem } from './types/video.ts';
+import {
+  useSocialNetwork,
+  type ReelUpdateEvent,
+  type SystemSyncEvent,
+} from './hooks/useSocialNetwork.ts';
+import type { AppReleaseInfo, VideoCategory, VideoItem } from './types/video.ts';
 import {
   apiUrl,
+  applyAppUpdateReload,
+  applyViewportMode,
   getSavedDataSaverMode,
+  getSavedDesktopMode,
+  getSeenAppBuild,
   isEffectiveDataSaver,
   optimizePosterUrl,
   readApiCache,
   setSavedDataSaverMode,
+  setSavedDesktopMode,
+  setSeenAppBuild,
   writeApiCache,
   type DataSaverMode,
 } from './utils/appRuntime.ts';
@@ -79,9 +92,26 @@ import {
 type ActiveTab = 'browse' | 'reels' | 'social' | 'party' | 'library';
 type LibrarySubTab = 'watchlist' | 'downloads' | 'dub' | 'admin';
 type CategoryFilter = 'All' | VideoCategory;
-type ExplorerMode = 'cricket' | 'news' | 'movies' | 'songs' | 'freemovies' | 'peertube' | 'archive';
+type ExplorerMode =
+  | 'cricket'
+  | 'news'
+  | 'tvshows'
+  | 'movies'
+  | 'songs'
+  | 'freemovies'
+  | 'peertube'
+  | 'archive';
 type CricketSection = 'cricket_live' | 'cricket_highlights' | 'cricket_news';
 type NewsSection = 'news_hindi' | 'news_world' | 'news_business';
+type TvShowCat =
+  | 'all'
+  | 'live'
+  | 'biggboss'
+  | 'kapil'
+  | 'cid'
+  | 'comedy'
+  | 'reality'
+  | 'serials';
 type MovieCat =
   | 'all'
   | 'webseries'
@@ -102,6 +132,7 @@ type ArchiveCollection = 'all' | 'hindi' | 'cartoons' | 'scifi' | 'world';
 
 interface OttShelvesPayload {
   webSeries?: VideoItem[];
+  tvShows?: VideoItem[];
   crimeThriller?: VideoItem[];
   hollywoodSciFi?: VideoItem[];
   animeFamily?: VideoItem[];
@@ -119,6 +150,7 @@ const CATEGORY_DOCK: Array<{
   { id: 'All', label: 'All Spotlight', sub: 'OTT & Live' },
   { id: 'Live Cricket', label: 'Live Cricket', sub: 'Matches & T20', explorer: 'cricket' },
   { id: 'Live News', label: 'Live News', sub: '24x7 TV Desk', explorer: 'news' },
+  { id: 'TV Shows', label: 'TV Shows & Live', sub: 'Bigg Boss · Kapil · CID', explorer: 'tvshows' },
   { id: 'Series', label: 'Web Series', sub: 'Full Seasons', explorer: 'movies' },
   { id: 'Hindi Dub', label: 'Hindi Movies', sub: 'South & Thrillers', explorer: 'movies' },
   { id: 'Sci-Fi', label: 'Hollywood & Sci-Fi', sub: 'Hindi Dubbed', explorer: 'movies' },
@@ -137,6 +169,8 @@ function getCategoryIcon(id: CategoryFilter) {
       return Radio;
     case 'Cricket News':
       return Newspaper;
+    case 'TV Shows':
+      return Tv;
     case 'Series':
       return Clapperboard;
     case 'Hindi Dub':
@@ -151,7 +185,7 @@ function getCategoryIcon(id: CategoryFilter) {
     case 'Classic':
       return Globe;
     default:
-      return Play;
+      return Eye;
   }
 }
 
@@ -280,17 +314,109 @@ export default function App() {
   const [partyTargetVideo, setPartyTargetVideo] = useState<VideoItem | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [feedModalOpen, setFeedModalOpen] = useState(false);
+  const [desktopMode, setDesktopMode] = useState<boolean>(getSavedDesktopMode);
+  const [playerFullDisplay, setPlayerFullDisplay] = useState(false);
   const [historyEntries, setHistoryEntries] = useState<WatchHistoryEntry[]>(() =>
     readWatchHistory()
   );
   const [offlineFiles, setOfflineFiles] = useState<OfflineSavedFile[]>(() => listOfflineCopies());
   const [quickDownloadToast, setQuickDownloadToast] = useState<string | null>(null);
+  const [latestRelease, setLatestRelease] = useState<AppReleaseInfo | null>(null);
+  const [seenBuildNumber, setSeenBuildNumber] = useState<number>(getSeenAppBuild);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [swUpdateReady, setSwUpdateReady] = useState(false);
+  const [liveSyncNotice, setLiveSyncNotice] = useState<string | null>(null);
 
   const [lastReelEvent, setLastReelEvent] = useState<ReelUpdateEvent | null>(null);
   const handleReelEvent = useCallback((evt: ReelUpdateEvent) => {
     setLastReelEvent(evt);
   }, []);
-  const social = useSocialNetwork(handleReelEvent);
+
+  const mergeSharedCatalogItems = useCallback((incoming: VideoItem[], deletedIds?: string[]) => {
+    const deleteSet = new Set(deletedIds ?? []);
+    if (incoming.length === 0 && deleteSet.size === 0) return;
+    setVideos((prev) => {
+      const cleanedPrev = deleteSet.size > 0 ? prev.filter((v) => !deleteSet.has(v.id)) : prev;
+      const incomingMap = new Map<string, VideoItem>();
+      for (const item of incoming) {
+        if (!deleteSet.has(item.id) && item.servers.length > 0) {
+          incomingMap.set(item.id, item);
+        }
+      }
+      const updated = cleanedPrev.map((v) => incomingMap.get(v.id) ?? v);
+      const existingIds = new Set(updated.map((v) => v.id));
+      const brandNew = incoming.filter(
+        (item) => !existingIds.has(item.id) && !deleteSet.has(item.id) && item.servers.length > 0
+      );
+      return [...brandNew, ...updated];
+    });
+  }, []);
+
+  const syncSharedFromServer = useCallback(async () => {
+    try {
+      const res = await fetch(apiUrl('/api/catalog/shared'), {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        items?: VideoItem[];
+        deletedIds?: string[];
+        appRelease?: AppReleaseInfo;
+      };
+      if (Array.isArray(data.items) || Array.isArray(data.deletedIds)) {
+        mergeSharedCatalogItems(data.items ?? [], data.deletedIds);
+      }
+      if (data.appRelease && typeof data.appRelease.buildNumber === 'number') {
+        setLatestRelease(data.appRelease);
+      }
+    } catch {
+      // Ignore offline/network timeout during background sync
+    }
+  }, [mergeSharedCatalogItems]);
+
+  const handleSystemSyncEvent = useCallback(
+    (evt: SystemSyncEvent) => {
+      if (evt.type === 'init_sync') {
+        if (evt.appRelease) setLatestRelease(evt.appRelease);
+        void syncSharedFromServer();
+      } else if (evt.type === 'catalog_upsert') {
+        mergeSharedCatalogItems([evt.item]);
+        setLiveSyncNotice(`New stream live: ${sanitizeDisplayTitle(evt.item.title)}`);
+        window.setTimeout(() => setLiveSyncNotice(null), 5000);
+      } else if (evt.type === 'catalog_bulk') {
+        mergeSharedCatalogItems(evt.items);
+        if (evt.items.length > 0) {
+          setLiveSyncNotice(`${evt.items.length} new streams added live!`);
+          window.setTimeout(() => setLiveSyncNotice(null), 5000);
+        }
+      } else if (evt.type === 'catalog_delete') {
+        mergeSharedCatalogItems([], [evt.id]);
+      } else if (evt.type === 'app_update') {
+        setLatestRelease(evt.release);
+        setUpdateBannerDismissed(false);
+      }
+    },
+    [mergeSharedCatalogItems, syncSharedFromServer]
+  );
+
+  const social = useSocialNetwork(handleReelEvent, handleSystemSyncEvent);
+
+  useEffect(() => {
+    const win = window as unknown as { __openframeOnSwUpdateAvailable?: () => void };
+    win.__openframeOnSwUpdateAvailable = () => {
+      setSwUpdateReady(true);
+      setUpdateBannerDismissed(false);
+    };
+    return () => {
+      delete win.__openframeOnSwUpdateAvailable;
+    };
+  }, []);
+
+  useEffect(() => {
+    setSavedDesktopMode(desktopMode);
+    applyViewportMode({ desktopMode, isFullDisplay: playerFullDisplay });
+  }, [desktopMode, playerFullDisplay]);
 
   useEffect(() => {
     if (initialConnectUserId && !initialPartyCode) {
@@ -300,6 +426,110 @@ export default function App() {
   }, [initialConnectUserId, initialPartyCode]);
 
   const explorerSectionRef = useRef<HTMLElement | null>(null);
+
+  const canStepBack =
+    playerFullDisplay ||
+    addModalOpen ||
+    feedModalOpen ||
+    activeVideoId !== null ||
+    activeTab !== 'browse' ||
+    categoryFilter !== 'All' ||
+    searchQuery.trim().length > 0;
+
+  const handleStepBack = useCallback((): boolean => {
+    const win = window as unknown as {
+      __openframeExitFullDisplay?: () => void;
+      __openframeCloseReelsSheet?: () => boolean;
+    };
+
+    if (playerFullDisplay || win.__openframeExitFullDisplay) {
+      win.__openframeExitFullDisplay?.();
+      setPlayerFullDisplay(false);
+      return true;
+    }
+    if (activeTab === 'reels' && win.__openframeCloseReelsSheet?.()) {
+      return true;
+    }
+    if (addModalOpen) {
+      setAddModalOpen(false);
+      return true;
+    }
+    if (feedModalOpen) {
+      setFeedModalOpen(false);
+      return true;
+    }
+    if (activeVideoId !== null) {
+      setActiveVideoId(null);
+      setActiveSeekSec(undefined);
+      return true;
+    }
+    if (activeTab === 'social' && social.activeChatPartnerId) {
+      social.setActiveChatPartnerId(null);
+      return true;
+    }
+    if (activeTab === 'library' && librarySubTab !== 'watchlist') {
+      setLibrarySubTab('watchlist');
+      return true;
+    }
+    if (activeTab !== 'browse') {
+      setActiveTab('browse');
+      return true;
+    }
+    if (searchQuery.trim().length > 0) {
+      setSearchQuery('');
+      return true;
+    }
+    if (categoryFilter !== 'All') {
+      setCategoryFilter('All');
+      return true;
+    }
+    return false;
+  }, [
+    playerFullDisplay,
+    activeTab,
+    addModalOpen,
+    feedModalOpen,
+    activeVideoId,
+    social,
+    librarySubTab,
+    searchQuery,
+    categoryFilter,
+  ]);
+
+  const stepBackRef = useRef(handleStepBack);
+  const canStepBackRef = useRef(canStepBack);
+  useEffect(() => {
+    stepBackRef.current = handleStepBack;
+    canStepBackRef.current = canStepBack;
+  }, [handleStepBack, canStepBack]);
+
+  useEffect(() => {
+    const win = window as unknown as { __openframeHandleBack?: () => boolean };
+    win.__openframeHandleBack = () => stepBackRef.current();
+    return () => {
+      delete win.__openframeHandleBack;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (canStepBack) {
+      const state = window.history.state as { ofGuard?: boolean } | null;
+      if (!state?.ofGuard) {
+        window.history.pushState({ ofGuard: true }, '');
+      }
+    }
+  }, [canStepBack]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const handled = stepBackRef.current();
+      if (handled && canStepBackRef.current) {
+        window.history.pushState({ ofGuard: true }, '');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   // Data Saver (Slow-Net) mode
   const [dataSaverMode, setDataSaverMode] = useState<DataSaverMode>(getSavedDataSaverMode);
@@ -357,6 +587,19 @@ export default function App() {
   const [newsHasMore, setNewsHasMore] = useState(true);
   const [newsLoading, setNewsLoading] = useState(false);
   const [newsError, setNewsError] = useState<string | null>(null);
+
+  // Live TV Shows & Full Episodes Hub (Bigg Boss, Kapil Comedy Live, CID, Taarak Mehta)
+  const [tvShowCat, setTvShowCat] = useState<TvShowCat>('all');
+  const [tvShowSearch, setTvShowSearch] = useState('');
+  const [tvShowStreams, setTvShowStreams] = useState<VideoItem[]>(
+    () =>
+      readApiCache<VideoItem[]>('tv-shows:all:') ??
+      STARTER_CATALOG.filter((v) => v.category === 'TV Shows')
+  );
+  const [tvShowPage, setTvShowPage] = useState(1);
+  const [tvShowHasMore, setTvShowHasMore] = useState(true);
+  const [tvShowLoading, setTvShowLoading] = useState(false);
+  const [tvShowError, setTvShowError] = useState<string | null>(null);
 
   // Hindi Dubbed Movies state
   const [movieCategory, setMovieCategory] = useState<MovieCat>('all');
@@ -429,10 +672,13 @@ export default function App() {
   // Curated OTT Multi-Genre Shelves + Live Online Search State
   const [ottShelves, setOttShelves] = useState<OttShelvesPayload>(
     () =>
-      readApiCache<OttShelvesPayload>('ott-shelves:v1') ?? {
+      readApiCache<OttShelvesPayload>('ott-shelves:v2') ?? {
         webSeries: STARTER_CATALOG.filter((v) => v.category === 'Series'),
+        tvShows: STARTER_CATALOG.filter((v) => v.category === 'TV Shows'),
         crimeThriller: STARTER_CATALOG.filter((v) =>
-          /thriller|crime|mystery|suspense|horror|squad|asur/i.test(`${v.title} ${v.description}`)
+          /thriller|crime|mystery|suspense|horror|squad|asur|cid/i.test(
+            `${v.title} ${v.description}`
+          )
         ),
         hollywoodSciFi: STARTER_CATALOG.filter((v) => v.category === 'Sci-Fi'),
         animeFamily: STARTER_CATALOG.filter((v) => v.category === 'Animation'),
@@ -562,6 +808,92 @@ export default function App() {
 
     if (isNews) setNewsLoading(false);
     else setCricketLoading(false);
+  };
+
+  const loadTvShows = async (
+    cat: TvShowCat,
+    queryText: string,
+    page = 1,
+    append = false
+  ) => {
+    const cacheKey = `tv-shows:${cat}:${queryText.trim().toLowerCase()}`;
+    if (page === 1 && !append) {
+      const cached = readApiCache<VideoItem[]>(cacheKey);
+      if (cached && cached.length > 0) setTvShowStreams(cached);
+    }
+    setTvShowLoading(true);
+    setTvShowError(null);
+
+    let fetched: VideoItem[] = [];
+    let hasMore = page < 12;
+
+    try {
+      const params = new URLSearchParams();
+      params.set('cat', cat);
+      params.set('page', String(page));
+      if (queryText.trim()) params.set('q', queryText.trim());
+      const res = await fetch(apiUrl(`/api/tv-shows?${params.toString()}`), {
+        signal: AbortSignal.timeout(9500),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
+        fetched = Array.isArray(data.items) ? data.items : [];
+        if (typeof data.hasMore === 'boolean') hasMore = data.hasMore;
+      }
+    } catch {
+      // Fall through cleanly to resilient fallback
+    }
+
+    if (fetched.length === 0) {
+      const tvQueries: Record<TvShowCat, string> = {
+        all: 'kapil sharma bigg boss cid full episode hindi',
+        live: 'kapil sharma show comedy live 24x7',
+        biggboss: 'bigg boss full episode hindi',
+        kapil: 'the kapil sharma show full episode',
+        cid: 'cid full episode hindi crime patrol',
+        comedy: 'taarak mehta ka ooltah chashmah comedy episode',
+        reality: 'khatron ke khiladi indian idol reality show',
+        serials: 'hindi tv serial full episode',
+      };
+      const qClean = queryText.trim().toLowerCase();
+      fetched = await fetchResilientCatalogFallback({
+        query: qClean ? `${queryText.trim()} hindi tv show full episode` : tvQueries[cat],
+        category: 'TV Shows',
+        minSeconds: 300,
+        page,
+        starterFilter: (v) => {
+          if (v.category !== 'TV Shows') return false;
+          const hay = `${v.title} ${v.description}`.toLowerCase();
+          if (qClean) return hay.includes(qClean);
+          if (cat === 'live') return v.duration === 'LIVE';
+          if (cat === 'biggboss') return /bigg boss/i.test(hay);
+          if (cat === 'kapil') return /kapil/i.test(hay);
+          if (cat === 'cid') return /\bcid\b|crime patrol/i.test(hay);
+          if (cat === 'comedy') return /comedy|kapil|taarak/i.test(hay);
+          if (cat === 'reality') return /bigg boss|khatron|reality/i.test(hay);
+          if (cat === 'serials') return /taarak|serial|episode/i.test(hay);
+          return true;
+        },
+      });
+      hasMore = fetched.length > 0 && page < 12;
+    }
+
+    if (fetched.length > 0) {
+      setTvShowStreams((prev) => {
+        const next = append ? mergeUniqueItems(prev, fetched) : fetched;
+        writeApiCache(cacheKey, next.slice(0, 60));
+        return next;
+      });
+      setTvShowPage(page);
+      setTvShowHasMore(hasMore);
+    } else if (!append) {
+      const starterBackup = STARTER_CATALOG.filter((v) => v.category === 'TV Shows');
+      setTvShowStreams((prev) => (prev.length > 0 ? prev : starterBackup));
+      if (starterBackup.length === 0) {
+        setTvShowError('Check connection and tap Find to refresh live TV shows.');
+      }
+    }
+    setTvShowLoading(false);
   };
 
   const loadHindiMovies = async (
@@ -958,6 +1290,10 @@ export default function App() {
             Array.isArray(data.webSeries) ? data.webSeries : [],
             prev.webSeries ?? []
           ),
+          tvShows: mergeUniqueItems(
+            Array.isArray(data.tvShows) ? data.tvShows : [],
+            prev.tvShows ?? []
+          ),
           crimeThriller: mergeUniqueItems(
             Array.isArray(data.crimeThriller) ? data.crimeThriller : [],
             prev.crimeThriller ?? []
@@ -971,7 +1307,7 @@ export default function App() {
             prev.animeFamily ?? []
           ),
         };
-        writeApiCache('ott-shelves:v1', payload);
+        writeApiCache('ott-shelves:v2', payload);
         return payload;
       });
     } catch {
@@ -985,8 +1321,11 @@ export default function App() {
     setOnlineSearchLoading(true);
     try {
       const encoded = encodeURIComponent(clean);
-      const [movieRes, songRes, liveRes, ptRes] = await Promise.allSettled([
+      const [movieRes, tvRes, songRes, liveRes, ptRes] = await Promise.allSettled([
         fetch(apiUrl(`/api/youtube/hindi-movies?q=${encoded}&page=1`)).then((r) =>
+          r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
+        ),
+        fetch(apiUrl(`/api/tv-shows?q=${encoded}&page=1`)).then((r) =>
           r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
         ),
         fetch(apiUrl(`/api/youtube/songs?q=${encoded}&page=1`)).then((r) =>
@@ -1000,7 +1339,7 @@ export default function App() {
         ),
       ]);
       const collected: VideoItem[] = [];
-      for (const settled of [movieRes, songRes, liveRes, ptRes]) {
+      for (const settled of [movieRes, tvRes, songRes, liveRes, ptRes]) {
         if (settled.status === 'fulfilled' && Array.isArray(settled.value.items)) {
           collected.push(...settled.value.items);
         }
@@ -1023,10 +1362,13 @@ export default function App() {
   useEffect(() => {
     void loadLiveHub('cricket_live', '', 1, false);
     void loadLiveHub('news_hindi', '', 1, false);
+    void loadTvShows('all', '', 1, false);
     void loadHindiMovies('all', '', 1, false);
     void loadSongs('all', '', 1, false);
     void loadPeerTubeVideos('all', '', 1, false);
     void loadOttShelves();
+    void syncSharedFromServer();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleSelectCategoryDock = (cat: CategoryFilter, targetExplorer?: ExplorerMode) => {
@@ -1039,6 +1381,9 @@ export default function App() {
     } else if (targetExplorer === 'news') {
       setExplorerMode('news');
       void loadLiveHub(newsSection, '', 1, false);
+    } else if (targetExplorer === 'tvshows') {
+      setExplorerMode('tvshows');
+      void loadTvShows(tvShowCat, '', 1, false);
     } else if (targetExplorer === 'movies') {
       setExplorerMode('movies');
       const mc: MovieCat =
@@ -1082,6 +1427,7 @@ export default function App() {
 
   const ottMergedItems = useMemo(
     () => [
+      ...(ottShelves.tvShows ?? []),
       ...(ottShelves.webSeries ?? []),
       ...(ottShelves.crimeThriller ?? []),
       ...(ottShelves.hollywoodSciFi ?? []),
@@ -1095,6 +1441,7 @@ export default function App() {
       videos.find((v) => v.id === activeVideoId) ??
       cricketStreams.find((v) => v.id === activeVideoId) ??
       newsStreams.find((v) => v.id === activeVideoId) ??
+      tvShowStreams.find((v) => v.id === activeVideoId) ??
       liveMovies.find((v) => v.id === activeVideoId) ??
       liveSongs.find((v) => v.id === activeVideoId) ??
       ottMergedItems.find((v) => v.id === activeVideoId) ??
@@ -1109,6 +1456,7 @@ export default function App() {
       videos,
       cricketStreams,
       newsStreams,
+      tvShowStreams,
       liveMovies,
       liveSongs,
       ottMergedItems,
@@ -1127,6 +1475,7 @@ export default function App() {
     for (const v of videos.filter((x) => x.published !== false)) map.set(v.id, v);
     for (const c of cricketStreams) if (!map.has(c.id)) map.set(c.id, c);
     for (const n of newsStreams) if (!map.has(n.id)) map.set(n.id, n);
+    for (const tv of tvShowStreams) if (!map.has(tv.id)) map.set(tv.id, tv);
     for (const o of ottMergedItems) if (!map.has(o.id)) map.set(o.id, o);
     for (const m of liveMovies) if (!map.has(m.id)) map.set(m.id, m);
     for (const s of liveSongs) if (!map.has(s.id)) map.set(s.id, s);
@@ -1139,6 +1488,7 @@ export default function App() {
     videos,
     cricketStreams,
     newsStreams,
+    tvShowStreams,
     ottMergedItems,
     liveMovies,
     liveSongs,
@@ -1222,7 +1572,7 @@ export default function App() {
     );
   };
 
-  // Build 9 Smooth Auto-Sliding OTT & Live Category Shelves
+  // Build 11 Smooth Auto-Sliding OTT, TV Show & Live Category Shelves
   const slidingShelves = useMemo(() => {
     const cricketItems = mergeUniqueItems(
       publishedVideos.filter((v) => v.category === 'Live Cricket'),
@@ -1231,6 +1581,13 @@ export default function App() {
     const newsItems = mergeUniqueItems(
       publishedVideos.filter((v) => v.category === 'Live News' || v.category === 'Cricket News'),
       newsStreams
+    );
+    const tvShowItems = mergeUniqueItems(
+      mergeUniqueItems(
+        publishedVideos.filter((v) => v.category === 'TV Shows'),
+        tvShowStreams
+      ),
+      ottShelves.tvShows ?? []
     );
     const seriesItems = mergeUniqueItems(
       publishedVideos.filter((v) => v.category === 'Series'),
@@ -1284,6 +1641,15 @@ export default function App() {
           ? () => void loadLiveHub(newsSection, newsSearch, newsPage + 1, true)
           : undefined,
         loadingMore: newsLoading,
+      },
+      {
+        title: 'Bigg Boss, Kapil Comedy Live, CID & TV Shows',
+        items: tvShowItems,
+        onViewAll: () => jumpToExplorer('tvshows'),
+        onLoadMore: tvShowHasMore
+          ? () => void loadTvShows(tvShowCat, tvShowSearch, tvShowPage + 1, true)
+          : undefined,
+        loadingMore: tvShowLoading,
       },
       {
         title: 'Web Series & Full Season Serials',
@@ -1358,6 +1724,7 @@ export default function App() {
     publishedVideos,
     cricketStreams,
     newsStreams,
+    tvShowStreams,
     ottShelves,
     liveMovies,
     dmMovies,
@@ -1374,6 +1741,11 @@ export default function App() {
     newsSearch,
     newsPage,
     newsLoading,
+    tvShowHasMore,
+    tvShowCat,
+    tvShowSearch,
+    tvShowPage,
+    tvShowLoading,
     movieHasMore,
     movieCategory,
     movieSearch,
@@ -1399,14 +1771,27 @@ export default function App() {
     );
   };
 
-  const handleAddVideo = (newItem: VideoItem) => {
+  const publishItemLive = (item: VideoItem) => {
+    void fetch(apiUrl('/api/catalog/publish'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ item }),
+    }).catch(() => {
+      // Offline devices keep local copy until reconnect
+    });
+  };
+
+  const handleAddVideo = (newItem: VideoItem, publishLive = true) => {
     setVideos((prev) => [newItem, ...prev]);
     setActiveTab('browse');
     setCategoryFilter('All');
     setActiveVideoId(newItem.id);
+    if (publishLive) {
+      publishItemLive(newItem);
+    }
   };
 
-  const handleSaveAdminVideo = (savedItem: VideoItem, isEdit: boolean) => {
+  const handleSaveAdminVideo = (savedItem: VideoItem, isEdit: boolean, publishLive = true) => {
     setVideos((prev) => {
       const clearedFeatured = savedItem.featured
         ? prev.map((v) => ({ ...v, featured: false }))
@@ -1416,12 +1801,23 @@ export default function App() {
       }
       return [savedItem, ...clearedFeatured];
     });
+    if (publishLive) {
+      publishItemLive(savedItem);
+    }
   };
 
   const handleRemoveVideo = (id: string) => {
+    const target = videos.find((item) => item.id === id);
     setVideos((prev) => prev.filter((item) => item.id !== id));
     setWatchlistIds((prev) => prev.filter((item) => item !== id));
     if (activeVideoId === id) setActiveVideoId(null);
+    if (target?.isCustom) {
+      void fetch(apiUrl('/api/catalog/delete'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      }).catch(() => {});
+    }
   };
 
   const handleTogglePublished = (id: string) => {
@@ -1438,7 +1834,18 @@ export default function App() {
     );
   };
 
-  const handleImportVideos = (imported: VideoItem[], mode: 'merge' | 'replace') => {
+  const handleImportVideos = (
+    imported: VideoItem[],
+    mode: 'merge' | 'replace',
+    publishLive = true
+  ) => {
+    if (publishLive && imported.length > 0) {
+      void fetch(apiUrl('/api/catalog/bulk-publish'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: imported.slice(0, 50) }),
+      }).catch(() => {});
+    }
     if (mode === 'replace') {
       setVideos(imported);
       setActiveVideoId(imported[0]?.id ?? null);
@@ -1516,6 +1923,7 @@ export default function App() {
     if (mode === 'archive' && iaMovies.length === 0) void loadArchiveMovies('', 1, false, iaCollection);
     if (mode === 'news' && newsStreams.length === 0) void loadLiveHub(newsSection, '', 1, false);
     if (mode === 'cricket' && cricketStreams.length === 0) void loadLiveHub(cricketSection, '', 1, false);
+    if (mode === 'tvshows' && tvShowStreams.length === 0) void loadTvShows(tvShowCat, '', 1, false);
     explorerSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
@@ -1524,18 +1932,34 @@ export default function App() {
       {/* Top Bar Contract: Zone 1 Brand wordmark — Zone 2 5 single-line nav links — Zone 3 1 primary action */}
       <header className="sticky top-0 z-30 border-b border-zinc-900 bg-[#070709]/92 backdrop-blur-md">
         <div className="mx-auto flex h-13 md:h-16 max-w-7xl items-center justify-between gap-4 md:gap-8 px-4 md:px-8">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('browse');
-              setCategoryFilter('All');
-              setActiveVideoId(null);
-            }}
-            className="inline-flex items-center gap-2 font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded"
-          >
-            <OpenFrameEmblem className="h-6 w-6 shrink-0" />
-            <span>OpenFrame</span>
-          </button>
+          <div className="flex items-center gap-2 min-w-0 shrink-0">
+            {canStepBack && (
+              <button
+                type="button"
+                onClick={() => {
+                  handleStepBack();
+                }}
+                aria-label="Go back one step"
+                title="Back"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900 text-white hover:border-rose-500 hover:bg-rose-600 transition-colors shrink-0"
+              >
+                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('browse');
+                setCategoryFilter('All');
+                setActiveVideoId(null);
+              }}
+              className="inline-flex items-center gap-2 font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded"
+            >
+              <OpenFrameEmblem className="h-6 w-6 shrink-0" />
+              <span>OpenFrame</span>
+            </button>
+          </div>
 
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
             <button
@@ -1612,6 +2036,100 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-7xl space-y-6 px-4 pt-4 md:px-8 md:pt-7">
+        {(swUpdateReady ||
+          (latestRelease &&
+            !updateBannerDismissed &&
+            latestRelease.buildNumber > seenBuildNumber)) && (
+          <div
+            role="status"
+            className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-rose-500/50 bg-gradient-to-r from-rose-950/75 via-zinc-900 to-zinc-950 px-4 py-3.5 text-xs shadow-lg"
+          >
+            <div className="flex items-start gap-3">
+              <div className="mt-0.5 rounded-xl bg-rose-600 p-2 text-white shrink-0">
+                <Rocket className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div className="space-y-0.5">
+                <p className="font-semibold text-white text-sm">
+                  {latestRelease?.title || 'New App Update Ready'}{' '}
+                  <span className="ml-1 rounded bg-rose-600/25 px-1.5 py-0.5 font-mono-tabular text-[11px] text-rose-300">
+                    v{latestRelease?.version ?? 'Latest'}
+                  </span>
+                </p>
+                <p className="text-zinc-300 leading-relaxed">
+                  {latestRelease?.notes ||
+                    'New TV shows, movies, and latest app features are ready.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {latestRelease?.apkUrl && (
+                <a
+                  href={latestRelease.apkUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-950/60 px-3.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-900/70"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Download APK</span>
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (latestRelease) {
+                    setSeenAppBuild(latestRelease.buildNumber);
+                    setSeenBuildNumber(latestRelease.buildNumber);
+                  }
+                  setSwUpdateReady(false);
+                  void syncSharedFromServer();
+                  void applyAppUpdateReload();
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-500"
+              >
+                <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Update Now</span>
+              </button>
+              {!latestRelease?.forceUpdate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (latestRelease) {
+                      setSeenAppBuild(latestRelease.buildNumber);
+                      setSeenBuildNumber(latestRelease.buildNumber);
+                    }
+                    setUpdateBannerDismissed(true);
+                  }}
+                  className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl border border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-white"
+                  aria-label="Dismiss update banner"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {liveSyncNotice && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-3 rounded-xl border border-sky-500/40 bg-sky-950/50 px-4 py-2.5 text-xs text-sky-100"
+          >
+            <span className="inline-flex items-center gap-2 font-medium">
+              <Tv className="h-4 w-4 text-sky-400 shrink-0" aria-hidden="true" />
+              <span>{liveSyncNotice}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setLiveSyncNotice(null)}
+              className="text-zinc-400 hover:text-white"
+              aria-label="Dismiss live sync notice"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
         {quickDownloadToast && (
           <div
             role="status"
@@ -1782,7 +2300,7 @@ export default function App() {
                           onClick={() => handleSelectVideo(entry.video)}
                           className="flex-1 inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-500"
                         >
-                          <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Play Offline</span>
                         </button>
                         <button
@@ -1815,7 +2333,7 @@ export default function App() {
               <h3 className="font-display text-base font-semibold text-white">
                 Instant MP4 Mobile Download Ready
               </h3>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                 {partyCatalog
                   .filter(
                     (v) =>
@@ -1843,11 +2361,18 @@ export default function App() {
         ) : activeTab === 'library' && librarySubTab === 'admin' ? (
           <AdminPanel
             videos={videos}
+            currentRelease={latestRelease}
+            onlineUsersCount={social.users.filter((u) => u.online).length}
             onSaveVideo={handleSaveAdminVideo}
             onDeleteVideo={handleRemoveVideo}
             onTogglePublished={handleTogglePublished}
             onToggleFeatured={handleToggleFeatured}
             onOpenFeedManager={() => setFeedModalOpen(true)}
+            onReleasePublished={(rel) => {
+              setLatestRelease(rel);
+              setSeenAppBuild(rel.buildNumber);
+              setSeenBuildNumber(rel.buildNumber);
+            }}
           />
         ) : (
           <>
@@ -1870,7 +2395,9 @@ export default function App() {
                 onStartWatchParty={handleStartWatchParty}
                 onPlayVideo={handleSelectVideo}
                 onOfflineVaultChanged={() => setOfflineFiles(listOfflineCopies())}
+                onFullDisplayChange={setPlayerFullDisplay}
                 onClose={() => {
+                  setPlayerFullDisplay(false);
                   setActiveVideoId(null);
                   setActiveSeekSec(undefined);
                 }}
@@ -1949,7 +2476,7 @@ export default function App() {
                           onClick={() => handleSelectVideo(heroVideo)}
                           className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-rose-500 transition-colors whitespace-nowrap shrink-0"
                         >
-                          <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                          <Eye className="h-4 w-4" aria-hidden="true" />
                           <span>
                             {isLiveStreamItem(heroVideo.duration, heroVideo.category)
                               ? 'Watch Live'
@@ -2107,6 +2634,20 @@ export default function App() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    onClick={() => setDesktopMode((v) => !v)}
+                    title="Switch between Laptop Widescreen Desktop View and Mobile Touch View"
+                    className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      desktopMode
+                        ? 'border-rose-500/50 bg-rose-950/45 text-rose-200'
+                        : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                    }`}
+                  >
+                    <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{desktopMode ? 'Laptop View ON' : 'Mobile View'}</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={cycleDataSaverMode}
                     title="Toggle Low-Data / Slow Network Mode"
                     className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
@@ -2226,7 +2767,7 @@ export default function App() {
             ) : filteredVideos.length > 0 ? (
               <section
                 aria-label="Stream catalog grid"
-                className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+                className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4"
               >
                 {filteredVideos.map((video) => (
                   <VideoCard
@@ -2316,6 +2857,22 @@ export default function App() {
                     >
                       <Radio className="h-4 w-4" aria-hidden="true" />
                       <span>Live News 24x7</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExplorerMode('tvshows');
+                        if (tvShowStreams.length === 0) void loadTvShows(tvShowCat, '', 1, false);
+                      }}
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        explorerMode === 'tvshows'
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-zinc-950 border border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      }`}
+                    >
+                      <Tv className="h-4 w-4" aria-hidden="true" />
+                      <span>TV Shows &amp; Live</span>
                     </button>
 
                     <button
@@ -2473,7 +3030,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {cricketStreams.map((item) => (
                             <VideoCard
                               key={`cric-${item.id}`}
@@ -2596,7 +3153,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {newsStreams.map((item) => (
                             <VideoCard
                               key={`news-${item.id}`}
@@ -2635,6 +3192,129 @@ export default function App() {
                                 <span>
                                   Load More News Streams ({newsStreams.length} loaded · Page{' '}
                                   {newsPage})
+                                </span>
+                              )}
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* EXPLORER 2B: LIVE TV SHOWS (BIGG BOSS, KAPIL COMEDY LIVE, CID, COMEDY, SERIALS) */}
+                {explorerMode === 'tvshows' && (
+                  <div className="space-y-4">
+                    <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(
+                          [
+                            ['all', 'All TV Shows'],
+                            ['live', '24x7 Comedy Live'],
+                            ['biggboss', 'Bigg Boss'],
+                            ['kapil', 'Kapil Sharma Show'],
+                            ['cid', 'CID & Crime Patrol'],
+                            ['comedy', 'Comedy & TMKOC'],
+                            ['reality', 'Reality Shows'],
+                            ['serials', 'Hindi Serials'],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => {
+                              setTvShowCat(key);
+                              setTvShowSearch('');
+                              void loadTvShows(key, '', 1, false);
+                            }}
+                            className={`min-h-[34px] rounded-lg border px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                              tvShowCat === key
+                                ? 'border-rose-500 bg-rose-600 text-white'
+                                : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-800'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void loadTvShows(tvShowCat, tvShowSearch, 1, false);
+                        }}
+                        className="flex items-center gap-2 w-full md:w-auto"
+                      >
+                        <input
+                          type="search"
+                          value={tvShowSearch}
+                          onChange={(e) => setTvShowSearch(e.target.value)}
+                          placeholder="Search Bigg Boss, Kapil, CID, episode..."
+                          aria-label="Search TV Shows"
+                          className="flex-1 md:w-64 min-h-[38px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={tvShowLoading}
+                          className="min-h-[38px] rounded-xl bg-rose-600 px-3.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {tvShowLoading ? 'Loading...' : 'Find'}
+                        </button>
+                      </form>
+                    </div>
+
+                    {tvShowError && (
+                      <p className="text-xs text-amber-400" role="alert">
+                        {tvShowError}
+                      </p>
+                    )}
+
+                    {tvShowLoading && tvShowStreams.length === 0 ? (
+                      <div className="flex items-center justify-center gap-2 py-8 text-xs text-zinc-400">
+                        <Loader2 className="h-4 w-4 animate-spin text-rose-500" aria-hidden="true" />
+                        <span>Loading Bigg Boss, Kapil Comedy Live, CID &amp; TV Shows...</span>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
+                          {tvShowStreams.map((tvItem) => (
+                            <VideoCard
+                              key={`tv-live-${tvItem.id}`}
+                              video={tvItem}
+                              isActive={activeVideoId === tvItem.id}
+                              isSaved={watchlistIds.includes(tvItem.id)}
+                              dataSaver={effectiveDataSaver}
+                              onPlay={handleSelectVideo}
+                              onToggleSave={(id) => {
+                                if (!videos.some((x) => x.id === id)) {
+                                  setVideos((prev) => [...prev, tvItem]);
+                                }
+                                handleToggleSave(id);
+                              }}
+                              onWatchParty={handleStartWatchParty}
+                              onDownload={handleQuickDownloadVideo}
+                            />
+                          ))}
+                        </div>
+
+                        {tvShowHasMore && (
+                          <div className="flex justify-center pt-2">
+                            <button
+                              type="button"
+                              disabled={tvShowLoading}
+                              onClick={() =>
+                                void loadTvShows(tvShowCat, tvShowSearch, tvShowPage + 1, true)
+                              }
+                              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800 px-5 py-2.5 text-xs font-semibold text-white hover:bg-zinc-700 disabled:opacity-50"
+                            >
+                              {tvShowLoading ? (
+                                <>
+                                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                                  <span>Loading Page {tvShowPage + 1}...</span>
+                                </>
+                              ) : (
+                                <span>
+                                  Load More TV Shows ({tvShowStreams.length} loaded · Page {tvShowPage})
                                 </span>
                               )}
                             </button>
@@ -2723,7 +3403,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {liveMovies.map((item) => (
                             <VideoCard
                               key={`mov-live-${item.id}`}
@@ -2851,7 +3531,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {liveSongs.map((songItem) => (
                             <VideoCard
                               key={`song-live-${songItem.id}`}
@@ -2971,7 +3651,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {dmMovies.map((dmItem) => (
                             <VideoCard
                               key={`dm-live-${dmItem.id}`}
@@ -3091,7 +3771,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {peertubeVideos.map((ptItem) => (
                             <VideoCard
                               key={`pt-live-${ptItem.id}`}
@@ -3219,7 +3899,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {iaMovies.map((iaItem) => (
                             <VideoCard
                               key={`ia-live-${iaItem.id}`}

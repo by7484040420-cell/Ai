@@ -158,3 +158,127 @@ export function writeApiCache<T>(key: string, data: T): void {
     // Ignore quota limits
   }
 }
+
+const DESKTOP_MODE_STORAGE_KEY = 'openframe_desktop_mode_v1';
+
+interface OpenFrameNativeBridge {
+  setImmersiveMode?: (enabled: boolean) => void;
+  setDesktopMode?: (enabled: boolean) => void;
+}
+
+function getNativeBridge(): OpenFrameNativeBridge | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { OpenFrameNative?: OpenFrameNativeBridge }).OpenFrameNative;
+}
+
+export function setNativeImmersiveMode(enabled: boolean): void {
+  try {
+    getNativeBridge()?.setImmersiveMode?.(enabled);
+  } catch {
+    // Ignore bridge unavailability on web
+  }
+}
+
+export function getSavedDesktopMode(): boolean {
+  try {
+    const saved = localStorage.getItem(DESKTOP_MODE_STORAGE_KEY);
+    if (saved === '0' || saved === 'false') return false;
+    if (saved === '1' || saved === 'true') return true;
+  } catch {
+    // Ignore storage read failure
+  }
+  // Default to Laptop / Desktop widescreen view per user preference
+  return true;
+}
+
+export function setSavedDesktopMode(enabled: boolean): void {
+  try {
+    localStorage.setItem(DESKTOP_MODE_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage failure
+  }
+}
+
+export function applyViewportMode(options: { desktopMode: boolean; isFullDisplay?: boolean }): void {
+  if (typeof document === 'undefined') return;
+  const { desktopMode, isFullDisplay = false } = options;
+
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+  if (meta) {
+    if (isFullDisplay) {
+      meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover';
+    } else if (desktopMode) {
+      meta.content = 'width=1080, viewport-fit=cover';
+    } else {
+      meta.content = 'width=device-width, initial-scale=1.0, viewport-fit=cover';
+    }
+  }
+
+  try {
+    getNativeBridge()?.setDesktopMode?.(desktopMode && !isFullDisplay);
+  } catch {
+    // Ignore bridge unavailability on web
+  }
+}
+
+export const OPENFRAME_APP_VERSION = '2.1.0';
+export const OPENFRAME_BUILD_NUMBER = 21;
+const SEEN_BUILD_STORAGE_KEY = 'openframe_seen_build_v1';
+
+export function getSeenAppBuild(): number {
+  try {
+    const raw = Number(localStorage.getItem(SEEN_BUILD_STORAGE_KEY) || '0');
+    return Math.max(OPENFRAME_BUILD_NUMBER, Number.isFinite(raw) ? raw : 0);
+  } catch {
+    return OPENFRAME_BUILD_NUMBER;
+  }
+}
+
+export function setSeenAppBuild(buildNumber: number): void {
+  try {
+    localStorage.setItem(SEEN_BUILD_STORAGE_KEY, String(Math.max(OPENFRAME_BUILD_NUMBER, buildNumber)));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export function clearCatalogApiCaches(): void {
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(API_CACHE_PREFIX)) keys.push(k);
+    }
+    for (const k of keys) localStorage.removeItem(k);
+  } catch {
+    // Ignore storage clear errors
+  }
+}
+
+export async function applyAppUpdateReload(): Promise<void> {
+  clearCatalogApiCaches();
+  try {
+    const win = window as unknown as { __openframeApplySwUpdate?: () => Promise<void> | void };
+    if (win.__openframeApplySwUpdate) {
+      await win.__openframeApplySwUpdate();
+      return;
+    }
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.update().catch(() => {})));
+    }
+    if ('caches' in window) {
+      const names = await caches.keys();
+      await Promise.all(
+        names
+          .filter((n) => n.includes('openframe') || n.includes('workbox'))
+          .map((n) => caches.delete(n).catch(() => false))
+      );
+    }
+  } catch {
+    // Proceed cleanly to reload
+  }
+  window.location.reload();
+}
+
+

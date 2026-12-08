@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Crop,
   Expand,
   Loader2,
@@ -8,6 +9,7 @@ import {
   Minimize2,
   RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { optimizeEmbedUrl, optimizePosterUrl } from '../utils/appRuntime.ts';
 import { isLiveStreamItem, sanitizeDisplayTitle } from '../utils/brandSanitizer.ts';
@@ -25,7 +27,9 @@ interface CleanCinemaFrameProps {
   embedBlocked?: boolean;
   resolvingMirror?: boolean;
   isFullDisplay?: boolean;
+  controlsVisible?: boolean;
   fillCover?: boolean;
+  onRevealControls?: () => void;
   onToggleFullDisplay?: () => void;
   onToggleFillCover?: () => void;
   onSwitchMirror?: () => void;
@@ -61,7 +65,9 @@ export function CleanCinemaFrame({
   embedBlocked = false,
   resolvingMirror = false,
   isFullDisplay = false,
+  controlsVisible = true,
   fillCover = false,
+  onRevealControls,
   onToggleFullDisplay,
   onToggleFillCover,
   onSwitchMirror,
@@ -94,15 +100,23 @@ export function CleanCinemaFrame({
 
   const showBlockedRecovery = embedBlocked || frameErrored;
   const showOpenFramePrePlay = isYouTubeEmbed && !hasStarted && !showBlockedRecovery;
+  const showTopChrome = shieldActive && (!isFullDisplay || controlsVisible);
 
   const frameScaleClass = fillCover
-    ? 'scale-[1.22] sm:scale-[1.28]'
+    ? isFullDisplay
+      ? 'scale-[1.24] sm:scale-[1.32]'
+      : 'scale-[1.22] sm:scale-[1.28]'
     : tvCornerCrop
     ? 'scale-[1.10]'
     : 'scale-100';
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-black select-none">
+    <div
+      className="relative h-full w-full overflow-hidden bg-black select-none"
+      onPointerDown={() => {
+        if (isFullDisplay && onRevealControls) onRevealControls();
+      }}
+    >
       {showBlockedRecovery ? (
         <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-zinc-950 p-6 text-center">
           {resolvingMirror ? (
@@ -147,9 +161,7 @@ export function CleanCinemaFrame({
               alt={cleanTitle}
               referrerPolicy="no-referrer"
               onError={() => setPosterFailed(true)}
-              className={`absolute inset-0 h-full w-full ${
-                fillCover ? 'object-cover' : 'object-cover'
-              } transition-transform duration-500 group-hover/play:scale-105`}
+              className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 group-hover/play:scale-105"
             />
           ) : (
             <div className="absolute inset-0 bg-gradient-to-br from-rose-950/60 via-zinc-900 to-black" />
@@ -172,15 +184,29 @@ export function CleanCinemaFrame({
         />
       )}
 
-      {/* Top Channel & Uploader Title Shield (Hides external channel logo, name, share & Watch Later) */}
-      {shieldActive && (
+      {/* Top Channel & Uploader Title Shield (Auto-hides completely in Full Display after 2.4s) */}
+      {showTopChrome && (
         <div
-          className={`pointer-events-auto absolute inset-x-0 top-0 z-10 flex items-center justify-between gap-2 bg-gradient-to-b from-black via-black/90 to-transparent px-3.5 ${
+          className={`pointer-events-auto absolute inset-x-0 top-0 z-10 flex items-center justify-between gap-2 bg-gradient-to-b from-black/95 via-black/75 to-transparent px-3.5 transition-opacity duration-200 ${
             compact ? 'h-10 pt-0.5' : 'h-12 sm:h-14 pt-1'
           }`}
         >
           <div className="flex min-w-0 items-center gap-2">
-            <OpenFrameEmblem className="h-4 w-4 shrink-0" />
+            {isFullDisplay && onToggleFullDisplay ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleFullDisplay();
+                }}
+                aria-label="Back from full display"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/20 bg-black/70 text-white hover:bg-rose-600 transition-colors shrink-0"
+              >
+                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              </button>
+            ) : (
+              <OpenFrameEmblem className="h-4 w-4 shrink-0" />
+            )}
             {isLive && (
               <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-rose-400 whitespace-nowrap shrink-0">
                 <span className="h-2 w-2 rounded-full bg-rose-500" aria-hidden="true" />
@@ -289,13 +315,29 @@ export function CleanCinemaFrame({
         </div>
       )}
 
-      {/* Bottom-right player watermark & external-click shield (covers full external logo cleanly) */}
+      {/* Subtle corner tap button when top chrome auto-hides in Full Display */}
+      {isFullDisplay && !controlsVisible && onRevealControls && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRevealControls();
+          }}
+          aria-label="Show player controls"
+          title="Tap to show Full Display controls"
+          className="absolute right-2.5 top-2.5 z-20 inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/40 text-white/60 hover:bg-black/80 hover:text-white backdrop-blur-sm transition-opacity"
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      )}
+
+      {/* Bottom-right player watermark & external-click shield */}
       {shieldActive && isYouTubeEmbed && hasStarted && !showBlockedRecovery && (
         <div
           aria-hidden="true"
-          className={`pointer-events-auto absolute z-10 flex items-center justify-center gap-1.5 rounded-md bg-zinc-950 border border-white/15 shadow-lg ${
-            compact
-              ? 'bottom-[2px] right-[38px] h-[34px] w-[104px]'
+          className={`pointer-events-auto absolute z-10 flex items-center justify-center gap-1.5 rounded-md bg-zinc-950/95 border border-white/15 shadow-lg ${
+            compact || isFullDisplay
+              ? 'bottom-[2px] right-[38px] h-[32px] w-[100px]'
               : 'bottom-[2px] right-[44px] h-[38px] w-[118px]'
           }`}
         >
@@ -306,7 +348,7 @@ export function CleanCinemaFrame({
         </div>
       )}
 
-      {!shieldActive && !compact && (
+      {!shieldActive && !compact && (!isFullDisplay || controlsVisible) && (
         <button
           type="button"
           onClick={() => setShieldActive(true)}

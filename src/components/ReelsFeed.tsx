@@ -86,6 +86,34 @@ export function ReelsFeed({
   const feedContainerRef = useRef<HTMLDivElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const win = window as unknown as { __openframeCloseReelsSheet?: () => boolean };
+    if (commentReelId !== null || shareReel !== null || uploadOpen) {
+      win.__openframeCloseReelsSheet = () => {
+        if (commentReelId !== null) {
+          setCommentReelId(null);
+          return true;
+        }
+        if (shareReel !== null) {
+          setShareReel(null);
+          setShareCopied(false);
+          return true;
+        }
+        if (uploadOpen) {
+          setUploadOpen(false);
+          return true;
+        }
+        return false;
+      };
+    } else {
+      delete win.__openframeCloseReelsSheet;
+    }
+    return () => {
+      delete win.__openframeCloseReelsSheet;
+    };
+  }, [commentReelId, shareReel, uploadOpen]);
+
   const showToast = useCallback((msg: string, autoHideMs = 4200) => {
     setDownloadToast(msg);
     if (toastTimerRef.current !== null) {

@@ -47,7 +47,7 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
         runtimeCaching: [
           {
-            urlPattern: /\/api\/(youtube|archive|free-movies|peertube|live-hub|ott-shelves).*/i,
+            urlPattern: /\/api\/(youtube|archive|free-movies|peertube|live-hub|ott-shelves|tv-shows).*/i,
             handler: 'StaleWhileRevalidate',
             options: {
               cacheName: 'openframe-catalog-api-cache',

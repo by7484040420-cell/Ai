@@ -74,11 +74,11 @@ function sanitizeExternalTitle(rawTitle: string): string {
     .replace(/#[\p{L}\p{N}_-]+/gu, ' ')
     .replace(/@[\p{L}\p{N}._-]+/gu, ' ')
     .replace(
-      /\s*[|•·\-–—]\s*(goldmines[^|]*|t-series[^|]*|saregama[^|]*|tips\s*official[^|]*|zee\s*music[^|]*|aaj\s*tak[^|]*|abp\s*news[^|]*|ndtv[^|]*|india\s*tv[^|]*|news18[^|]*|republic[^|]*|zee\s*news[^|]*|wion[^|]*|cnn[^|]*|bbc[^|]*|adwise[^|]*|eagle[^|]*|aadishakti[^|]*|wave\s*music[^|]*|youtube[^|]*|dailymotion[^|]*)$/i,
+      /\s*[|•·\-–—]\s*(goldmines[^|]*|t-series[^|]*|saregama[^|]*|tips\s*official[^|]*|zee\s*music[^|]*|aaj\s*tak[^|]*|abp\s*news[^|]*|ndtv[^|]*|india\s*tv[^|]*|news18[^|]*|republic[^|]*|zee\s*news[^|]*|wion[^|]*|cnn[^|]*|bbc[^|]*|sony\s*tv[^|]*|sony\s*sab[^|]*|set\s*india[^|]*|colors\s*tv[^|]*|dangal\s*tv[^|]*|star\s*plus[^|]*|zee\s*tv[^|]*|sony\s*liv[^|]*|hotstar[^|]*|netflix[^|]*|adwise[^|]*|eagle[^|]*|aadishakti[^|]*|wave\s*music[^|]*|youtube[^|]*|dailymotion[^|]*)$/i,
       ''
     )
     .replace(
-      /\b(goldmines|t-series|aadishakti\s*films?|aaj\s*tak|abp\s*news|ndtv|india\s*tv|zee\s*news|news18|republic\s*bharat|youtube|dailymotion)\b/gi,
+      /\b(goldmines|t-series|aadishakti\s*films?|aaj\s*tak|abp\s*news|ndtv|india\s*tv|zee\s*news|news18|republic\s*bharat|colors\s*tv|sony\s*tv|set\s*india|sony\s*sab|dangal\s*tv|sony\s*liv|youtube|dailymotion)\b/gi,
       ''
     )
     .replace(/\s*\|\s*$/g, '')
@@ -1419,9 +1419,191 @@ async function startServer() {
     }
   });
 
-  // Curated OTT Genre Shelves (Web Series, Crime Thrillers, Hollywood Sci-Fi, Anime & Family)
+  // Live & Full-Episode Indian TV Shows Hub (Bigg Boss, Kapil Comedy Live & Shows, CID, Crime Patrol, Taarak Mehta, Reality & Serials)
+  app.get('/api/tv-shows', async (req: Request, res: Response) => {
+    const userQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const cat = typeof req.query.cat === 'string' ? req.query.cat.trim().toLowerCase() : 'all';
+    const page = Math.max(1, Math.min(20, Number(req.query.page) || 1));
+
+    const tvSpecs: Record<
+      string,
+      {
+        liveOnly?: boolean;
+        minSec: number;
+        titleMustMatch?: RegExp;
+        queries: string[][];
+      }
+    > = {
+      all: {
+        minSec: 900,
+        queries: [
+          [
+            'Bigg Boss Full Episode Colors TV',
+            'The Kapil Sharma Show Full Episode SET India',
+            'CID Full Episode Sony TV',
+          ],
+          [
+            'Taarak Mehta Ka Ooltah Chashmah Full Episode',
+            'Crime Patrol Full Episode Sony TV',
+            'Khatron Ke Khiladi Full Episode Colors TV',
+          ],
+          [
+            'Indian Idol Dance Plus Full Episode Hindi',
+            'Kaun Banega Crorepati KBC Full Episode Hindi',
+            'Hindi TV Serial Full Episode Official Drama',
+          ],
+        ],
+      },
+      live: {
+        liveOnly: true,
+        minSec: 0,
+        titleMustMatch: /kapil|comedy|tkss|gulati|krushna|kiku|bigg\s*boss|cid|taarak|show|live/i,
+        queries: [
+          ['The Kapil Sharma Show live comedy nonstop', 'Kapil Sharma Comedy Live Hindi'],
+          ['Hindi Comedy Show Live Nonstop Full'],
+        ],
+      },
+      biggboss: {
+        minSec: 600,
+        titleMustMatch: /bigg?\s*boss|weekend\s*ka\s*vaar|salman\s*khan/i,
+        queries: [
+          ['Bigg Boss Full Episode Colors TV', 'Bigg Boss Weekend Ka Vaar Full Episode'],
+          ['Bigg Boss Hindi Full Episode Salman Khan', 'Bigg Boss Finale Episode Highlights'],
+        ],
+      },
+      kapil: {
+        minSec: 600,
+        titleMustMatch: /kapil|gulati|tkss|sapna|comedy\s*circus|sunil\s*grover/i,
+        queries: [
+          ['The Kapil Sharma Show Full Episode SET India', 'Dr Mashoor Gulati Kapil Sharma Comedy Full'],
+          ['Kapil Sharma Sunil Grover Comedy Show Full Episode', 'Best of Comedy Circus Kapil Sharma Full'],
+        ],
+      },
+      cid: {
+        minSec: 900,
+        titleMustMatch: /\bcid\b|crime\s*patrol|savdhaan|pradyuman|daya|salunkhe/i,
+        queries: [
+          ['CID Full Episode Sony TV', 'Crime Patrol Full Episode Sony TV'],
+          ['CID Season 2 Full Episode Mystery', 'Crime Patrol Satark Full Episode Hindi'],
+        ],
+      },
+      comedy: {
+        minSec: 600,
+        queries: [
+          ['Taarak Mehta Ka Ooltah Chashmah Full Episode', 'Bhabiji Ghar Par Hain Full Episode'],
+          ['The Kapil Sharma Show Best Comedy Full Episode', 'Sarabhai vs Sarabhai Comedy Show Full'],
+        ],
+      },
+      reality: {
+        minSec: 900,
+        queries: [
+          ['Khatron Ke Khiladi Full Episode Colors TV', 'Indian Idol Full Episode Hindi'],
+          ['Roadies Splitsvilla Full Episode MTV', 'Kaun Banega Crorepati Full Episode'],
+        ],
+      },
+      serials: {
+        minSec: 900,
+        queries: [
+          ['Hindi TV Serial Full Episode Official Drama', 'Dangal TV Hindi Serial Full Episode'],
+          ['Anupama Yeh Rishta Hindi Serial Episode', 'Romantic Family Hindi TV Show Full Episode'],
+        ],
+      },
+    };
+
+    const spec = tvSpecs[cat] ?? tvSpecs.all;
+    const queries = userQuery
+      ? [`${userQuery} Hindi TV Show Full Episode`]
+      : spec.queries[(page - 1) % spec.queries.length];
+
+    const cacheKey = `tvshows:${cat}:${page}:${userQuery.toLowerCase()}`;
+    const cached = ytSearchCache.get(cacheKey);
+    res.setHeader('Cache-Control', 'public, max-age=240');
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({ ...cached.payload, cached: true });
+      return;
+    }
+
+    try {
+      let liveBatches: YoutubeCandidate[][] = [];
+      if (cat === 'all' && page === 1 && !userQuery) {
+        liveBatches = [
+          await fetchYoutubeQueryCandidates('The Kapil Sharma Show live comedy nonstop', 0, {
+            liveOnly: true,
+            allowAnyDuration: true,
+          }),
+        ];
+      }
+
+      const rawBatches = await Promise.all(
+        queries.map((q) =>
+          fetchYoutubeQueryCandidates(q, spec.minSec, {
+            liveOnly: Boolean(spec.liveOnly),
+            allowAnyDuration: Boolean(spec.liveOnly),
+          })
+        )
+      );
+
+      const dedup = new Map<string, YoutubeCandidate>();
+      for (const batch of [...liveBatches, ...rawBatches]) {
+        for (const c of batch) {
+          if (spec.titleMustMatch && !userQuery && !spec.titleMustMatch.test(c.title)) continue;
+          if (!dedup.has(c.videoId)) dedup.set(c.videoId, c);
+        }
+      }
+
+      const verified = await verifyEmbeddableCandidates(Array.from(dedup.values()).slice(0, 36));
+      const items = verified.map((c) => {
+        const yearMatch = c.title.match(/\b(19\d\d|20[0-2]\d)\b/);
+        return {
+          id: `yt-tv-${c.videoId}`,
+          title: c.title,
+          year: c.isLive ? '24x7' : yearMatch?.[1] ?? 'HD',
+          category: 'TV Shows' as const,
+          duration: c.isLive ? 'LIVE' : c.durationLabel,
+          channel: 'OpenFrame TV',
+          servers: [
+            {
+              id: `srv-yt-${c.videoId}`,
+              label: c.isLive ? 'Live Feed 1 · HD' : 'Server 1 · HD Stream',
+              embedUrl: `https://www.youtube-nocookie.com/embed/${c.videoId}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1`,
+              sourceUrl: `https://www.youtube.com/watch?v=${c.videoId}`,
+              sourceHost: 'stream-hd',
+              kind: 'iframe' as const,
+              quality: c.isLive ? 'LIVE' : 'HD',
+            },
+          ],
+          downloads: [],
+          posterUrl: `https://i.ytimg.com/vi/${c.videoId}/hqdefault.jpg`,
+          fallbackGradient: 'from-rose-950/60 via-zinc-900 to-zinc-950',
+          description: `${c.title} — Indian TV Show stream in OpenFrame TV.`,
+          addedAt: new Date().toISOString().slice(0, 10),
+          published: true,
+        };
+      });
+
+      const finalItems =
+        items.length > 0
+          ? items
+          : await fetchDailymotionFallbackItems(
+              queries[0] || 'bigg boss kapil sharma cid full episode',
+              'TV Shows',
+              'OpenFrame TV',
+              spec.liveOnly ? 120 : 600,
+              page,
+              24
+            );
+
+      const payload = { items: finalItems, page, hasMore: finalItems.length > 0 && page < 15 };
+      ytSearchCache.set(cacheKey, { expiresAt: Date.now() + 8 * 60 * 1000, payload });
+      res.json({ ...payload, cached: false });
+    } catch (err) {
+      res.status(502).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  // Curated OTT Genre Shelves (Web Series, TV Shows, Crime Thrillers, Hollywood Sci-Fi, Anime & Family)
   app.get('/api/ott-shelves', async (_req: Request, res: Response) => {
-    const cacheKey = 'ott:shelves:v1';
+    const cacheKey = 'ott:shelves:v2';
     const cached = ottShelvesCache.get(cacheKey);
     res.setHeader('Cache-Control', 'public, max-age=300');
     if (cached && cached.expiresAt > Date.now()) {
@@ -1430,6 +1612,17 @@ async function startServer() {
     }
 
     const shelfSpecs = [
+      {
+        key: 'tvShows',
+        category: 'TV Shows' as const,
+        channel: 'OpenFrame TV',
+        minSec: 15 * 60,
+        queries: [
+          'Bigg Boss Full Episode Colors TV',
+          'The Kapil Sharma Show Full Episode SET India',
+          'CID Full Episode Sony TV',
+        ],
+      },
       {
         key: 'webSeries',
         category: 'Series' as const,
@@ -1537,6 +1730,9 @@ async function startServer() {
     const isBhojpuri = catLower.includes('bhojpuri') || /pawan|khesari|bhojpuri|shilpi|nirahua/i.test(rawTitle);
     const isCricket = catLower.includes('cricket');
     const isNews = catLower === 'live news';
+    const isTvShow =
+      catLower === 'tv shows' ||
+      /bigg?\s*boss|kapil\s*sharma|\bcid\b|crime\s*patrol|taarak\s*mehta|khatron/i.test(rawTitle);
     const isSeries = catLower === 'series';
     const isAnime = catLower === 'animation';
 
@@ -1567,6 +1763,13 @@ async function startServer() {
       outCategory = 'Live News';
       outChannel = 'OpenFrame News';
       searchQuery = 'hindi breaking news live tv 24x7';
+    } else if (isTvShow) {
+      minSec = 15 * 60;
+      outCategory = 'TV Shows';
+      outChannel = 'OpenFrame TV';
+      searchQuery = keywords
+        ? `${keywords} Full Episode Hindi TV Show`
+        : 'Bigg Boss Kapil Sharma Show CID Full Episode';
     } else if (isSeries) {
       minSec = 20 * 60;
       outCategory = 'Series';
@@ -3398,6 +3601,518 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     }
   }
 
+  // --- Shared Global Catalog & Live App Release Broadcast Store (persisted to disk) ---
+  interface SharedServerItem {
+    id: string;
+    label: string;
+    embedUrl: string;
+    sourceUrl: string;
+    sourceHost: string;
+    kind: 'iframe' | 'video';
+    quality?: string;
+  }
+
+  interface SharedDownloadItem {
+    id: string;
+    label: string;
+    quality: string;
+    format: string;
+    size?: string;
+    url: string;
+    license: string;
+  }
+
+  interface SharedVideoRecord {
+    id: string;
+    title: string;
+    year: string;
+    imdbId?: string;
+    rating?: string;
+    director?: string;
+    cast?: string;
+    category: string;
+    duration: string;
+    channel: string;
+    servers: SharedServerItem[];
+    downloads: SharedDownloadItem[];
+    srtUrl?: string;
+    posterUrl?: string;
+    fallbackGradient: string;
+    description: string;
+    addedAt: string;
+    published: boolean;
+    featured?: boolean;
+    isCustom?: boolean;
+  }
+
+  interface SharedAppRelease {
+    version: string;
+    buildNumber: number;
+    title: string;
+    notes: string;
+    apkUrl?: string;
+    webAppUrl?: string;
+    forceUpdate: boolean;
+    updatedAt: number;
+  }
+
+  interface SharedPersistedState {
+    catalogRevision: number;
+    sharedCatalog: SharedVideoRecord[];
+    deletedSharedIds: string[];
+    appRelease: SharedAppRelease;
+  }
+
+  const ALLOWED_SHARED_CATEGORIES = new Set([
+    'Live Cricket',
+    'Cricket News',
+    'Live News',
+    'TV Shows',
+    'Hindi Dub',
+    'Hindi Songs',
+    'Bhojpuri Songs',
+    'Sci-Fi',
+    'Animation',
+    'Documentary',
+    'Series',
+    'Classic',
+    'Custom',
+  ]);
+
+  function resolveSharedStatePath(): string {
+    const localDataDir = path.join(process.cwd(), '.data');
+    try {
+      if (!fs.existsSync(localDataDir)) {
+        fs.mkdirSync(localDataDir, { recursive: true });
+      }
+      fs.accessSync(localDataDir, fs.constants.W_OK);
+      return path.join(localDataDir, 'openframe-shared-state.json');
+    } catch {
+      return path.join(os.tmpdir(), 'openframe-shared-state.json');
+    }
+  }
+
+  const SHARED_STATE_PATH = resolveSharedStatePath();
+
+  const DEFAULT_APP_RELEASE: SharedAppRelease = {
+    version: '2.1.0',
+    buildNumber: 21,
+    title: 'TV Shows Live & Real-Time Update Push',
+    notes:
+      'Added Bigg Boss, Kapil Comedy Live, CID Full Episodes, and automatic live movie/app updates for all users.',
+    forceUpdate: false,
+    updatedAt: Date.now(),
+  };
+
+  function loadSharedState(): SharedPersistedState {
+    try {
+      if (fs.existsSync(SHARED_STATE_PATH)) {
+        const raw = JSON.parse(fs.readFileSync(SHARED_STATE_PATH, 'utf8')) as Partial<SharedPersistedState>;
+        return {
+          catalogRevision: Number.isFinite(raw.catalogRevision) ? Number(raw.catalogRevision) : 1,
+          sharedCatalog: Array.isArray(raw.sharedCatalog) ? raw.sharedCatalog.slice(0, 250) : [],
+          deletedSharedIds: Array.isArray(raw.deletedSharedIds)
+            ? raw.deletedSharedIds.filter((x): x is string => typeof x === 'string').slice(-200)
+            : [],
+          appRelease:
+            raw.appRelease && typeof raw.appRelease.version === 'string'
+              ? {
+                  version: raw.appRelease.version.slice(0, 24),
+                  buildNumber: Math.max(21, Number(raw.appRelease.buildNumber) || 21),
+                  title: String(raw.appRelease.title || DEFAULT_APP_RELEASE.title).slice(0, 120),
+                  notes: String(raw.appRelease.notes || DEFAULT_APP_RELEASE.notes).slice(0, 500),
+                  apkUrl:
+                    typeof raw.appRelease.apkUrl === 'string' && /^https:\/\//i.test(raw.appRelease.apkUrl)
+                      ? raw.appRelease.apkUrl.slice(0, 500)
+                      : undefined,
+                  webAppUrl:
+                    typeof raw.appRelease.webAppUrl === 'string' &&
+                    /^https:\/\//i.test(raw.appRelease.webAppUrl)
+                      ? raw.appRelease.webAppUrl.slice(0, 500)
+                      : undefined,
+                  forceUpdate: Boolean(raw.appRelease.forceUpdate),
+                  updatedAt: Number(raw.appRelease.updatedAt) || Date.now(),
+                }
+              : DEFAULT_APP_RELEASE,
+        };
+      }
+    } catch {
+      // Fallback cleanly to default state
+    }
+    return {
+      catalogRevision: 1,
+      sharedCatalog: [],
+      deletedSharedIds: [],
+      appRelease: DEFAULT_APP_RELEASE,
+    };
+  }
+
+  const sharedState: SharedPersistedState = loadSharedState();
+
+  function saveSharedState(): void {
+    try {
+      fs.writeFileSync(SHARED_STATE_PATH, JSON.stringify(sharedState, null, 2), 'utf8');
+    } catch {
+      // Ignore disk write restriction gracefully
+    }
+  }
+
+  function isSafeInternalMediaPath(url: string): boolean {
+    return (
+      url === '/api/dub/demo-video.mp4' ||
+      /^\/api\/party\/media\/[a-f0-9-]+\.(mp4|webm)$/i.test(url)
+    );
+  }
+
+  async function sanitizeSharedVideoItem(raw: unknown): Promise<SharedVideoRecord | null> {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+
+    const rawTitle = typeof obj.title === 'string' ? obj.title.trim().slice(0, 140) : '';
+    if (rawTitle.length < 2) return null;
+    const title = sanitizeExternalTitle(rawTitle);
+    const description =
+      typeof obj.description === 'string'
+        ? obj.description.replace(/[<>]/g, '').trim().slice(0, 500)
+        : '';
+    if (BLOCKED_ADULT_RE.test(`${title} ${description}`)) return null;
+
+    const rawId = typeof obj.id === 'string' ? obj.id.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80) : '';
+    const id = rawId.length >= 3 ? rawId : `shared-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
+
+    const rawCategory = typeof obj.category === 'string' ? obj.category.trim() : 'Custom';
+    const category = ALLOWED_SHARED_CATEGORIES.has(rawCategory) ? rawCategory : 'Custom';
+
+    const rawServers = Array.isArray(obj.servers) ? obj.servers.slice(0, 6) : [];
+    const cleanServers: SharedServerItem[] = [];
+    for (let i = 0; i < rawServers.length; i++) {
+      const s = rawServers[i] as Record<string, unknown> | undefined;
+      if (!s || typeof s.embedUrl !== 'string') continue;
+      const embedUrlRaw = s.embedUrl.trim();
+      const kind = s.kind === 'video' ? 'video' : 'iframe';
+
+      let verifiedEmbedUrl = '';
+      let verifiedSourceHost = 'stream-hd';
+      if (isSafeInternalMediaPath(embedUrlRaw)) {
+        verifiedEmbedUrl = embedUrlRaw;
+        verifiedSourceHost = 'local-stream';
+      } else {
+        try {
+          const safe = await assertSafeExternalUrl(embedUrlRaw);
+          if (kind === 'iframe' && safe.protocol !== 'https:') continue;
+          verifiedEmbedUrl = safe.toString();
+          verifiedSourceHost =
+            typeof s.sourceHost === 'string' && s.sourceHost.trim()
+              ? s.sourceHost.trim().slice(0, 40)
+              : safe.hostname.slice(0, 40);
+        } catch {
+          continue;
+        }
+      }
+
+      let verifiedSourceUrl = verifiedEmbedUrl;
+      if (typeof s.sourceUrl === 'string' && s.sourceUrl.trim()) {
+        if (isSafeInternalMediaPath(s.sourceUrl.trim())) {
+          verifiedSourceUrl = s.sourceUrl.trim();
+        } else {
+          try {
+            verifiedSourceUrl = (await assertSafeExternalUrl(s.sourceUrl.trim())).toString();
+          } catch {
+            // Keep verified embed URL
+          }
+        }
+      }
+
+      cleanServers.push({
+        id:
+          typeof s.id === 'string' && s.id.trim()
+            ? s.id.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)
+            : `srv-${id}-${i + 1}`,
+        label:
+          typeof s.label === 'string' && s.label.trim()
+            ? s.label.trim().slice(0, 48)
+            : `Server ${i + 1} · HD`,
+        embedUrl: verifiedEmbedUrl,
+        sourceUrl: verifiedSourceUrl,
+        sourceHost: verifiedSourceHost,
+        kind,
+        quality: typeof s.quality === 'string' ? s.quality.trim().slice(0, 16) : 'HD',
+      });
+    }
+
+    if (cleanServers.length === 0) return null;
+
+    const cleanDownloads: SharedDownloadItem[] = [];
+    if (Array.isArray(obj.downloads)) {
+      for (let i = 0; i < Math.min(4, obj.downloads.length); i++) {
+        const d = obj.downloads[i] as Record<string, unknown> | undefined;
+        if (!d || typeof d.url !== 'string') continue;
+        const dlRaw = d.url.trim();
+        let verifiedDl = '';
+        if (isSafeInternalMediaPath(dlRaw)) {
+          verifiedDl = dlRaw;
+        } else {
+          try {
+            const safe = await assertSafeExternalUrl(dlRaw);
+            if (safe.protocol === 'https:') verifiedDl = safe.toString();
+          } catch {
+            continue;
+          }
+        }
+        if (!verifiedDl) continue;
+        cleanDownloads.push({
+          id:
+            typeof d.id === 'string' && d.id.trim()
+              ? d.id.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48)
+              : `dl-${id}-${i + 1}`,
+          label: typeof d.label === 'string' && d.label.trim() ? d.label.trim().slice(0, 48) : 'Direct MP4',
+          quality: typeof d.quality === 'string' ? d.quality.trim().slice(0, 20) : 'HD',
+          format: typeof d.format === 'string' ? d.format.trim().slice(0, 16) : 'MP4',
+          size: typeof d.size === 'string' ? d.size.trim().slice(0, 24) : undefined,
+          url: verifiedDl,
+          license: typeof d.license === 'string' ? d.license.trim().slice(0, 40) : 'Open License',
+        });
+      }
+    }
+
+    let posterUrl: string | undefined;
+    if (typeof obj.posterUrl === 'string' && obj.posterUrl.trim()) {
+      try {
+        const safePoster = await assertSafeExternalUrl(obj.posterUrl.trim());
+        if (safePoster.protocol === 'https:') posterUrl = safePoster.toString();
+      } catch {
+        // Ignore invalid poster URL
+      }
+    }
+
+    return {
+      id,
+      title,
+      year: typeof obj.year === 'string' && obj.year.trim() ? obj.year.trim().slice(0, 12) : '2026',
+      imdbId: typeof obj.imdbId === 'string' ? obj.imdbId.trim().slice(0, 24) : undefined,
+      rating: typeof obj.rating === 'string' ? obj.rating.trim().slice(0, 12) : undefined,
+      director: typeof obj.director === 'string' ? obj.director.trim().slice(0, 80) : undefined,
+      cast: typeof obj.cast === 'string' ? obj.cast.trim().slice(0, 120) : undefined,
+      category,
+      duration:
+        typeof obj.duration === 'string' && obj.duration.trim() ? obj.duration.trim().slice(0, 24) : 'HD',
+      channel:
+        typeof obj.channel === 'string' && obj.channel.trim()
+          ? obj.channel.trim().slice(0, 60)
+          : 'OpenFrame Broadcast',
+      servers: cleanServers,
+      downloads: cleanDownloads,
+      posterUrl,
+      fallbackGradient:
+        typeof obj.fallbackGradient === 'string' && /^from-[a-z0-9-/ ]+$/.test(obj.fallbackGradient)
+          ? obj.fallbackGradient.slice(0, 80)
+          : 'from-rose-950/60 via-zinc-900 to-zinc-950',
+      description: description || `${title} — Published live inside OpenFrame.`,
+      addedAt:
+        typeof obj.addedAt === 'string' && obj.addedAt.trim()
+          ? obj.addedAt.trim().slice(0, 20)
+          : new Date().toISOString().slice(0, 10),
+      published: obj.published !== false,
+      featured: Boolean(obj.featured),
+      isCustom: true,
+    };
+  }
+
+  // Get Shared Live Catalog & App Release state (synced across all users/devices)
+  app.get('/api/catalog/shared', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      items: sharedState.sharedCatalog,
+      deletedIds: sharedState.deletedSharedIds,
+      catalogRevision: sharedState.catalogRevision,
+      appRelease: sharedState.appRelease,
+    });
+  });
+
+  // Publish or update a Movie / TV Show / Live Stream to ALL connected users in real time
+  app.post('/api/catalog/publish', async (req: Request, res: Response) => {
+    try {
+      const clean = await sanitizeSharedVideoItem(req.body?.item ?? req.body);
+      if (!clean) {
+        res.status(400).json({ error: 'Invalid movie/show payload or blocked unsafe URL.' });
+        return;
+      }
+
+      if (clean.featured) {
+        sharedState.sharedCatalog = sharedState.sharedCatalog.map((v) => ({
+          ...v,
+          featured: false,
+        }));
+      }
+
+      const existingIdx = sharedState.sharedCatalog.findIndex((v) => v.id === clean.id);
+      if (existingIdx >= 0) {
+        sharedState.sharedCatalog[existingIdx] = clean;
+      } else {
+        sharedState.sharedCatalog.unshift(clean);
+      }
+      if (sharedState.sharedCatalog.length > 250) {
+        sharedState.sharedCatalog.length = 250;
+      }
+      sharedState.deletedSharedIds = sharedState.deletedSharedIds.filter((id) => id !== clean.id);
+      sharedState.catalogRevision += 1;
+      saveSharedState();
+
+      broadcastSocial({
+        type: 'catalog:upsert',
+        item: clean,
+        catalogRevision: sharedState.catalogRevision,
+      });
+
+      res.json({
+        ok: true,
+        item: clean,
+        catalogRevision: sharedState.catalogRevision,
+      });
+    } catch (err) {
+      res.status(400).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  // Bulk publish playlist entries live to all connected users
+  app.post('/api/catalog/bulk-publish', async (req: Request, res: Response) => {
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items.slice(0, 50) : [];
+    if (rawItems.length === 0) {
+      res.status(400).json({ error: 'No catalog items provided.' });
+      return;
+    }
+
+    const sanitizedList: SharedVideoRecord[] = [];
+    for (const raw of rawItems) {
+      const clean = await sanitizeSharedVideoItem(raw);
+      if (clean) sanitizedList.push(clean);
+    }
+
+    if (sanitizedList.length === 0) {
+      res.status(400).json({ error: 'No items passed HTTPS security validation.' });
+      return;
+    }
+
+    const addedIds = new Set(sanitizedList.map((i) => i.id));
+    sharedState.sharedCatalog = [
+      ...sanitizedList,
+      ...sharedState.sharedCatalog.filter((v) => !addedIds.has(v.id)),
+    ].slice(0, 250);
+    sharedState.deletedSharedIds = sharedState.deletedSharedIds.filter((id) => !addedIds.has(id));
+    sharedState.catalogRevision += 1;
+    saveSharedState();
+
+    broadcastSocial({
+      type: 'catalog:bulk',
+      items: sanitizedList,
+      catalogRevision: sharedState.catalogRevision,
+    });
+
+    res.json({
+      ok: true,
+      count: sanitizedList.length,
+      catalogRevision: sharedState.catalogRevision,
+    });
+  });
+
+  // Delete a shared movie/show across all users
+  app.post('/api/catalog/delete', (req: Request, res: Response) => {
+    const id = typeof req.body?.id === 'string' ? req.body.id.trim().slice(0, 80) : '';
+    if (!id) {
+      res.status(400).json({ error: 'Missing item id.' });
+      return;
+    }
+
+    sharedState.sharedCatalog = sharedState.sharedCatalog.filter((v) => v.id !== id);
+    if (!sharedState.deletedSharedIds.includes(id)) {
+      sharedState.deletedSharedIds.push(id);
+      if (sharedState.deletedSharedIds.length > 200) {
+        sharedState.deletedSharedIds.shift();
+      }
+    }
+    sharedState.catalogRevision += 1;
+    saveSharedState();
+
+    broadcastSocial({
+      type: 'catalog:delete',
+      id,
+      catalogRevision: sharedState.catalogRevision,
+    });
+
+    res.json({ ok: true, id, catalogRevision: sharedState.catalogRevision });
+  });
+
+  // Get latest App Version & Feature Update info
+  app.get('/api/app-update', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ release: sharedState.appRelease });
+  });
+
+  // Push a New Feature / App Version Update Alert to ALL active users instantly
+  app.post('/api/app-update', async (req: Request, res: Response) => {
+    try {
+      const rawVersion = typeof req.body?.version === 'string' ? req.body.version.trim() : '';
+      const version = /^[a-zA-Z0-9._-]{1,24}$/.test(rawVersion)
+        ? rawVersion
+        : `${sharedState.appRelease.version}`;
+      const title =
+        typeof req.body?.title === 'string' && req.body.title.trim()
+          ? req.body.title.trim().slice(0, 120)
+          : 'New Features & Content Update Available';
+      const notes =
+        typeof req.body?.notes === 'string' && req.body.notes.trim()
+          ? req.body.notes.trim().slice(0, 500)
+          : 'Fresh movies, live TV shows, and performance improvements are ready.';
+
+      let apkUrl: string | undefined;
+      if (typeof req.body?.apkUrl === 'string' && req.body.apkUrl.trim()) {
+        const safeApk = await assertSafeExternalUrl(req.body.apkUrl.trim());
+        if (safeApk.protocol !== 'https:') {
+          res.status(400).json({ error: 'APK download link must use HTTPS.' });
+          return;
+        }
+        apkUrl = safeApk.toString();
+      }
+
+      let webAppUrl: string | undefined;
+      if (typeof req.body?.webAppUrl === 'string' && req.body.webAppUrl.trim()) {
+        const safeWeb = await assertSafeExternalUrl(req.body.webAppUrl.trim());
+        if (safeWeb.protocol !== 'https:') {
+          res.status(400).json({ error: 'Web App URL must use HTTPS.' });
+          return;
+        }
+        webAppUrl = safeWeb.toString();
+      }
+
+      const nextRelease: SharedAppRelease = {
+        version,
+        buildNumber: sharedState.appRelease.buildNumber + 1,
+        title,
+        notes,
+        apkUrl,
+        webAppUrl,
+        forceUpdate: Boolean(req.body?.forceUpdate),
+        updatedAt: Date.now(),
+      };
+
+      sharedState.appRelease = nextRelease;
+      saveSharedState();
+
+      broadcastSocial({
+        type: 'app:update',
+        release: nextRelease,
+      });
+
+      res.json({
+        ok: true,
+        release: nextRelease,
+        onlineUsersNotified: socialSocketsByUserId.size,
+      });
+    } catch (err) {
+      res.status(400).json({ error: getErrorMessage(err) });
+    }
+  });
+
   function enrichReelForViewer(reel: ReelRecord, viewerId: string) {
     const likesSet = reelLikes.get(reel.id);
     const commentsList = reelComments.get(reel.id) ?? [];
@@ -4217,6 +4932,9 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
             users: serializeSocialUsers(),
             followingIds: getFollowingList(uid),
             threads: myThreads,
+            catalogRevision: sharedState.catalogRevision,
+            sharedCatalogCount: sharedState.sharedCatalog.length,
+            appRelease: sharedState.appRelease,
           })
         );
 
