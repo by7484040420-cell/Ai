@@ -1,13 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   Clapperboard,
   Disc3,
+  Download,
   Film,
   Globe,
+  HardDrive,
+  History,
   Home,
   Languages,
   Loader2,
+  MessageCircle,
   Music,
   Newspaper,
   Play,
@@ -16,9 +20,11 @@ import {
   Search,
   Settings,
   Star,
+  Trash2,
   Trophy,
   Tv,
   Users,
+  X,
   Zap,
 } from 'lucide-react';
 import { AddVideoModal } from './components/AddVideoModal.tsx';
@@ -27,11 +33,16 @@ import { CinemaCarouselShelf } from './components/CinemaCarouselShelf.tsx';
 import { FeedManagerModal } from './components/FeedManagerModal.tsx';
 import { LiveDubStudio } from './components/LiveDubStudio.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
+import { OpenFrameEmblem } from './components/OpenFrameLogo.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { ReelsFeed } from './components/ReelsFeed.tsx';
+import { SocialConnectHub } from './components/SocialConnectHub.tsx';
 import { TheaterPlayer } from './components/TheaterPlayer.tsx';
 import { VideoCard } from './components/VideoCard.tsx';
 import { WatchPartyRoom } from './components/WatchPartyRoom.tsx';
+import { WhatsAppCallOverlay } from './components/WhatsAppCallOverlay.tsx';
 import { STARTER_CATALOG } from './data/starterCatalog.ts';
+import { useSocialNetwork, type ReelUpdateEvent } from './hooks/useSocialNetwork.ts';
 import type { VideoCategory, VideoItem } from './types/video.ts';
 import {
   apiUrl,
@@ -44,8 +55,29 @@ import {
   type DataSaverMode,
 } from './utils/appRuntime.ts';
 import { isLiveStreamItem, sanitizeDisplayTitle } from './utils/brandSanitizer.ts';
+import {
+  fetchClientArchiveMovies,
+  fetchClientDailymotionVideos,
+  fetchClientPeerTubeVideos,
+  fetchResilientCatalogFallback,
+} from './utils/clientFallbacks.ts';
+import {
+  downloadToPhoneFiles,
+  formatBytesCompact,
+  listOfflineCopies,
+  removeOfflineCopy,
+  resolveVideoDownload,
+  type OfflineSavedFile,
+} from './utils/mobileDownload.ts';
+import {
+  clearWatchHistory,
+  readWatchHistory,
+  recordWatchHistory,
+  type WatchHistoryEntry,
+} from './utils/watchHistory.ts';
 
-type ActiveTab = 'browse' | 'party' | 'dub' | 'watchlist' | 'admin';
+type ActiveTab = 'browse' | 'reels' | 'social' | 'party' | 'library';
+type LibrarySubTab = 'watchlist' | 'downloads' | 'dub' | 'admin';
 type CategoryFilter = 'All' | VideoCategory;
 type ExplorerMode = 'cricket' | 'news' | 'movies' | 'songs' | 'freemovies' | 'peertube' | 'archive';
 type CricketSection = 'cricket_live' | 'cricket_highlights' | 'cricket_news';
@@ -54,11 +86,14 @@ type MovieCat =
   | 'all'
   | 'webseries'
   | 'south'
+  | 'bollywood'
   | 'hollywood'
   | 'thriller'
   | 'action'
   | 'comedy'
   | 'horror'
+  | 'punjabi'
+  | 'bhojpuri_movies'
   | 'anime';
 type SongCat = 'all' | 'hindi' | 'bhojpuri' | 'arijit' | 'pawan' | 'khesari' | 'romantic' | 'dj';
 type FreeMovieCat = 'hindi' | 'south' | 'hollywood' | 'bollywood' | 'songs' | 'bhojpuri';
@@ -124,6 +159,15 @@ function getInitialPartyCode(): string | null {
   try {
     const code = new URLSearchParams(window.location.search).get('party')?.trim();
     return code && code.length >= 4 ? code.toUpperCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+function getInitialConnectUserId(): string | null {
+  try {
+    const id = new URLSearchParams(window.location.search).get('connect')?.trim();
+    return id && id.length >= 3 && id.length <= 64 ? id : null;
   } catch {
     return null;
   }
@@ -222,15 +266,38 @@ export default function App() {
   });
 
   const [initialPartyCode] = useState<string | null>(getInitialPartyCode);
-  const [activeTab, setActiveTab] = useState<ActiveTab>(initialPartyCode ? 'party' : 'browse');
+  const [initialConnectUserId] = useState<string | null>(getInitialConnectUserId);
+  const [activeTab, setActiveTab] = useState<ActiveTab>(
+    initialPartyCode ? 'party' : initialConnectUserId ? 'social' : 'browse'
+  );
+  const [librarySubTab, setLibrarySubTab] = useState<LibrarySubTab>('watchlist');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
+  const [activeSeekSec, setActiveSeekSec] = useState<number | undefined>(undefined);
   const [heroIndex, setHeroIndex] = useState(0);
   const [dubTargetVideo, setDubTargetVideo] = useState<VideoItem | null>(null);
   const [partyTargetVideo, setPartyTargetVideo] = useState<VideoItem | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [feedModalOpen, setFeedModalOpen] = useState(false);
+  const [historyEntries, setHistoryEntries] = useState<WatchHistoryEntry[]>(() =>
+    readWatchHistory()
+  );
+  const [offlineFiles, setOfflineFiles] = useState<OfflineSavedFile[]>(() => listOfflineCopies());
+  const [quickDownloadToast, setQuickDownloadToast] = useState<string | null>(null);
+
+  const [lastReelEvent, setLastReelEvent] = useState<ReelUpdateEvent | null>(null);
+  const handleReelEvent = useCallback((evt: ReelUpdateEvent) => {
+    setLastReelEvent(evt);
+  }, []);
+  const social = useSocialNetwork(handleReelEvent);
+
+  useEffect(() => {
+    if (initialConnectUserId && !initialPartyCode) {
+      social.clearUnreadFor(initialConnectUserId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialConnectUserId, initialPartyCode]);
 
   const explorerSectionRef = useRef<HTMLElement | null>(null);
 
@@ -269,7 +336,9 @@ export default function App() {
   const [cricketSection, setCricketSection] = useState<CricketSection>('cricket_live');
   const [cricketSearch, setCricketSearch] = useState('');
   const [cricketStreams, setCricketStreams] = useState<VideoItem[]>(
-    () => readApiCache<VideoItem[]>('live:cricket_live:') ?? []
+    () =>
+      readApiCache<VideoItem[]>('live:cricket_live:') ??
+      STARTER_CATALOG.filter((v) => v.category === 'Live Cricket' || v.category === 'Cricket News')
   );
   const [cricketPage, setCricketPage] = useState(1);
   const [cricketHasMore, setCricketHasMore] = useState(true);
@@ -280,7 +349,9 @@ export default function App() {
   const [newsSection, setNewsSection] = useState<NewsSection>('news_hindi');
   const [newsSearch, setNewsSearch] = useState('');
   const [newsStreams, setNewsStreams] = useState<VideoItem[]>(
-    () => readApiCache<VideoItem[]>('live:news_hindi:') ?? []
+    () =>
+      readApiCache<VideoItem[]>('live:news_hindi:') ??
+      STARTER_CATALOG.filter((v) => v.category === 'Live News')
   );
   const [newsPage, setNewsPage] = useState(1);
   const [newsHasMore, setNewsHasMore] = useState(true);
@@ -291,7 +362,11 @@ export default function App() {
   const [movieCategory, setMovieCategory] = useState<MovieCat>('all');
   const [movieSearch, setMovieSearch] = useState('');
   const [liveMovies, setLiveMovies] = useState<VideoItem[]>(
-    () => readApiCache<VideoItem[]>('yt-movies:all:') ?? []
+    () =>
+      readApiCache<VideoItem[]>('yt-movies:all:') ??
+      STARTER_CATALOG.filter(
+        (v) => v.category === 'Hindi Dub' || v.category === 'Sci-Fi' || v.category === 'Series'
+      )
   );
   const [moviePage, setMoviePage] = useState(1);
   const [movieHasMore, setMovieHasMore] = useState(true);
@@ -302,7 +377,9 @@ export default function App() {
   const [songCategory, setSongCategory] = useState<SongCat>('all');
   const [songSearch, setSongSearch] = useState('');
   const [liveSongs, setLiveSongs] = useState<VideoItem[]>(
-    () => readApiCache<VideoItem[]>('yt-songs:all:') ?? []
+    () =>
+      readApiCache<VideoItem[]>('yt-songs:all:') ??
+      STARTER_CATALOG.filter((v) => v.category === 'Hindi Songs' || v.category === 'Bhojpuri Songs')
   );
   const [songPage, setSongPage] = useState(1);
   const [songHasMore, setSongHasMore] = useState(true);
@@ -313,7 +390,9 @@ export default function App() {
   const [dmCategory, setDmCategory] = useState<FreeMovieCat>('hindi');
   const [dmSearch, setDmSearch] = useState('');
   const [dmMovies, setDmMovies] = useState<VideoItem[]>(
-    () => readApiCache<VideoItem[]>('dm-movies:hindi:') ?? []
+    () =>
+      readApiCache<VideoItem[]>('dm-movies:hindi:') ??
+      STARTER_CATALOG.filter((v) => v.id.startsWith('dm-') || v.category === 'Hindi Dub').slice(0, 48)
   );
   const [dmPage, setDmPage] = useState(1);
   const [dmHasMore, setDmHasMore] = useState(true);
@@ -324,7 +403,9 @@ export default function App() {
   const [peertubeCat, setPeertubeCat] = useState<PeerTubeCat>('all');
   const [peertubeSearch, setPeertubeSearch] = useState('');
   const [peertubeVideos, setPeertubeVideos] = useState<VideoItem[]>(
-    () => readApiCache<VideoItem[]>('pt-videos:all:') ?? []
+    () =>
+      readApiCache<VideoItem[]>('pt-videos:all:') ??
+      STARTER_CATALOG.filter((v) => v.id.startsWith('pt-') || v.servers.some((s) => s.kind === 'video'))
   );
   const [peertubePage, setPeertubePage] = useState(1);
   const [peertubeHasMore, setPeertubeHasMore] = useState(true);
@@ -335,17 +416,27 @@ export default function App() {
   const [iaCollection, setIaCollection] = useState<ArchiveCollection>('all');
   const [iaSearch, setIaSearch] = useState('');
   const [iaMovies, setIaMovies] = useState<VideoItem[]>(
-    () => readApiCache<VideoItem[]>('ia-movies:all:') ?? []
+    () =>
+      readApiCache<VideoItem[]>('ia-movies:all:') ??
+      STARTER_CATALOG.filter((v) => v.id.startsWith('ia-') || v.category === 'Classic')
   );
   const [iaPage, setIaPage] = useState(1);
-  const [iaNumFound, setIaNumFound] = useState(0);
+  const [iaNumFound, setIaNumFound] = useState(22400);
   const [iaHasMore, setIaHasMore] = useState(true);
   const [iaLoading, setIaLoading] = useState(false);
   const [iaError, setIaError] = useState<string | null>(null);
 
   // Curated OTT Multi-Genre Shelves + Live Online Search State
   const [ottShelves, setOttShelves] = useState<OttShelvesPayload>(
-    () => readApiCache<OttShelvesPayload>('ott-shelves:v1') ?? {}
+    () =>
+      readApiCache<OttShelvesPayload>('ott-shelves:v1') ?? {
+        webSeries: STARTER_CATALOG.filter((v) => v.category === 'Series'),
+        crimeThriller: STARTER_CATALOG.filter((v) =>
+          /thriller|crime|mystery|suspense|horror|squad|asur/i.test(`${v.title} ${v.description}`)
+        ),
+        hollywoodSciFi: STARTER_CATALOG.filter((v) => v.category === 'Sci-Fi'),
+        animeFamily: STARTER_CATALOG.filter((v) => v.category === 'Animation'),
+      }
   );
   const [onlineSearchResults, setOnlineSearchResults] = useState<VideoItem[]>([]);
   const [onlineSearchLoading, setOnlineSearchLoading] = useState(false);
@@ -383,16 +474,56 @@ export default function App() {
       setCricketError(null);
     }
 
+    let fetched: VideoItem[] = [];
+    let hasMore = page < 8;
+
     try {
       const params = new URLSearchParams();
       params.set('section', section);
       params.set('page', String(page));
       if (queryText.trim()) params.set('q', queryText.trim());
-      const res = await fetch(apiUrl(`/api/live-hub?${params.toString()}`));
-      if (!res.ok) throw new Error('Unable to load live broadcast stream.');
-      const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
-      const fetched = Array.isArray(data.items) ? data.items : [];
+      const res = await fetch(apiUrl(`/api/live-hub?${params.toString()}`), {
+        signal: AbortSignal.timeout(9500),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
+        fetched = Array.isArray(data.items) ? data.items : [];
+        if (typeof data.hasMore === 'boolean') hasMore = data.hasMore;
+      }
+    } catch {
+      // Fall through cleanly to CORS client fallback
+    }
 
+    if (fetched.length === 0) {
+      const fallbackQuery = queryText.trim()
+        ? `${queryText.trim()} ${isNews ? 'hindi news live' : 'cricket highlights live'}`
+        : section === 'news_hindi'
+        ? 'hindi news breaking india'
+        : section === 'news_world'
+        ? 'world breaking news report'
+        : section === 'news_business'
+        ? 'stock market business news india'
+        : section === 'cricket_news'
+        ? 'india cricket news today'
+        : 'india cricket match highlights t20';
+      fetched = await fetchResilientCatalogFallback({
+        query: fallbackQuery,
+        category: isNews
+          ? 'Live News'
+          : section === 'cricket_news'
+          ? 'Cricket News'
+          : 'Live Cricket',
+        minSeconds: 60,
+        page,
+        starterFilter: (v) =>
+          isNews
+            ? v.category === 'Live News'
+            : v.category === 'Live Cricket' || v.category === 'Cricket News',
+      });
+      hasMore = fetched.length > 0 && page < 8;
+    }
+
+    if (fetched.length > 0) {
       if (isNews) {
         setNewsStreams((prev) => {
           const next = append ? mergeUniqueItems(prev, fetched) : fetched;
@@ -400,7 +531,7 @@ export default function App() {
           return next;
         });
         setNewsPage(page);
-        setNewsHasMore(Boolean(data.hasMore));
+        setNewsHasMore(hasMore);
       } else {
         setCricketStreams((prev) => {
           const next = append ? mergeUniqueItems(prev, fetched) : fetched;
@@ -408,16 +539,29 @@ export default function App() {
           return next;
         });
         setCricketPage(page);
-        setCricketHasMore(Boolean(data.hasMore));
+        setCricketHasMore(hasMore);
       }
-    } catch {
-      const fallbackMsg = 'Slow or offline network — showing cached live feeds if available.';
-      if (isNews) setNewsError(fallbackMsg);
-      else setCricketError(fallbackMsg);
-    } finally {
-      if (isNews) setNewsLoading(false);
-      else setCricketLoading(false);
+    } else if (!append) {
+      const starterBackup = STARTER_CATALOG.filter((v) =>
+        isNews
+          ? v.category === 'Live News'
+          : v.category === 'Live Cricket' || v.category === 'Cricket News'
+      );
+      if (isNews) {
+        setNewsStreams((prev) => (prev.length > 0 ? prev : starterBackup));
+        if (starterBackup.length === 0) {
+          setNewsError('Check internet connection and tap Find to refresh live news.');
+        }
+      } else {
+        setCricketStreams((prev) => (prev.length > 0 ? prev : starterBackup));
+        if (starterBackup.length === 0) {
+          setCricketError('Check internet connection and tap Find to refresh cricket feeds.');
+        }
+      }
     }
+
+    if (isNews) setNewsLoading(false);
+    else setCricketLoading(false);
   };
 
   const loadHindiMovies = async (
@@ -433,27 +577,90 @@ export default function App() {
     }
     setMovieLoading(true);
     setMovieError(null);
+
+    let fetched: VideoItem[] = [];
+    let hasMore = page < 15;
+
     try {
       const params = new URLSearchParams();
       params.set('cat', cat);
       params.set('page', String(page));
       if (queryText.trim()) params.set('q', queryText.trim());
-      const res = await fetch(apiUrl(`/api/youtube/hindi-movies?${params.toString()}`));
-      if (!res.ok) throw new Error('Unable to load Hindi dubbed movies.');
-      const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
-      const fetched = Array.isArray(data.items) ? data.items : [];
+      const res = await fetch(apiUrl(`/api/youtube/hindi-movies?${params.toString()}`), {
+        signal: AbortSignal.timeout(9500),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
+        fetched = Array.isArray(data.items) ? data.items : [];
+        if (typeof data.hasMore === 'boolean') hasMore = data.hasMore;
+      }
+    } catch {
+      // Fall through cleanly to CORS client fallback
+    }
+
+    if (fetched.length === 0) {
+      const catQueries: Record<MovieCat, string> = {
+        all: 'hindi dubbed full movie',
+        webseries: 'hindi web series episode',
+        south: 'south indian hindi dubbed full movie',
+        bollywood: 'bollywood superhit full movie hindi',
+        hollywood: 'hollywood hindi dubbed full movie',
+        thriller: 'hindi suspense thriller full movie',
+        action: 'hindi action full movie',
+        comedy: 'hindi comedy full movie',
+        horror: 'hindi horror full movie',
+        punjabi: 'punjabi comedy full movie hd',
+        bhojpuri_movies: 'bhojpuri full movie superhit hd',
+        anime: 'anime hindi dubbed movie',
+      };
+      const outCat =
+        cat === 'webseries'
+          ? 'Series'
+          : cat === 'hollywood'
+          ? 'Sci-Fi'
+          : cat === 'anime'
+          ? 'Animation'
+          : 'Hindi Dub';
+      const qClean = queryText.trim().toLowerCase();
+      fetched = await fetchResilientCatalogFallback({
+        query: qClean ? `${queryText.trim()} hindi full movie` : catQueries[cat],
+        category: outCat,
+        minSeconds: cat === 'webseries' ? 600 : 1200,
+        page,
+        starterFilter: (v) => {
+          const hay = `${v.title} ${v.description}`.toLowerCase();
+          if (qClean) return hay.includes(qClean);
+          if (cat === 'webseries') return v.category === 'Series';
+          if (cat === 'hollywood') return v.category === 'Sci-Fi' || /hollywood/i.test(hay);
+          if (cat === 'anime') return v.category === 'Animation';
+          if (cat === 'bollywood') return v.category === 'Hindi Dub' && /bollywood|akshay|ajay|salman|shahrukh|90s/i.test(hay);
+          if (cat === 'punjabi') return /punjabi|diljit|gippy/i.test(hay);
+          if (cat === 'bhojpuri_movies') return /bhojpuri|khesari|pawan|nirahua/i.test(hay);
+          if (cat === 'horror') return /horror|bhoot|ghost|haunted|scary/i.test(hay);
+          if (cat === 'comedy') return /comedy|funny|laugh/i.test(hay);
+          if (cat === 'thriller') return /thriller|crime|suspense|mystery/i.test(hay);
+          if (cat === 'action') return /action|fight|khiladi|allu|vijay|prabhas/i.test(hay);
+          return v.category === outCat || v.category === 'Hindi Dub' || v.category === 'Series';
+        },
+      });
+      hasMore = fetched.length > 0 && page < 15;
+    }
+
+    if (fetched.length > 0) {
       setLiveMovies((prev) => {
         const next = append ? mergeUniqueItems(prev, fetched) : fetched;
         writeApiCache(cacheKey, next.slice(0, 60));
         return next;
       });
       setMoviePage(page);
-      setMovieHasMore(Boolean(data.hasMore));
-    } catch {
-      setMovieError('Slow or offline network — showing cached movies if available.');
-    } finally {
-      setMovieLoading(false);
+      setMovieHasMore(hasMore);
+    } else if (!append) {
+      const starterBackup = STARTER_CATALOG.filter(
+        (v) => v.category === 'Hindi Dub' || v.category === 'Series' || v.category === 'Sci-Fi'
+      );
+      setLiveMovies((prev) => (prev.length > 0 ? prev : starterBackup));
     }
+    setMovieLoading(false);
   };
 
   const loadSongs = async (cat: SongCat, queryText: string, page = 1, append = false) => {
@@ -464,27 +671,76 @@ export default function App() {
     }
     setSongLoading(true);
     setSongError(null);
+
+    let fetched: VideoItem[] = [];
+    let hasMore = page < 15;
+
     try {
       const params = new URLSearchParams();
       params.set('cat', cat);
       params.set('page', String(page));
       if (queryText.trim()) params.set('q', queryText.trim());
-      const res = await fetch(apiUrl(`/api/youtube/songs?${params.toString()}`));
-      if (!res.ok) throw new Error('Unable to load songs.');
-      const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
-      const fetched = Array.isArray(data.items) ? data.items : [];
+      const res = await fetch(apiUrl(`/api/youtube/songs?${params.toString()}`), {
+        signal: AbortSignal.timeout(9500),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
+        fetched = Array.isArray(data.items) ? data.items : [];
+        if (typeof data.hasMore === 'boolean') hasMore = data.hasMore;
+      }
+    } catch {
+      // Fall through cleanly to CORS client fallback
+    }
+
+    if (fetched.length === 0) {
+      const songQueries: Record<SongCat, string> = {
+        all: 'bollywood hindi bhojpuri video song',
+        hindi: 'new hindi video song bollywood',
+        bhojpuri: 'bhojpuri superhit video song',
+        arijit: 'arijit singh hindi song',
+        pawan: 'pawan singh bhojpuri song',
+        khesari: 'khesari lal bhojpuri song',
+        romantic: 'hindi romantic love song',
+        dj: 'hindi bhojpuri dj party song',
+      };
+      const isBhoj = cat === 'bhojpuri' || cat === 'pawan' || cat === 'khesari';
+      const sClean = queryText.trim().toLowerCase();
+      fetched = await fetchResilientCatalogFallback({
+        query: sClean ? `${queryText.trim()} song` : songQueries[cat],
+        category: isBhoj ? 'Bhojpuri Songs' : 'Hindi Songs',
+        minSeconds: 60,
+        page,
+        starterFilter: (v) => {
+          const hay = `${v.title} ${v.description}`.toLowerCase();
+          if (sClean) return hay.includes(sClean);
+          if (cat === 'bhojpuri') return v.category === 'Bhojpuri Songs';
+          if (cat === 'hindi') return v.category === 'Hindi Songs';
+          if (cat === 'arijit') return /arijit/i.test(hay);
+          if (cat === 'pawan') return /pawan/i.test(hay);
+          if (cat === 'khesari') return /khesari/i.test(hay);
+          if (cat === 'dj') return /dj|party|dance/i.test(hay);
+          if (cat === 'romantic') return /romantic|love/i.test(hay);
+          return v.category === 'Hindi Songs' || v.category === 'Bhojpuri Songs';
+        },
+      });
+      hasMore = fetched.length > 0 && page < 15;
+    }
+
+    if (fetched.length > 0) {
       setLiveSongs((prev) => {
         const next = append ? mergeUniqueItems(prev, fetched) : fetched;
         writeApiCache(cacheKey, next.slice(0, 60));
         return next;
       });
       setSongPage(page);
-      setSongHasMore(Boolean(data.hasMore));
-    } catch {
-      setSongError('Slow or offline network — showing cached songs if available.');
-    } finally {
-      setSongLoading(false);
+      setSongHasMore(hasMore);
+    } else if (!append) {
+      const starterBackup = STARTER_CATALOG.filter(
+        (v) => v.category === 'Hindi Songs' || v.category === 'Bhojpuri Songs'
+      );
+      setLiveSongs((prev) => (prev.length > 0 ? prev : starterBackup));
     }
+    setSongLoading(false);
   };
 
   const loadFreeMovies = async (
@@ -500,28 +756,59 @@ export default function App() {
     }
     setDmLoading(true);
     setDmError(null);
+
+    let fetched: VideoItem[] = [];
+    let hasMore = page < 25;
     try {
       const params = new URLSearchParams();
       params.set('cat', cat);
       params.set('page', String(page));
       params.set('limit', effectiveDataSaver ? '12' : '24');
       if (queryText.trim()) params.set('q', queryText.trim());
-      const res = await fetch(apiUrl(`/api/free-movies?${params.toString()}`));
-      if (!res.ok) throw new Error('Unable to load Free Movies Hub.');
-      const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
-      const fetched = Array.isArray(data.items) ? data.items : [];
+      const res = await fetch(apiUrl(`/api/free-movies?${params.toString()}`), {
+        signal: AbortSignal.timeout(9000),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
+        fetched = Array.isArray(data.items) ? data.items : [];
+        if (typeof data.hasMore === 'boolean') hasMore = data.hasMore;
+      }
+    } catch {
+      // Fallback to direct Dailymotion CORS API
+    }
+
+    if (fetched.length === 0) {
+      const dmQ: Record<FreeMovieCat, string> = {
+        hindi: 'full hindi movie',
+        south: 'south indian hindi dubbed full movie',
+        hollywood: 'hollywood hindi dubbed full movie',
+        bollywood: 'bollywood classic full movie',
+        songs: 'hindi video song bollywood',
+        bhojpuri: 'bhojpuri song video',
+      };
+      const isSong = cat === 'songs' || cat === 'bhojpuri';
+      fetched = await fetchClientDailymotionVideos(
+        queryText.trim() || dmQ[cat] || dmQ.hindi,
+        cat === 'bhojpuri' ? 'Bhojpuri Songs' : isSong ? 'Hindi Songs' : 'Hindi Dub',
+        isSong ? 60 : 900,
+        page,
+        effectiveDataSaver ? 12 : 24
+      );
+      hasMore = fetched.length > 0 && page < 25;
+    }
+
+    if (fetched.length > 0) {
       setDmMovies((prev) => {
         const next = append ? mergeUniqueItems(prev, fetched) : fetched;
         writeApiCache(cacheKey, next.slice(0, 60));
         return next;
       });
       setDmPage(page);
-      setDmHasMore(Boolean(data.hasMore));
-    } catch {
-      setDmError('Slow or offline network — showing cached releases if available.');
-    } finally {
-      setDmLoading(false);
+      setDmHasMore(hasMore);
+    } else if (!append && dmMovies.length === 0) {
+      setDmError('Tap Find to refresh free movies.');
     }
+    setDmLoading(false);
   };
 
   const loadArchiveMovies = async (
@@ -537,33 +824,59 @@ export default function App() {
     }
     setIaLoading(true);
     setIaError(null);
+
+    let fetched: VideoItem[] = [];
+    let numFound = 0;
+    let hasMore = true;
+
     try {
       const params = new URLSearchParams();
       params.set('collection', collection);
       params.set('page', String(page));
       params.set('rows', effectiveDataSaver ? '20' : '48');
       if (queryText.trim()) params.set('q', queryText.trim());
-      const res = await fetch(apiUrl(`/api/archive/movies?${params.toString()}`));
-      if (!res.ok) throw new Error('Unable to load Cinema Archive films.');
-      const data = (await res.json()) as {
-        items?: VideoItem[];
-        numFound?: number;
-        hasMore?: boolean;
-      };
-      const fetched = Array.isArray(data.items) ? data.items : [];
+      const res = await fetch(apiUrl(`/api/archive/movies?${params.toString()}`), {
+        signal: AbortSignal.timeout(9500),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          items?: VideoItem[];
+          numFound?: number;
+          hasMore?: boolean;
+        };
+        fetched = Array.isArray(data.items) ? data.items : [];
+        if (typeof data.numFound === 'number') numFound = data.numFound;
+        if (typeof data.hasMore === 'boolean') hasMore = data.hasMore;
+      }
+    } catch {
+      // Fallback to direct Archive.org CORS endpoint
+    }
+
+    if (fetched.length === 0) {
+      const direct = await fetchClientArchiveMovies(
+        collection,
+        queryText,
+        page,
+        effectiveDataSaver ? 20 : 36
+      );
+      fetched = direct.items;
+      numFound = direct.numFound;
+      hasMore = direct.hasMore;
+    }
+
+    if (fetched.length > 0) {
       setIaMovies((prev) => {
         const next = append ? mergeUniqueItems(prev, fetched) : fetched;
         writeApiCache(cacheKey, next.slice(0, 60));
         return next;
       });
       setIaPage(page);
-      if (typeof data.numFound === 'number') setIaNumFound(data.numFound);
-      setIaHasMore(Boolean(data.hasMore));
-    } catch {
-      setIaError('Slow or offline network — showing cached archive films if available.');
-    } finally {
-      setIaLoading(false);
+      if (numFound > 0) setIaNumFound(numFound);
+      setIaHasMore(hasMore);
+    } else if (!append && iaMovies.length === 0) {
+      setIaError('Unable to reach Cinema Archive right now — tap Search to retry.');
     }
+    setIaLoading(false);
   };
 
   const loadPeerTubeVideos = async (
@@ -579,43 +892,88 @@ export default function App() {
     }
     setPeertubeLoading(true);
     setPeertubeError(null);
+
+    let fetched: VideoItem[] = [];
+    let hasMore = page < 25;
+
     try {
       const params = new URLSearchParams();
       params.set('cat', cat);
       params.set('page', String(page));
       params.set('limit', effectiveDataSaver ? '12' : '24');
       if (queryText.trim()) params.set('q', queryText.trim());
-      const res = await fetch(apiUrl(`/api/peertube/videos?${params.toString()}`));
-      if (!res.ok) throw new Error('Unable to load OpenTube catalog.');
-      const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
-      const fetched = Array.isArray(data.items) ? data.items : [];
+      const res = await fetch(apiUrl(`/api/peertube/videos?${params.toString()}`), {
+        signal: AbortSignal.timeout(9000),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
+        fetched = Array.isArray(data.items) ? data.items : [];
+        if (typeof data.hasMore === 'boolean') hasMore = data.hasMore;
+      }
+    } catch {
+      // Fallback to direct SepiaSearch CORS API
+    }
+
+    if (fetched.length === 0) {
+      const ptQ: Record<PeerTubeCat, string> = {
+        all: 'full movie film',
+        hindi: 'hindi bollywood movie',
+        action: 'action thriller full movie',
+        scifi: 'sci-fi fantasy short film',
+        animation: 'animation short film',
+        documentary: 'documentary film',
+      };
+      fetched = await fetchClientPeerTubeVideos(
+        queryText.trim() || ptQ[cat] || ptQ.all,
+        cat === 'animation' ? 'Animation' : cat === 'scifi' ? 'Sci-Fi' : 'Hindi Dub',
+        cat === 'animation' || cat === 'scifi' ? 120 : 1200,
+        page,
+        effectiveDataSaver ? 12 : 20
+      );
+      hasMore = fetched.length > 0 && page < 25;
+    }
+
+    if (fetched.length > 0) {
       setPeertubeVideos((prev) => {
         const next = append ? mergeUniqueItems(prev, fetched) : fetched;
         writeApiCache(cacheKey, next.slice(0, 60));
         return next;
       });
       setPeertubePage(page);
-      setPeertubeHasMore(Boolean(data.hasMore));
-    } catch {
-      setPeertubeError('Slow or offline network — showing cached OpenTube releases if available.');
-    } finally {
-      setPeertubeLoading(false);
+      setPeertubeHasMore(hasMore);
+    } else if (!append && peertubeVideos.length === 0) {
+      setPeertubeError('Tap Search to refresh OpenTube catalog.');
     }
+    setPeertubeLoading(false);
   };
 
   const loadOttShelves = async () => {
     try {
-      const res = await fetch(apiUrl('/api/ott-shelves'));
+      const res = await fetch(apiUrl('/api/ott-shelves'), { signal: AbortSignal.timeout(9500) });
       if (!res.ok) return;
       const data = (await res.json()) as OttShelvesPayload;
-      const payload: OttShelvesPayload = {
-        webSeries: Array.isArray(data.webSeries) ? data.webSeries : [],
-        crimeThriller: Array.isArray(data.crimeThriller) ? data.crimeThriller : [],
-        hollywoodSciFi: Array.isArray(data.hollywoodSciFi) ? data.hollywoodSciFi : [],
-        animeFamily: Array.isArray(data.animeFamily) ? data.animeFamily : [],
-      };
-      setOttShelves(payload);
-      writeApiCache('ott-shelves:v1', payload);
+      setOttShelves((prev) => {
+        const payload: OttShelvesPayload = {
+          webSeries: mergeUniqueItems(
+            Array.isArray(data.webSeries) ? data.webSeries : [],
+            prev.webSeries ?? []
+          ),
+          crimeThriller: mergeUniqueItems(
+            Array.isArray(data.crimeThriller) ? data.crimeThriller : [],
+            prev.crimeThriller ?? []
+          ),
+          hollywoodSciFi: mergeUniqueItems(
+            Array.isArray(data.hollywoodSciFi) ? data.hollywoodSciFi : [],
+            prev.hollywoodSciFi ?? []
+          ),
+          animeFamily: mergeUniqueItems(
+            Array.isArray(data.animeFamily) ? data.animeFamily : [],
+            prev.animeFamily ?? []
+          ),
+        };
+        writeApiCache('ott-shelves:v1', payload);
+        return payload;
+      });
     } catch {
       // Fall back silently to starter catalog + localStorage cache
     }
@@ -646,6 +1004,15 @@ export default function App() {
         if (settled.status === 'fulfilled' && Array.isArray(settled.value.items)) {
           collected.push(...settled.value.items);
         }
+      }
+      if (collected.length === 0) {
+        const directFallback = await fetchResilientCatalogFallback({
+          query: clean,
+          category: 'Hindi Dub',
+          minSeconds: 60,
+          page: 1,
+        });
+        collected.push(...directFallback);
       }
       setOnlineSearchResults((prev) => mergeUniqueItems(collected, prev).slice(0, 60));
     } finally {
@@ -735,6 +1102,8 @@ export default function App() {
       peertubeVideos.find((v) => v.id === activeVideoId) ??
       dmMovies.find((v) => v.id === activeVideoId) ??
       iaMovies.find((v) => v.id === activeVideoId) ??
+      historyEntries.find((h) => h.video.id === activeVideoId)?.video ??
+      offlineFiles.find((o) => o.video.id === activeVideoId)?.video ??
       null,
     [
       videos,
@@ -747,6 +1116,8 @@ export default function App() {
       peertubeVideos,
       dmMovies,
       iaMovies,
+      historyEntries,
+      offlineFiles,
       activeVideoId,
     ]
   );
@@ -815,7 +1186,11 @@ export default function App() {
   const filteredVideos = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     return partyCatalog.filter((item) => {
-      if (activeTab === 'watchlist' && !watchlistIds.includes(item.id)) {
+      if (
+        activeTab === 'library' &&
+        librarySubTab === 'watchlist' &&
+        !watchlistIds.includes(item.id)
+      ) {
         return false;
       }
       if (activeTab === 'browse' && categoryFilter !== 'All' && item.category !== categoryFilter) {
@@ -827,8 +1202,9 @@ export default function App() {
       }
       return true;
     });
-  }, [partyCatalog, activeTab, watchlistIds, categoryFilter, searchQuery]);
+  }, [partyCatalog, activeTab, librarySubTab, watchlistIds, categoryFilter, searchQuery]);
 
+  const isWatchlistView = activeTab === 'library' && librarySubTab === 'watchlist';
   const showHotstarShelves =
     activeTab === 'browse' && categoryFilter === 'All' && searchQuery.trim().length === 0;
 
@@ -1083,12 +1459,48 @@ export default function App() {
     setCategoryFilter('All');
   };
 
-  const handleSelectVideo = (video: VideoItem) => {
+  const handleSelectVideo = (video: VideoItem, seekSec?: number) => {
     if (!videos.some((x) => x.id === video.id)) {
       setVideos((prev) => [...prev, video]);
     }
+    setActiveSeekSec(seekSec);
     setActiveVideoId(video.id);
+    setHistoryEntries(recordWatchHistory(video, seekSec));
+    if (activeTab === 'library' && librarySubTab === 'downloads') {
+      setActiveTab('browse');
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleQuickDownloadVideo = async (video: VideoItem) => {
+    setQuickDownloadToast(`Finding direct MP4 for "${sanitizeDisplayTitle(video.title)}"...`);
+    try {
+      const resolved = await resolveVideoDownload({
+        url: video.servers[0]?.sourceUrl || video.servers[0]?.embedUrl,
+        title: video.title,
+        category: video.category,
+        knownServers: video.servers,
+        knownDownloads: video.downloads,
+      });
+      if (!resolved.downloadable || !resolved.directUrl) {
+        setQuickDownloadToast(
+          resolved.reason || 'Open this movie and paste a Direct MP4 link or pick an Archive/OpenTube stream.'
+        );
+        window.setTimeout(() => setQuickDownloadToast(null), 4500);
+        return;
+      }
+      const res = await downloadToPhoneFiles({
+        directUrl: resolved.directUrl,
+        title: video.title,
+        filename: resolved.filename,
+        onProgress: (info) => setQuickDownloadToast(info.label),
+      });
+      setQuickDownloadToast(res.message);
+      window.setTimeout(() => setQuickDownloadToast(null), 4500);
+    } catch {
+      setQuickDownloadToast('Could not download this video right now.');
+      window.setTimeout(() => setQuickDownloadToast(null), 3500);
+    }
   };
 
   const handleStartWatchParty = (video: VideoItem) => {
@@ -1111,7 +1523,7 @@ export default function App() {
     <div className="min-h-screen bg-[#070709] text-zinc-100 pb-20 md:pb-12">
       {/* Top Bar Contract: Zone 1 Brand wordmark — Zone 2 5 single-line nav links — Zone 3 1 primary action */}
       <header className="sticky top-0 z-30 border-b border-zinc-900 bg-[#070709]/92 backdrop-blur-md">
-        <div className="mx-auto flex h-13 md:h-16 max-w-7xl items-center justify-between gap-8 px-4 md:px-8">
+        <div className="mx-auto flex h-13 md:h-16 max-w-7xl items-center justify-between gap-4 md:gap-8 px-4 md:px-8">
           <button
             type="button"
             onClick={() => {
@@ -1119,9 +1531,10 @@ export default function App() {
               setCategoryFilter('All');
               setActiveVideoId(null);
             }}
-            className="font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded"
+            className="inline-flex items-center gap-2 font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded"
           >
-            OpenFrame
+            <OpenFrameEmblem className="h-6 w-6 shrink-0" />
+            <span>OpenFrame</span>
           </button>
 
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
@@ -1138,6 +1551,33 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('reels')}
+              className={`whitespace-nowrap shrink-0 transition-colors ${
+                activeTab === 'reels'
+                  ? 'text-white underline underline-offset-8 decoration-rose-500 decoration-2'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              Reels
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('social')}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                activeTab === 'social'
+                  ? 'text-white underline underline-offset-8 decoration-rose-500 decoration-2'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              <span>Chat &amp; Call</span>
+              {social.totalUnreadSms > 0 && (
+                <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                  {social.totalUnreadSms}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('party')}
               className={`whitespace-nowrap shrink-0 transition-colors ${
                 activeTab === 'party'
@@ -1149,36 +1589,14 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('dub')}
+              onClick={() => setActiveTab('library')}
               className={`whitespace-nowrap shrink-0 transition-colors ${
-                activeTab === 'dub'
+                activeTab === 'library'
                   ? 'text-white underline underline-offset-8 decoration-rose-500 decoration-2'
                   : 'text-zinc-400 hover:text-zinc-100'
               }`}
             >
-              Dub Studio
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('watchlist')}
-              className={`whitespace-nowrap shrink-0 transition-colors ${
-                activeTab === 'watchlist'
-                  ? 'text-white underline underline-offset-8 decoration-rose-500 decoration-2'
-                  : 'text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              Saved ({watchlistIds.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('admin')}
-              className={`whitespace-nowrap shrink-0 transition-colors ${
-                activeTab === 'admin'
-                  ? 'text-white underline underline-offset-8 decoration-rose-500 decoration-2'
-                  : 'text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              Manage
+              Library
             </button>
           </nav>
 
@@ -1193,17 +1611,236 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-8 px-4 pt-5 md:px-8 md:pt-7">
-        {activeTab === 'party' ? (
+      <main className="mx-auto max-w-7xl space-y-6 px-4 pt-4 md:px-8 md:pt-7">
+        {quickDownloadToast && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/40 bg-emerald-950/50 px-4 py-2.5 text-xs text-emerald-100"
+          >
+            <span className="inline-flex items-center gap-2 font-medium">
+              <Download className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
+              <span>{quickDownloadToast}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setQuickDownloadToast(null)}
+              className="text-zinc-400 hover:text-white"
+              aria-label="Dismiss download message"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        {activeTab === 'library' && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-zinc-800/90 pb-3">
+            <button
+              type="button"
+              onClick={() => setLibrarySubTab('watchlist')}
+              className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                librarySubTab === 'watchlist'
+                  ? 'border-rose-500 bg-rose-600 text-white'
+                  : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+              }`}
+            >
+              <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Saved ({watchlistIds.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOfflineFiles(listOfflineCopies());
+                setLibrarySubTab('downloads');
+              }}
+              className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                librarySubTab === 'downloads'
+                  ? 'border-rose-500 bg-rose-600 text-white'
+                  : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+              }`}
+            >
+              <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Downloads ({offlineFiles.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLibrarySubTab('dub')}
+              className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                librarySubTab === 'dub'
+                  ? 'border-rose-500 bg-rose-600 text-white'
+                  : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+              }`}
+            >
+              <Languages className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Dub Studio</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLibrarySubTab('admin')}
+              className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                librarySubTab === 'admin'
+                  ? 'border-rose-500 bg-rose-600 text-white'
+                  : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+              }`}
+            >
+              <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Manage &amp; Feed</span>
+            </button>
+          </div>
+        )}
+
+        {activeTab === 'reels' ? (
+          <ReelsFeed
+            me={social.me}
+            followingIds={social.followingIds}
+            users={social.users}
+            lastReelEvent={lastReelEvent}
+            onToggleFollow={social.toggleFollow}
+            onToggleLike={social.toggleLikeReel}
+            onAddComment={social.addReelComment}
+            onMessageCreator={(creator) => {
+              social.clearUnreadFor(creator.userId);
+              setActiveTab('social');
+            }}
+            onCallCreator={(creator, mode) => {
+              void social.startCall(creator, mode);
+            }}
+            onShareReelToUser={(toUserId, reelShare) => {
+              social.sendDirectSms(toUserId, 'Shared a reel with you', reelShare);
+            }}
+          />
+        ) : activeTab === 'social' ? (
+          <SocialConnectHub
+            me={social.me}
+            connState={social.connState}
+            users={social.users}
+            followingIds={social.followingIds}
+            threads={social.threads}
+            typingByUserId={social.typingByUserId}
+            unreadByUserId={social.unreadByUserId}
+            activeChatPartnerId={social.activeChatPartnerId}
+            onSelectChatPartner={(uid) => {
+              if (uid) social.clearUnreadFor(uid);
+              else social.setActiveChatPartnerId(null);
+            }}
+            onUpdateProfile={social.updateProfile}
+            onToggleFollow={social.toggleFollow}
+            onSendSms={(toUserId, text) => social.sendDirectSms(toUserId, text)}
+            onSendTyping={social.sendTyping}
+            onStartCall={(peer, mode) => {
+              void social.startCall(peer, mode);
+            }}
+          />
+        ) : activeTab === 'party' ? (
           <WatchPartyRoom
             catalogVideos={partyCatalog}
             initialVideo={partyTargetVideo}
             initialRoomCode={initialPartyCode}
             dataSaver={effectiveDataSaver}
           />
-        ) : activeTab === 'dub' ? (
+        ) : activeTab === 'library' && librarySubTab === 'downloads' ? (
+          <section aria-label="Downloads and offline files" className="space-y-6">
+            <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-white flex items-center gap-2">
+                    <HardDrive className="h-5 w-5 text-rose-500" aria-hidden="true" />
+                    <span>Offline Vault &amp; Mobile Downloads</span>
+                  </h2>
+                  <p className="text-xs text-zinc-400 mt-1">
+                    Save any Reel, Hindi MP4 movie, or Archive film straight to your phone Downloads folder or store offline inside OpenFrame.
+                  </p>
+                </div>
+              </div>
+
+              {offlineFiles.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/60 p-8 text-center space-y-2">
+                  <p className="text-sm font-medium text-zinc-200">No offline videos cached inside app yet.</p>
+                  <p className="text-xs text-zinc-400 max-w-md mx-auto">
+                    Open any movie or tap the Download icon on a Reel/Movie card to save MP4 files to your phone Downloads folder or cache here for offline viewing.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {offlineFiles.map((entry) => (
+                    <article
+                      key={entry.id}
+                      className="flex flex-col justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950/85 p-4"
+                    >
+                      <div className="space-y-1.5">
+                        <p className="text-sm font-semibold text-white line-clamp-2">{entry.title}</p>
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400 font-mono-tabular">
+                          <span>{entry.category}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{formatBytesCompact(entry.bytes)}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{entry.duration}</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 pt-2 border-t border-zinc-800/80">
+                        <button
+                          type="button"
+                          onClick={() => handleSelectVideo(entry.video)}
+                          className="flex-1 inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-500"
+                        >
+                          <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                          <span>Play Offline</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleQuickDownloadVideo(entry.video)}
+                          className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800"
+                          title="Export MP4 to phone Downloads folder"
+                          aria-label={`Save ${entry.title} to mobile files`}
+                        >
+                          <Download className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void removeOfflineCopy(entry.videoId).then(setOfflineFiles);
+                          }}
+                          className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-rose-400"
+                          aria-label={`Delete offline file ${entry.title}`}
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-3">
+              <h3 className="font-display text-base font-semibold text-white">
+                Instant MP4 Mobile Download Ready
+              </h3>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                {partyCatalog
+                  .filter(
+                    (v) =>
+                      v.servers.some((s) => s.kind === 'video') || v.downloads.length > 0
+                  )
+                  .slice(0, 12)
+                  .map((v) => (
+                    <VideoCard
+                      key={`dl-ready-${v.id}`}
+                      video={v}
+                      isActive={activeVideoId === v.id}
+                      isSaved={watchlistIds.includes(v.id)}
+                      dataSaver={effectiveDataSaver}
+                      onPlay={handleSelectVideo}
+                      onToggleSave={(id) => handleToggleSave(id, v)}
+                      onWatchParty={handleStartWatchParty}
+                      onDownload={handleQuickDownloadVideo}
+                    />
+                  ))}
+              </div>
+            </div>
+          </section>
+        ) : activeTab === 'library' && librarySubTab === 'dub' ? (
           <LiveDubStudio catalogVideos={publishedVideos} initialVideo={dubTargetVideo} />
-        ) : activeTab === 'admin' ? (
+        ) : activeTab === 'library' && librarySubTab === 'admin' ? (
           <AdminPanel
             videos={videos}
             onSaveVideo={handleSaveAdminVideo}
@@ -1222,15 +1859,21 @@ export default function App() {
                 dataSaver={effectiveDataSaver}
                 relatedCatalog={partyCatalog}
                 watchlistIds={watchlistIds}
+                initialSeekSec={activeSeekSec}
                 onToggleSave={handleToggleSave}
                 onToggleUnavailable={handleToggleUnavailable}
                 onOpenAiDub={(v) => {
                   setDubTargetVideo(v);
-                  setActiveTab('dub');
+                  setLibrarySubTab('dub');
+                  setActiveTab('library');
                 }}
                 onStartWatchParty={handleStartWatchParty}
                 onPlayVideo={handleSelectVideo}
-                onClose={() => setActiveVideoId(null)}
+                onOfflineVaultChanged={() => setOfflineFiles(listOfflineCopies())}
+                onClose={() => {
+                  setActiveVideoId(null);
+                  setActiveSeekSec(undefined);
+                }}
               />
             )}
 
@@ -1499,7 +2142,7 @@ export default function App() {
               {!showHotstarShelves && (
                 <div className="flex items-center justify-between text-xs text-zinc-400">
                   <h2 className="font-display text-base font-semibold text-zinc-100">
-                    {activeTab === 'watchlist' ? 'Saved Watchlist' : `${categoryFilter} Lineup`}
+                    {isWatchlistView ? 'Saved Watchlist' : `${categoryFilter} Lineup`}
                   </h2>
                   <span className="font-mono-tabular">
                     {filteredVideos.length} {filteredVideos.length === 1 ? 'stream' : 'streams'}
@@ -1511,6 +2154,40 @@ export default function App() {
             {/* Smooth Auto-Sliding OTT Category Shelves OR Filtered Grid */}
             {showHotstarShelves ? (
               <div className="space-y-9">
+                {historyEntries.length > 0 && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="font-display text-lg font-semibold text-white flex items-center gap-2">
+                        <History className="h-4.5 w-4.5 text-rose-500" aria-hidden="true" />
+                        <span>Continue Watching</span>
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => setHistoryEntries(clearWatchHistory())}
+                        className="text-xs text-zinc-400 hover:text-zinc-200 whitespace-nowrap"
+                      >
+                        Clear History
+                      </button>
+                    </div>
+                    <CinemaCarouselShelf
+                      title="Recently Watched"
+                      items={historyEntries.map((h) => h.video)}
+                      activeVideoId={activeVideoId}
+                      watchlistIds={watchlistIds}
+                      dataSaver={effectiveDataSaver}
+                      autoSlideDefault={false}
+                      onPlay={(v) => {
+                        const hit = historyEntries.find((h) => h.video.id === v.id);
+                        handleSelectVideo(v, hit?.progressSec);
+                      }}
+                      onToggleSave={handleToggleSave}
+                      onWatchParty={handleStartWatchParty}
+                      onDownload={handleQuickDownloadVideo}
+                      onRemove={handleRemoveVideo}
+                    />
+                  </div>
+                )}
+
                 {slidingShelves.map((shelf) => (
                   <CinemaCarouselShelf
                     key={shelf.title}
@@ -1522,6 +2199,7 @@ export default function App() {
                     onPlay={handleSelectVideo}
                     onToggleSave={handleToggleSave}
                     onWatchParty={handleStartWatchParty}
+                    onDownload={handleQuickDownloadVideo}
                     onRemove={handleRemoveVideo}
                     onViewAll={shelf.onViewAll}
                     onLoadMore={shelf.onLoadMore}
@@ -1539,6 +2217,7 @@ export default function App() {
                     onPlay={handleSelectVideo}
                     onToggleSave={handleToggleSave}
                     onWatchParty={handleStartWatchParty}
+                    onDownload={handleQuickDownloadVideo}
                     onRemove={handleRemoveVideo}
                     onViewAll={() => setCategoryFilter('Custom')}
                   />
@@ -1559,6 +2238,7 @@ export default function App() {
                     onPlay={handleSelectVideo}
                     onToggleSave={handleToggleSave}
                     onWatchParty={handleStartWatchParty}
+                    onDownload={handleQuickDownloadVideo}
                     onRemove={video.isCustom ? handleRemoveVideo : undefined}
                   />
                 ))}
@@ -1566,17 +2246,17 @@ export default function App() {
             ) : (
               <section className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-10 text-center space-y-3">
                 <p className="text-sm font-medium text-zinc-200">
-                  {activeTab === 'watchlist'
+                  {isWatchlistView
                     ? 'Your saved watchlist is empty.'
                     : 'No streams matched your current filter.'}
                 </p>
                 <p className="text-xs text-zinc-400 max-w-md mx-auto">
-                  {activeTab === 'watchlist'
+                  {isWatchlistView
                     ? 'Tap Save on any movie, live cricket stream, news channel, or song.'
                     : 'Clear your search query or explore live cricket, news, and movies below.'}
                 </p>
                 <div className="pt-2 flex flex-wrap justify-center gap-3">
-                  {activeTab === 'watchlist' ? (
+                  {isWatchlistView ? (
                     <button
                       type="button"
                       onClick={() => setActiveTab('browse')}
@@ -1973,13 +2653,16 @@ export default function App() {
                         {(
                           [
                             ['all', 'All Hindi Dub'],
-                            ['webseries', 'Web Series'],
                             ['south', 'South Hindi'],
+                            ['bollywood', 'Bollywood Hits'],
+                            ['webseries', 'Web Series'],
                             ['hollywood', 'Hollywood Sci-Fi'],
                             ['thriller', 'Crime & Thriller'],
                             ['action', 'Action'],
                             ['comedy', 'Comedy'],
                             ['horror', 'Horror'],
+                            ['punjabi', 'Punjabi Hits'],
+                            ['bhojpuri_movies', 'Bhojpuri Movies'],
                             ['anime', 'Anime Hindi'],
                           ] as const
                         ).map(([key, label]) => (
@@ -2590,18 +3273,20 @@ export default function App() {
       </main>
 
       {/* Quiet Footer */}
-      <footer className="mx-auto mt-12 max-w-7xl border-t border-zinc-900 px-4 py-6 text-xs text-zinc-500 md:px-8 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <p>OpenFrame — Live Cricket, 24x7 News, Cinema, Songs &amp; Group Watch Party.</p>
-        <button
-          type="button"
-          onClick={() => setFeedModalOpen(true)}
-          className="text-left text-zinc-400 hover:text-zinc-200 underline underline-offset-4 whitespace-nowrap shrink-0"
-        >
-          Manage Portable JSON Feed
-        </button>
-      </footer>
+      {activeTab !== 'reels' && (
+        <footer className="mx-auto mt-12 max-w-7xl border-t border-zinc-900 px-4 py-6 text-xs text-zinc-500 md:px-8 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <p>OpenFrame — Live Cricket, 24x7 News, Cinema, Songs &amp; Group Watch Party.</p>
+          <button
+            type="button"
+            onClick={() => setFeedModalOpen(true)}
+            className="text-left text-zinc-400 hover:text-zinc-200 underline underline-offset-4 whitespace-nowrap shrink-0"
+          >
+            Manage Portable JSON Feed
+          </button>
+        </footer>
+      )}
 
-      {/* Mobile Thumb Navigation Bar */}
+      {/* Mobile Thumb Navigation Bar (5 Tabs) */}
       <nav
         aria-label="Mobile navigation"
         className="fixed bottom-0 left-0 right-0 z-40 grid h-14 grid-cols-5 border-t border-zinc-800 bg-[#070709]/95 backdrop-blur-md md:hidden"
@@ -2619,6 +3304,33 @@ export default function App() {
 
         <button
           type="button"
+          onClick={() => setActiveTab('reels')}
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] ${
+            activeTab === 'reels' ? 'text-rose-500' : 'text-zinc-400'
+          }`}
+        >
+          <Clapperboard className="h-4 w-4" aria-hidden="true" />
+          <span className="text-[10px] font-medium">Reels</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('social')}
+          className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] ${
+            activeTab === 'social' ? 'text-rose-500' : 'text-zinc-400'
+          }`}
+        >
+          <MessageCircle className="h-4 w-4" aria-hidden="true" />
+          <span className="text-[10px] font-medium">Chat</span>
+          {social.totalUnreadSms > 0 && (
+            <span className="absolute right-3 top-1 rounded-full bg-rose-600 px-1 text-[9px] font-bold leading-tight text-white">
+              {social.totalUnreadSms}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab('party')}
           className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] ${
             activeTab === 'party' ? 'text-rose-500' : 'text-zinc-400'
@@ -2630,35 +3342,13 @@ export default function App() {
 
         <button
           type="button"
-          onClick={() => setActiveTab('dub')}
+          onClick={() => setActiveTab('library')}
           className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] ${
-            activeTab === 'dub' ? 'text-rose-500' : 'text-zinc-400'
-          }`}
-        >
-          <Languages className="h-4 w-4" aria-hidden="true" />
-          <span className="text-[10px] font-medium">Dub</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('watchlist')}
-          className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] ${
-            activeTab === 'watchlist' ? 'text-rose-500' : 'text-zinc-400'
+            activeTab === 'library' ? 'text-rose-500' : 'text-zinc-400'
           }`}
         >
           <Bookmark className="h-4 w-4" aria-hidden="true" />
-          <span className="text-[10px] font-medium">Saved</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('admin')}
-          className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] ${
-            activeTab === 'admin' ? 'text-rose-500' : 'text-zinc-400'
-          }`}
-        >
-          <Settings className="h-4 w-4" aria-hidden="true" />
-          <span className="text-[10px] font-medium">Manage</span>
+          <span className="text-[10px] font-medium">Library</span>
         </button>
       </nav>
 
@@ -2674,6 +3364,27 @@ export default function App() {
         onClose={() => setFeedModalOpen(false)}
         onImportVideos={handleImportVideos}
         onResetDefaults={handleResetDefaults}
+      />
+
+      <WhatsAppCallOverlay
+        callState={social.callState}
+        myUserId={social.me.userId}
+        localStream={social.localCallStream}
+        remoteStream={social.remoteCallStream}
+        micMuted={social.micMuted}
+        camOff={social.camOff}
+        facingMode={social.facingMode}
+        threadMessages={
+          social.callState.peer ? social.threads[social.callState.peer.userId] ?? [] : []
+        }
+        onAccept={social.acceptIncomingCall}
+        onDecline={social.declineIncomingCall}
+        onEnd={social.endCall}
+        onToggleMic={social.toggleCallMic}
+        onToggleCam={social.toggleCallCam}
+        onFlipCamera={social.flipCallCamera}
+        onSendInCallSms={(toUserId, text) => social.sendDirectSms(toUserId, text)}
+        onClearNotice={social.clearCallNotice}
       />
 
       <OfflineIndicator />

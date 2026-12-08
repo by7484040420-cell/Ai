@@ -1,11 +1,18 @@
 package app.openframe.cinema;
 
+import android.app.DownloadManager;
+import android.content.Context;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
+import android.webkit.CookieManager;
+import android.webkit.DownloadListener;
+import android.webkit.URLUtil;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.widget.Toast;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
@@ -134,6 +141,57 @@ public class MainActivity extends BridgeActivity {
             settings.setJavaScriptCanOpenWindowsAutomatically(false);
             settings.setMediaPlaybackRequiresUserGesture(false);
             settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+
+            // Enable direct MP4/video saving to Android Phone Downloads folder
+            webView.setDownloadListener(new DownloadListener() {
+                @Override
+                public void onDownloadStart(
+                    String url,
+                    String userAgent,
+                    String contentDisposition,
+                    String mimetype,
+                    long contentLength
+                ) {
+                    if (url == null) return;
+                    Uri parsed = Uri.parse(url);
+                    String scheme = parsed.getScheme() != null ? parsed.getScheme().toLowerCase(Locale.ROOT) : "";
+                    if (!"https".equals(scheme) && !"http".equals(scheme)) return;
+
+                    try {
+                        DownloadManager.Request request = new DownloadManager.Request(parsed);
+                        request.setMimeType(mimetype != null && !mimetype.isEmpty() ? mimetype : "video/mp4");
+                        String cookies = CookieManager.getInstance().getCookie(url);
+                        if (cookies != null) request.addRequestHeader("cookie", cookies);
+                        request.addRequestHeader("User-Agent", userAgent);
+                        String fileName = URLUtil.guessFileName(url, contentDisposition, mimetype);
+                        if (!fileName.toLowerCase(Locale.ROOT).endsWith(".mp4") &&
+                            !fileName.toLowerCase(Locale.ROOT).endsWith(".webm")) {
+                            fileName = fileName + ".mp4";
+                        }
+                        request.setTitle(fileName);
+                        request.setDescription("Saving OpenFrame video to Mobile Downloads");
+                        request.allowScanningByMediaScanner();
+                        request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                        request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "OpenFrame/" + fileName);
+
+                        DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                        if (dm != null) {
+                            dm.enqueue(request);
+                            Toast.makeText(
+                                MainActivity.this,
+                                "Downloading to Downloads/OpenFrame/" + fileName,
+                                Toast.LENGTH_LONG
+                            ).show();
+                        }
+                    } catch (Exception ignored) {
+                        Toast.makeText(
+                            MainActivity.this,
+                            "Unable to start download on this device.",
+                            Toast.LENGTH_SHORT
+                        ).show();
+                    }
+                }
+            });
         }
 
         capBridge.setWebViewClient(new BridgeWebViewClient(capBridge) {

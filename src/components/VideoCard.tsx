@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bookmark, Film, Play, Slash, Star, Trash2, Users } from 'lucide-react';
+import { Bookmark, Download, Film, Play, Slash, Star, Trash2, Users } from 'lucide-react';
 import type { VideoItem } from '../types/video.ts';
 import { optimizePosterUrl } from '../utils/appRuntime.ts';
 import { isLiveStreamItem, sanitizeDisplayTitle } from '../utils/brandSanitizer.ts';
@@ -12,6 +12,7 @@ interface VideoCardProps {
   onPlay: (video: VideoItem) => void;
   onToggleSave: (id: string) => void;
   onWatchParty?: (video: VideoItem) => void;
+  onDownload?: (video: VideoItem) => void;
   onRemove?: (id: string) => void;
 }
 
@@ -23,6 +24,7 @@ export function VideoCard({
   onPlay,
   onToggleSave,
   onWatchParty,
+  onDownload,
   onRemove,
 }: VideoCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
@@ -161,16 +163,30 @@ export function VideoCard({
             )}
           </div>
 
-          {video.isCustom && onRemove && (
-            <button
-              type="button"
-              onClick={() => onRemove(video.id)}
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-800 hover:text-rose-400 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
-              aria-label={`Remove ${displayTitle}`}
-            >
-              <Trash2 className="h-4 w-4" aria-hidden="true" />
-            </button>
-          )}
+          <div className="flex items-center gap-1">
+            {onDownload && !isLive && (
+              <button
+                type="button"
+                onClick={() => onDownload(video)}
+                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-rose-400 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                aria-label={`Download ${displayTitle} to mobile`}
+                title="Download MP4 to mobile files"
+              >
+                <Download className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+
+            {video.isCustom && onRemove && (
+              <button
+                type="button"
+                onClick={() => onRemove(video.id)}
+                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-800 hover:text-rose-400 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                aria-label={`Remove ${displayTitle}`}
+              >
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </article>

@@ -1,18 +1,52 @@
-import { useState } from 'react';
-import { AlertTriangle, Crop, Loader2, RefreshCw, ShieldCheck } from 'lucide-react';
-import { optimizeEmbedUrl } from '../utils/appRuntime.ts';
+import { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  Crop,
+  Expand,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  RefreshCw,
+  ShieldCheck,
+} from 'lucide-react';
+import { optimizeEmbedUrl, optimizePosterUrl } from '../utils/appRuntime.ts';
 import { isLiveStreamItem, sanitizeDisplayTitle } from '../utils/brandSanitizer.ts';
+import { OpenFrameEmblem, OpenFramePlayButton } from './OpenFrameLogo.tsx';
 
 interface CleanCinemaFrameProps {
   embedUrl: string;
   title: string;
   category?: string;
   duration?: string;
+  posterUrl?: string;
   dataSaver?: boolean;
   compact?: boolean;
+  autoStart?: boolean;
   embedBlocked?: boolean;
   resolvingMirror?: boolean;
+  isFullDisplay?: boolean;
+  fillCover?: boolean;
+  onToggleFullDisplay?: () => void;
+  onToggleFillCover?: () => void;
   onSwitchMirror?: () => void;
+}
+
+function extractYoutubeId(rawUrl: string): string {
+  const m = rawUrl.match(
+    /(?:(?:www\.|m\.)?youtube\.com|youtube-nocookie\.com|youtu\.be)\/(?:embed\/|watch\?v=|shorts\/|live\/)?([a-zA-Z0-9_-]{11})/i
+  );
+  return m?.[1] ?? '';
+}
+
+function appendAutoplay(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.searchParams.set('autoplay', '1');
+    parsed.searchParams.set('playsinline', '1');
+    return parsed.toString();
+  } catch {
+    return rawUrl.includes('?') ? `${rawUrl}&autoplay=1&playsinline=1` : `${rawUrl}?autoplay=1&playsinline=1`;
+  }
 }
 
 export function CleanCinemaFrame({
@@ -20,23 +54,52 @@ export function CleanCinemaFrame({
   title,
   category = '',
   duration = '',
+  posterUrl,
   dataSaver = false,
   compact = false,
+  autoStart = false,
   embedBlocked = false,
   resolvingMirror = false,
+  isFullDisplay = false,
+  fillCover = false,
+  onToggleFullDisplay,
+  onToggleFillCover,
   onSwitchMirror,
 }: CleanCinemaFrameProps) {
   const [shieldActive, setShieldActive] = useState(true);
   const [tvCornerCrop, setTvCornerCrop] = useState(false);
   const [frameErrored, setFrameErrored] = useState(false);
+  const [hasStarted, setHasStarted] = useState(autoStart);
+  const [posterFailed, setPosterFailed] = useState(false);
+
+  const ytId = extractYoutubeId(embedUrl);
+  const isYouTubeEmbed =
+    Boolean(ytId) || embedUrl.includes('youtube-nocookie.com') || embedUrl.includes('youtube.com');
+
+  useEffect(() => {
+    setFrameErrored(false);
+    setPosterFailed(false);
+    setHasStarted(autoStart || !isYouTubeEmbed);
+  }, [embedUrl, autoStart, isYouTubeEmbed]);
 
   const cleanTitle = sanitizeDisplayTitle(title);
   const isLive = isLiveStreamItem(duration, category);
-  const src = optimizeEmbedUrl(embedUrl, dataSaver);
-  const isYouTubeEmbed =
-    embedUrl.includes('youtube-nocookie.com') || embedUrl.includes('youtube.com');
+  const baseSrc = optimizeEmbedUrl(embedUrl, dataSaver);
+  const activeSrc = hasStarted ? appendAutoplay(baseSrc) : baseSrc;
+
+  const resolvedPoster = optimizePosterUrl(
+    posterUrl || (ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : undefined),
+    dataSaver
+  );
 
   const showBlockedRecovery = embedBlocked || frameErrored;
+  const showOpenFramePrePlay = isYouTubeEmbed && !hasStarted && !showBlockedRecovery;
+
+  const frameScaleClass = fillCover
+    ? 'scale-[1.22] sm:scale-[1.28]'
+    : tvCornerCrop
+    ? 'scale-[1.10]'
+    : 'scale-100';
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-black select-none">
@@ -71,15 +134,38 @@ export function CleanCinemaFrame({
             </>
           )}
         </div>
+      ) : showOpenFramePrePlay ? (
+        <button
+          type="button"
+          onClick={() => setHasStarted(true)}
+          aria-label={`Play ${cleanTitle} in OpenFrame`}
+          className="group/play relative flex h-full w-full items-center justify-center overflow-hidden bg-zinc-950 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+        >
+          {resolvedPoster && !posterFailed ? (
+            <img
+              src={resolvedPoster}
+              alt={cleanTitle}
+              referrerPolicy="no-referrer"
+              onError={() => setPosterFailed(true)}
+              className={`absolute inset-0 h-full w-full ${
+                fillCover ? 'object-cover' : 'object-cover'
+              } transition-transform duration-500 group-hover/play:scale-105`}
+            />
+          ) : (
+            <div className="absolute inset-0 bg-gradient-to-br from-rose-950/60 via-zinc-900 to-black" />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/45 to-black/70" />
+          <div className="relative z-10">
+            <OpenFramePlayButton title={cleanTitle} compact={compact} isLive={isLive} />
+          </div>
+        </button>
       ) : (
         <iframe
-          key={`${embedUrl}-${dataSaver ? 'low' : 'hd'}`}
-          src={src}
+          key={`${embedUrl}-${dataSaver ? 'low' : 'hd'}-${hasStarted ? 'play' : 'idle'}`}
+          src={activeSrc}
           title={cleanTitle}
           onError={() => setFrameErrored(true)}
-          className={`h-full w-full border-0 transition-transform duration-300 ${
-            tvCornerCrop ? 'scale-[1.10]' : 'scale-100'
-          }`}
+          className={`h-full w-full border-0 transition-transform duration-300 ${frameScaleClass}`}
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
           referrerPolicy="strict-origin-when-cross-origin"
           allowFullScreen
@@ -89,14 +175,15 @@ export function CleanCinemaFrame({
       {/* Top Channel & Uploader Title Shield (Hides external channel logo, name, share & Watch Later) */}
       {shieldActive && (
         <div
-          className={`pointer-events-auto absolute inset-x-0 top-0 z-10 flex items-center justify-between gap-3 bg-gradient-to-b from-black via-black/90 to-transparent px-3.5 ${
+          className={`pointer-events-auto absolute inset-x-0 top-0 z-10 flex items-center justify-between gap-2 bg-gradient-to-b from-black via-black/90 to-transparent px-3.5 ${
             compact ? 'h-10 pt-0.5' : 'h-12 sm:h-14 pt-1'
           }`}
         >
-          <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <OpenFrameEmblem className="h-4 w-4 shrink-0" />
             {isLive && (
               <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-rose-400 whitespace-nowrap shrink-0">
-                <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse" aria-hidden="true" />
+                <span className="h-2 w-2 rounded-full bg-rose-500" aria-hidden="true" />
                 <span>LIVE</span>
               </span>
             )}
@@ -110,10 +197,13 @@ export function CleanCinemaFrame({
               {onSwitchMirror && (
                 <button
                   type="button"
-                  onClick={onSwitchMirror}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSwitchMirror();
+                  }}
                   disabled={resolvingMirror}
                   title="Switch to Direct Link or Backup Mirror if video stalls"
-                  className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-white/15 bg-black/70 px-2 py-0.5 text-[10px] font-medium text-amber-300 hover:text-white transition-colors whitespace-nowrap disabled:opacity-50"
+                  className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-white/15 bg-black/75 px-2 py-0.5 text-[10px] font-medium text-amber-300 hover:text-white transition-colors whitespace-nowrap disabled:opacity-50"
                 >
                   {resolvingMirror ? (
                     <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
@@ -124,45 +214,93 @@ export function CleanCinemaFrame({
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => setTvCornerCrop((v) => !v)}
-                title="Crop corner TV watermarks"
-                className={`inline-flex min-h-[28px] items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
-                  tvCornerCrop
-                    ? 'border-rose-500/60 bg-rose-600/80 text-white'
-                    : 'border-white/15 bg-black/70 text-zinc-300 hover:text-white'
-                }`}
-              >
-                <Crop className="h-3 w-3" aria-hidden="true" />
-                <span className="hidden sm:inline">{tvCornerCrop ? 'Crop ON' : 'Crop Logo'}</span>
-              </button>
+              {onToggleFillCover && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleFillCover();
+                  }}
+                  title="Stretch video edge-to-edge to remove black bars"
+                  className={`inline-flex min-h-[28px] items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                    fillCover
+                      ? 'border-rose-500/60 bg-rose-600/85 text-white'
+                      : 'border-white/15 bg-black/75 text-zinc-200 hover:text-white'
+                  }`}
+                >
+                  <Expand className="h-3 w-3" aria-hidden="true" />
+                  <span className="hidden sm:inline">{fillCover ? 'Fill ON' : 'Fill Screen'}</span>
+                </button>
+              )}
 
               <button
                 type="button"
-                onClick={() => setShieldActive(false)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setTvCornerCrop((v) => !v);
+                }}
+                title="Crop corner TV watermarks"
+                className={`inline-flex min-h-[28px] items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                  tvCornerCrop
+                    ? 'border-rose-500/60 bg-rose-600/85 text-white'
+                    : 'border-white/15 bg-black/75 text-zinc-300 hover:text-white'
+                }`}
+              >
+                <Crop className="h-3 w-3" aria-hidden="true" />
+                <span className="hidden md:inline">{tvCornerCrop ? 'Crop ON' : 'Crop'}</span>
+              </button>
+
+              {onToggleFullDisplay && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleFullDisplay();
+                  }}
+                  title={isFullDisplay ? 'Exit Full Display' : 'Open Edge-to-Edge Full Display'}
+                  className={`inline-flex min-h-[28px] items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                    isFullDisplay
+                      ? 'border-rose-500 bg-rose-600 text-white'
+                      : 'border-rose-500/40 bg-rose-950/70 text-rose-200 hover:bg-rose-600 hover:text-white'
+                  }`}
+                >
+                  {isFullDisplay ? (
+                    <Minimize2 className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    <Maximize2 className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  <span>{isFullDisplay ? 'Exit Full' : 'Full Display'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShieldActive(false);
+                }}
                 title="Clean Cinema Shield active"
-                className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-white/15 bg-black/70 px-2 py-0.5 text-[10px] font-medium text-emerald-300 hover:text-white transition-colors whitespace-nowrap"
+                className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-white/15 bg-black/75 px-2 py-0.5 text-[10px] font-medium text-emerald-300 hover:text-white transition-colors whitespace-nowrap"
               >
                 <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                <span className="hidden sm:inline">Clean</span>
               </button>
             </div>
           )}
         </div>
       )}
 
-      {/* Bottom-right player watermark & external-click shield (preserves Play/Pause, Seek & Fullscreen) */}
-      {shieldActive && isYouTubeEmbed && !showBlockedRecovery && (
+      {/* Bottom-right player watermark & external-click shield (covers full external logo cleanly) */}
+      {shieldActive && isYouTubeEmbed && hasStarted && !showBlockedRecovery && (
         <div
           aria-hidden="true"
-          className={`pointer-events-auto absolute z-10 flex items-center justify-center rounded-md bg-zinc-950/95 border border-white/10 ${
+          className={`pointer-events-auto absolute z-10 flex items-center justify-center gap-1.5 rounded-md bg-zinc-950 border border-white/15 shadow-lg ${
             compact
-              ? 'bottom-[3px] right-[40px] h-[34px] w-[72px]'
-              : 'bottom-[3px] right-[44px] h-[36px] w-[78px]'
+              ? 'bottom-[2px] right-[38px] h-[34px] w-[104px]'
+              : 'bottom-[2px] right-[44px] h-[38px] w-[118px]'
           }`}
         >
-          <span className="font-display text-[9px] font-bold tracking-[0.16em] text-zinc-300">
+          <OpenFrameEmblem className="h-3.5 w-3.5 shrink-0" />
+          <span className="font-display text-[9px] font-bold tracking-[0.14em] text-zinc-200">
             OPENFRAME
           </span>
         </div>

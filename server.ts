@@ -104,67 +104,139 @@ async function fetchYoutubeQueryCandidates(
     ? `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=EgJAAQ%253D%253D`
     : `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
 
-  const ytRes = await fetch(searchUrl, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-    },
-  });
-  if (!ytRes.ok) return [];
-  const html = await ytRes.text();
-  const match = html.match(/var ytInitialData = (\{.*?\});<\/script>/);
-  if (!match) return [];
-  const data = JSON.parse(match[1]) as {
-    contents?: {
-      twoColumnSearchResultsRenderer?: {
-        primaryContents?: {
-          sectionListRenderer?: {
-            contents?: Array<{
-              itemSectionRenderer?: {
-                contents?: Array<{
-                  videoRenderer?: {
-                    videoId?: string;
-                    title?: { runs?: Array<{ text?: string }> };
-                    ownerText?: { runs?: Array<{ text?: string }> };
-                    lengthText?: { simpleText?: string };
-                    badges?: Array<{ metadataBadgeRenderer?: { style?: string; label?: string } }>;
-                  };
-                }>;
-              };
-            }>;
+  try {
+    const ytRes = await fetch(searchUrl, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        'Accept-Language': 'en-US,en;q=0.9,hi;q=0.8',
+        Cookie:
+          'SOCS=CAESHAgBEhJnd3NfMjAyMzA4MTAtMF9SQzIaAmVuIAEaBgiA_LyaBg; CONSENT=YES+cb.20210328-17-p0.en+FX+678',
+      },
+      signal: AbortSignal.timeout(8500),
+    });
+    if (!ytRes.ok) return [];
+    const html = await ytRes.text();
+    const match = html.match(/var ytInitialData = (\{.*?\});<\/script>/);
+    if (!match) return [];
+    const data = JSON.parse(match[1]) as {
+      contents?: {
+        twoColumnSearchResultsRenderer?: {
+          primaryContents?: {
+            sectionListRenderer?: {
+              contents?: Array<{
+                itemSectionRenderer?: {
+                  contents?: Array<{
+                    videoRenderer?: {
+                      videoId?: string;
+                      title?: { runs?: Array<{ text?: string }> };
+                      ownerText?: { runs?: Array<{ text?: string }> };
+                      lengthText?: { simpleText?: string };
+                      badges?: Array<{ metadataBadgeRenderer?: { style?: string; label?: string } }>;
+                    };
+                  }>;
+                };
+              }>;
+            };
           };
         };
       };
     };
-  };
-  const contents =
-    data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer
-      ?.contents?.[0]?.itemSectionRenderer?.contents ?? [];
+    const contents =
+      data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer
+        ?.contents?.[0]?.itemSectionRenderer?.contents ?? [];
 
-  return contents
-    .map((entry) => entry.videoRenderer)
-    .filter((v): v is NonNullable<typeof v> => Boolean(v?.videoId))
-    .map((v) => {
-      const lenText = (v.lengthText?.simpleText ?? '').trim();
-      const hasLiveBadge =
-        !lenText &&
-        Array.isArray(v.badges) &&
-        v.badges.some((b) => /LIVE/i.test(b?.metadataBadgeRenderer?.style ?? b?.metadataBadgeRenderer?.label ?? ''));
-      const isLive = Boolean(options?.liveOnly || hasLiveBadge);
-      return {
-        videoId: v.videoId!,
-        title: sanitizeExternalTitle(v.title?.runs?.map((r) => r.text ?? '').join('') ?? ''),
-        channel: 'OpenFrame Broadcast',
-        durationLabel: isLive ? 'LIVE' : lenText || 'HD',
-        isLive,
-      };
-    })
-    .filter((v) => {
-      if (!/^[a-zA-Z0-9_-]{11}$/.test(v.videoId) || v.title.length < 4) return false;
-      if (BLOCKED_ADULT_RE.test(v.title)) return false;
-      if (options?.liveOnly) return true;
-      if (options?.allowAnyDuration) return v.isLive || parseDurationSeconds(v.durationLabel) >= minSeconds;
-      return parseDurationSeconds(v.durationLabel) >= minSeconds;
-    });
+    return contents
+      .map((entry) => entry.videoRenderer)
+      .filter((v): v is NonNullable<typeof v> => Boolean(v?.videoId))
+      .map((v) => {
+        const lenText = (v.lengthText?.simpleText ?? '').trim();
+        const hasLiveBadge =
+          !lenText &&
+          Array.isArray(v.badges) &&
+          v.badges.some((b) =>
+            /LIVE/i.test(b?.metadataBadgeRenderer?.style ?? b?.metadataBadgeRenderer?.label ?? '')
+          );
+        const isLive = Boolean(options?.liveOnly || hasLiveBadge);
+        return {
+          videoId: v.videoId!,
+          title: sanitizeExternalTitle(v.title?.runs?.map((r) => r.text ?? '').join('') ?? ''),
+          channel: 'OpenFrame Broadcast',
+          durationLabel: isLive ? 'LIVE' : lenText || 'HD',
+          isLive,
+        };
+      })
+      .filter((v) => {
+        if (!/^[a-zA-Z0-9_-]{11}$/.test(v.videoId) || v.title.length < 4) return false;
+        if (BLOCKED_ADULT_RE.test(v.title)) return false;
+        if (options?.liveOnly) return true;
+        if (options?.allowAnyDuration) return v.isLive || parseDurationSeconds(v.durationLabel) >= minSeconds;
+        return parseDurationSeconds(v.durationLabel) >= minSeconds;
+      });
+  } catch {
+    return [];
+  }
+}
+
+async function fetchDailymotionFallbackItems(
+  query: string,
+  category: string,
+  channel: string,
+  minSec: number,
+  page = 1,
+  limit = 20
+) {
+  try {
+    const dmUrl = `https://api.dailymotion.com/videos?search=${encodeURIComponent(
+      query
+    )}&fields=id,title,duration,thumbnail_360_url&sort=relevance&limit=${limit}&page=${page}`;
+    const res = await fetch(dmUrl, { signal: AbortSignal.timeout(7000) });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      list?: Array<{ id?: string; title?: string; duration?: number; thumbnail_360_url?: string }>;
+    };
+    return (data.list ?? [])
+      .filter(
+        (d) =>
+          typeof d.id === 'string' &&
+          typeof d.title === 'string' &&
+          (d.duration ?? 0) >= minSec &&
+          !BLOCKED_ADULT_RE.test(d.title)
+      )
+      .map((d) => {
+        const id = d.id!;
+        const cleanTitle = sanitizeExternalTitle(d.title!);
+        return {
+          id: `dm-${id}`,
+          title: cleanTitle,
+          year: 'HD',
+          category,
+          duration: formatClockDuration(d.duration ?? 0),
+          channel,
+          servers: [
+            {
+              id: `srv-dm-${id}`,
+              label: 'Server 1 · HD Stream',
+              embedUrl: `https://www.dailymotion.com/embed/video/${encodeURIComponent(
+                id
+              )}?autoplay=0&ui-logo=0&queue-enable=false&sharing-enable=false&ui-start-screen-info=false`,
+              sourceUrl: `https://www.dailymotion.com/video/${encodeURIComponent(id)}`,
+              sourceHost: 'stream-hd',
+              kind: 'iframe' as const,
+              quality: 'HD',
+            },
+          ],
+          downloads: [],
+          posterUrl: d.thumbnail_360_url || undefined,
+          fallbackGradient: 'from-rose-950/60 via-zinc-900 to-zinc-950',
+          description: `${cleanTitle} — Ad-free stream inside OpenFrame.`,
+          addedAt: new Date().toISOString().slice(0, 10),
+          published: true,
+        };
+      });
+  } catch {
+    return [];
+  }
 }
 
 async function verifyEmbeddableCandidates(candidates: YoutubeCandidate[]) {
@@ -1231,6 +1303,20 @@ async function startServer() {
         ['Animated Family Adventure Full Movie Hindi Dubbed'],
         ['Japanese Anime Full Movie Hindi Dubbed 4K'],
       ],
+      bollywood: [
+        ['Bollywood Superhit Full Movie HD Comedy Action'],
+        ['Akshay Kumar Ajay Devgn Suniel Shetty Full Hindi Movie'],
+        ['90s Bollywood Evergreen Full Movie HD'],
+        ['New Bollywood Action Thriller Full Movie Hindi'],
+      ],
+      punjabi: [
+        ['Punjabi Comedy Full Movie HD Diljit Dosanjh Gippy Grewal'],
+        ['New Punjabi Full Movie Superhit Comedy Drama'],
+      ],
+      bhojpuri_movies: [
+        ['Bhojpuri Full Movie Superhit HD Khesari Lal Pawan Singh Nirahua'],
+        ['New Bhojpuri Action Family Full Movie HD'],
+      ],
     };
 
     const userSuffixes = [
@@ -1280,7 +1366,7 @@ async function startServer() {
       }
 
       const verifiedCandidates = await verifyEmbeddableCandidates(
-        Array.from(dedup.values()).slice(0, 28)
+        Array.from(dedup.values()).slice(0, 42)
       );
 
       const items = verifiedCandidates.map((c) => {
@@ -1313,7 +1399,19 @@ async function startServer() {
         };
       });
 
-      const payload = { items, page, hasMore: items.length > 0 && page < 15 };
+      const finalItems =
+        items.length > 0
+          ? items
+          : await fetchDailymotionFallbackItems(
+              queries[0] || 'hindi dubbed full movie',
+              mappedCategory,
+              mappedChannel,
+              minDurationSec,
+              page,
+              24
+            );
+
+      const payload = { items: finalItems, page, hasMore: finalItems.length > 0 && page < 15 };
       ytSearchCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, payload });
       res.json({ ...payload, cached: false });
     } catch (err) {
@@ -1533,11 +1631,23 @@ async function startServer() {
           };
         });
 
+      const finalItems =
+        items.length > 0
+          ? items
+          : await fetchDailymotionFallbackItems(
+              searchQuery,
+              outCategory,
+              outChannel,
+              Math.min(180, minSec),
+              1,
+              14
+            );
+
       ytSearchCache.set(cacheKey, {
         expiresAt: Date.now() + 8 * 60 * 1000,
-        payload: { items, page: 1, hasMore: false },
+        payload: { items: finalItems, page: 1, hasMore: false },
       });
-      res.json({ items, cached: false });
+      res.json({ items: finalItems, cached: false });
     } catch (err) {
       res.status(502).json({ error: getErrorMessage(err) });
     }
@@ -2002,6 +2112,317 @@ async function startServer() {
     }
   });
 
+  // SSRF-Safe Direct Mobile File Download Endpoint (forces Content-Disposition: attachment for Phone Files / Android DownloadManager)
+  app.get('/api/media/download', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const rawTitle = typeof req.query.title === 'string' ? req.query.title.trim() : 'openframe-video';
+    if (!rawUrl) {
+      res.status(400).json({ error: 'Missing media url parameter.' });
+      return;
+    }
+
+    const baseSlug =
+      rawTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 60) || 'openframe-video';
+
+    const sendAttachmentHeaders = (mime: string, ext: string, byteLength?: number | string) => {
+      const safeFile = `${baseSlug}.${ext}`;
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFile}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
+      if (byteLength !== undefined) {
+        res.setHeader('Content-Length', String(byteLength));
+      }
+    };
+
+    try {
+      // Case 1: Built-in open movie demo MP4
+      if (rawUrl === '/api/dub/demo-video.mp4') {
+        const videoBuffer = await getDemoVideoBuffer();
+        sendAttachmentHeaders('video/mp4', 'mp4', videoBuffer.length);
+        res.end(videoBuffer);
+        return;
+      }
+
+      // Case 2: User-uploaded local Reel or Watch Party MP4/WebM (strict path containment)
+      const localMatch = rawUrl.match(/^\/api\/party\/media\/([a-f0-9-]+\.(mp4|webm))$/i);
+      if (localMatch) {
+        const filename = localMatch[1];
+        const ext = localMatch[2].toLowerCase() === 'webm' ? 'webm' : 'mp4';
+        const baseDir = path.resolve(PARTY_UPLOAD_DIR);
+        const resolved = path.resolve(baseDir, filename);
+        if (!resolved.startsWith(baseDir + path.sep) || !fs.existsSync(resolved)) {
+          res.status(404).json({ error: 'Uploaded video file not found.' });
+          return;
+        }
+        const stat = fs.statSync(resolved);
+        sendAttachmentHeaders(ext === 'webm' ? 'video/webm' : 'video/mp4', ext, stat.size);
+        fs.createReadStream(resolved).pipe(res);
+        return;
+      }
+
+      // Case 3: Remote public MP4/WebM/audio URL verified against SSRF/private IPs
+      const safeUrl = await assertSafeExternalUrl(rawUrl);
+      const upstream = await safeExternalFetch(safeUrl.toString(), {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+      });
+      if (!upstream.ok || !upstream.body) {
+        res.status(502).json({ error: 'Remote media source refused download request.' });
+        return;
+      }
+
+      const contentType = (upstream.headers.get('content-type') ?? '').toLowerCase();
+      if (
+        !contentType.startsWith('video/') &&
+        !contentType.startsWith('audio/') &&
+        !contentType.includes('octet-stream')
+      ) {
+        res.status(415).json({ error: 'Only direct video or audio media files can be downloaded.' });
+        return;
+      }
+
+      const ext = contentType.includes('webm') || safeUrl.pathname.toLowerCase().endsWith('.webm')
+        ? 'webm'
+        : contentType.startsWith('audio/')
+        ? 'mp3'
+        : 'mp4';
+      const contentLen = upstream.headers.get('content-length');
+      sendAttachmentHeaders(contentType || 'video/mp4', ext, contentLen ?? undefined);
+
+      const { Readable } = await import('node:stream');
+      Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]).pipe(res);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(400).json({ error: getErrorMessage(err) });
+      }
+    }
+  });
+
+  // Resolve a Direct Downloadable MP4/WebM File for any Reel or Movie (Local -> Direct -> PeerTube -> Archive.org)
+  app.get('/api/media/download-resolve', async (req: Request, res: Response) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const title = typeof req.query.title === 'string' ? req.query.title.trim() : '';
+    const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+
+    const cleanSlug =
+      (title || 'openframe-video')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 60) || 'openframe-video';
+
+    const buildResult = (directUrl: string, label: string, quality = 'HD', ext = 'mp4') => ({
+      downloadable: true,
+      directUrl,
+      proxyDownloadUrl: `/api/media/download?url=${encodeURIComponent(directUrl)}&title=${encodeURIComponent(
+        title || 'openframe-video'
+      )}`,
+      filename: `${cleanSlug}.${ext}`,
+      quality,
+      label,
+    });
+
+    try {
+      // 1. Already a local OpenFrame MP4/WebM
+      if (
+        rawUrl === '/api/dub/demo-video.mp4' ||
+        /^\/api\/party\/media\/[a-f0-9-]+\.(mp4|webm)$/i.test(rawUrl)
+      ) {
+        const ext = rawUrl.toLowerCase().endsWith('.webm') ? 'webm' : 'mp4';
+        res.json(buildResult(rawUrl, 'Direct Mobile Save (MP4)', 'HD', ext));
+        return;
+      }
+
+      // 2. Direct external MP4/WebM file link
+      if (rawUrl && /\.(mp4|webm|m4v|mov)(\?.*)?$/i.test(rawUrl)) {
+        const verified = await assertSafeExternalUrl(rawUrl);
+        const ext = verified.pathname.toLowerCase().endsWith('.webm') ? 'webm' : 'mp4';
+        res.json(buildResult(verified.toString(), 'Direct MP4 Download', 'HD', ext));
+        return;
+      }
+
+      // 3. PeerTube / OpenTube embed -> extract direct MP4 file
+      if (rawUrl) {
+        const ptTarget = extractPeerTubeTarget(rawUrl);
+        if (ptTarget) {
+          const ptInfo = await fetchPeerTubeMetadataAndDirectStreams(ptTarget.host, ptTarget.id);
+          const directMp4 = ptInfo?.directServers.find((s) =>
+            /\.(mp4|webm)(\?.*)?$/i.test(s.embedUrl)
+          );
+          if (directMp4) {
+            res.json(
+              buildResult(directMp4.embedUrl, `OpenTube Direct (${directMp4.quality})`, directMp4.quality)
+            );
+            return;
+          }
+        }
+
+        // 4. Archive.org embed/details -> extract direct MP4 file
+        const iaMatch = rawUrl.match(/archive\.org\/(?:embed|details)\/([^/?#]+)/i);
+        if (iaMatch?.[1]) {
+          const iaId = decodeURIComponent(iaMatch[1]);
+          const metaRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(iaId)}`);
+          if (metaRes.ok) {
+            const meta = (await metaRes.json()) as {
+              files?: Array<{ name?: string; height?: string }>;
+            };
+            const mp4File =
+              (meta.files ?? []).find(
+                (f) => typeof f.name === 'string' && /\.mp4$/i.test(f.name) && !/\.ia\.mp4$/i.test(f.name)
+              ) ?? (meta.files ?? []).find((f) => typeof f.name === 'string' && /\.mp4$/i.test(f.name));
+            if (mp4File?.name) {
+              const mp4Url = `https://archive.org/download/${encodeURIComponent(iaId)}/${mp4File.name
+                .split('/')
+                .map(encodeURIComponent)
+                .join('/')}`;
+              res.json(
+                buildResult(
+                  mp4Url,
+                  'Archive Direct MP4',
+                  mp4File.height ? `${mp4File.height}p` : 'HD'
+                )
+              );
+              return;
+            }
+          }
+        }
+      }
+
+      // 5. Strict title-verified fallback search (only returns an MP4 when title strongly matches & duration fits)
+      const kw = extractRelatedKeywords(title);
+      if (kw) {
+        const stop = new Set(['full', 'movie', 'hindi', 'dubbed', 'hd', '4k', 'official', 'video', 'new', 'south', 'indian']);
+        const reqTokens = kw
+          .toLowerCase()
+          .split(/\s+/)
+          .filter((t) => t.length >= 3 && !stop.has(t));
+        const isShort =
+          category.toLowerCase().includes('reel') ||
+          category.toLowerCase().includes('short') ||
+          category.toLowerCase().includes('song');
+
+        const matchesRequestedTitle = (candidateName: string): boolean => {
+          if (reqTokens.length === 0) return false;
+          const lower = candidateName.toLowerCase();
+          let hits = 0;
+          for (const tok of reqTokens) {
+            if (lower.includes(tok)) hits += 1;
+          }
+          return hits >= Math.max(1, Math.ceil(reqTokens.length * 0.7));
+        };
+
+        // 5a. Check Archive.org for a matching full MP4 film
+        try {
+          const iaQuery = `mediatype:movies AND format:MPEG4 AND title:(${reqTokens
+            .slice(0, 4)
+            .join(' AND ')})`;
+          const iaSearch = await fetch(
+            `https://archive.org/advancedsearch.php?q=${encodeURIComponent(
+              iaQuery
+            )}&fl[]=identifier,title&rows=4&output=json`,
+            { signal: AbortSignal.timeout(5000) }
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
+
+          const docs = Array.isArray(
+            (iaSearch as { response?: { docs?: Array<{ identifier?: string; title?: string }> } } | null)
+              ?.response?.docs
+          )
+            ? (
+                iaSearch as { response: { docs: Array<{ identifier?: string; title?: string }> } }
+              ).response.docs
+            : [];
+
+          for (const doc of docs) {
+            if (!doc.identifier || !doc.title || !matchesRequestedTitle(doc.title)) continue;
+            const iaId = doc.identifier;
+            const metaRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(iaId)}`, {
+              signal: AbortSignal.timeout(5000),
+            }).catch(() => null);
+            if (!metaRes || !metaRes.ok) continue;
+            const meta = (await metaRes.json()) as {
+              files?: Array<{ name?: string; height?: string }>;
+            };
+            const mp4File =
+              (meta.files ?? []).find(
+                (f) => typeof f.name === 'string' && /\.mp4$/i.test(f.name) && !/\.ia\.mp4$/i.test(f.name)
+              ) ?? (meta.files ?? []).find((f) => typeof f.name === 'string' && /\.mp4$/i.test(f.name));
+            if (mp4File?.name) {
+              const mp4Url = `https://archive.org/download/${encodeURIComponent(iaId)}/${mp4File.name
+                .split('/')
+                .map(encodeURIComponent)
+                .join('/')}`;
+              res.json(
+                buildResult(
+                  mp4Url,
+                  'Archive Verified MP4',
+                  mp4File.height ? `${mp4File.height}p` : 'HD'
+                )
+              );
+              return;
+            }
+          }
+        } catch {
+          // Continue to PeerTube strict check
+        }
+
+        // 5b. Strict PeerTube check: must match title tokens AND full-movie duration if not a reel/song
+        const minDurationParam = isShort ? '&durationMax=240' : '&durationMin=1800';
+        const ptSearch = await fetch(
+          `https://sepiasearch.org/api/v1/search/videos?search=${encodeURIComponent(
+            kw
+          )}&count=5&nsfw=false&sort=-match${minDurationParam}`,
+          { signal: AbortSignal.timeout(5000) }
+        )
+          .then((r) => (r.ok ? r.json() : { data: [] }))
+          .catch(() => ({ data: [] }));
+
+        const ptData = Array.isArray((ptSearch as { data?: unknown[] }).data)
+          ? (
+              ptSearch as {
+                data: Array<{ uuid?: string; name?: string; duration?: number; account?: { host?: string } }>;
+              }
+            ).data
+          : [];
+
+        for (const item of ptData.slice(0, 4)) {
+          const ptHost = item.account?.host?.trim();
+          const ptUuid = item.uuid?.trim();
+          if (!ptHost || !ptUuid || !item.name || BLOCKED_ADULT_RE.test(item.name)) continue;
+          if (!matchesRequestedTitle(item.name)) continue;
+          if (!isShort && (item.duration ?? 0) < 1800) continue;
+          const info = await fetchPeerTubeMetadataAndDirectStreams(ptHost, ptUuid);
+          const directMp4 = info?.directServers.find((s) =>
+            /\.(mp4|webm)(\?.*)?$/i.test(s.embedUrl)
+          );
+          if (directMp4) {
+            res.json(
+              buildResult(
+                directMp4.embedUrl,
+                `Verified Direct MP4 (${directMp4.quality})`,
+                directMp4.quality
+              )
+            );
+            return;
+          }
+        }
+      }
+
+      res.json({
+        downloadable: false,
+        reason:
+          'This stream is playback-only (no direct MP4 file published). Use "Save" for your Library, or open Library -> Downloads for 1-tap full MP4 movies.',
+      });
+    } catch (err) {
+      res.status(400).json({ downloadable: false, reason: getErrorMessage(err) });
+    }
+  });
+
   // Live YouTube Hindi & Bhojpuri Songs discovery & embed verification (paginated)
   app.get('/api/youtube/songs', async (req: Request, res: Response) => {
     const userQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
@@ -2144,7 +2565,19 @@ async function startServer() {
         };
       });
 
-      const payload = { items, page, hasMore: items.length > 0 && page < 15 };
+      const finalItems =
+        items.length > 0
+          ? items
+          : await fetchDailymotionFallbackItems(
+              queries[0] || 'hindi bhojpuri hit video song',
+              cat === 'bhojpuri' ? 'Bhojpuri Songs' : 'Hindi Songs',
+              'OpenFrame Music',
+              90,
+              page,
+              24
+            );
+
+      const payload = { items: finalItems, page, hasMore: finalItems.length > 0 && page < 15 };
       ytSearchCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, payload });
       res.json({ ...payload, cached: false });
     } catch (err) {
@@ -2304,7 +2737,19 @@ async function startServer() {
         published: true,
       }));
 
-      const payload = { items, page, hasMore: items.length > 0 && page < 8 };
+      const finalItems =
+        items.length > 0
+          ? items
+          : await fetchDailymotionFallbackItems(
+              queries[0] || 'cricket news live',
+              spec.category,
+              spec.deskLabel,
+              120,
+              page,
+              20
+            );
+
+      const payload = { items: finalItems, page, hasMore: finalItems.length > 0 && page < 8 };
       ytSearchCache.set(cacheKey, { expiresAt: Date.now() + 3 * 60 * 1000, payload });
       res.json({ ...payload, cached: false });
     } catch (err) {
@@ -2830,6 +3275,412 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     }
   });
 
+  // --- Social Reels, Follow, Direct SMS & WhatsApp-Style Calling Store ---
+  interface SocialProfileRecord {
+    userId: string;
+    displayName: string;
+    handle: string;
+    avatarColor: string;
+    online: boolean;
+    lastSeenAt: number;
+  }
+
+  interface SocialCommentRecord {
+    id: string;
+    reelId: string;
+    userId: string;
+    authorName: string;
+    authorHandle: string;
+    avatarColor: string;
+    text: string;
+    createdAt: number;
+  }
+
+  interface ReelRecord {
+    id: string;
+    title: string;
+    caption: string;
+    category: 'hindi' | 'bhojpuri' | 'cricket' | 'comedy' | 'cinema';
+    durationLabel: string;
+    videoUrl: string;
+    kind: 'video' | 'iframe';
+    posterUrl?: string;
+    creatorUserId: string;
+    creatorName: string;
+    creatorHandle: string;
+    avatarColor: string;
+    createdAt: number;
+  }
+
+  interface DirectMessageRecord {
+    id: string;
+    threadKey: string;
+    fromUserId: string;
+    toUserId: string;
+    text: string;
+    createdAt: number;
+    reelShare?: {
+      id: string;
+      title: string;
+      posterUrl?: string;
+    };
+  }
+
+  const socialUsers = new Map<string, SocialProfileRecord>();
+  const socialSocketsByUserId = new Map<string, Set<WebSocket>>();
+  const socialFollows = new Map<string, Set<string>>();
+  const dmThreads = new Map<string, DirectMessageRecord[]>();
+  const customReels: ReelRecord[] = [];
+  const reelLikes = new Map<string, Set<string>>();
+  const reelComments = new Map<string, SocialCommentRecord[]>();
+  const reelsFeedCache = new Map<string, { expiresAt: number; items: ReelRecord[] }>();
+
+  function getDmThreadKey(userA: string, userB: string): string {
+    return userA < userB ? `${userA}::${userB}` : `${userB}::${userA}`;
+  }
+
+  function sanitizeUserId(raw: unknown): string {
+    if (typeof raw !== 'string') return '';
+    return raw.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+  }
+
+  function countFollowers(userId: string): number {
+    let total = 0;
+    for (const set of socialFollows.values()) {
+      if (set.has(userId)) total += 1;
+    }
+    return total;
+  }
+
+  function getFollowingList(userId: string): string[] {
+    return Array.from(socialFollows.get(userId) ?? []);
+  }
+
+  function serializeSocialUsers() {
+    return Array.from(socialUsers.values())
+      .sort((a, b) => {
+        if (a.online !== b.online) return a.online ? -1 : 1;
+        return b.lastSeenAt - a.lastSeenAt;
+      })
+      .slice(0, 120)
+      .map((u) => ({
+        userId: u.userId,
+        displayName: u.displayName,
+        handle: u.handle,
+        avatarColor: u.avatarColor,
+        online: u.online,
+        lastSeenAt: u.lastSeenAt,
+        followersCount: countFollowers(u.userId),
+        followingCount: (socialFollows.get(u.userId) ?? new Set()).size,
+      }));
+  }
+
+  function sendToUser(userId: string, payload: unknown) {
+    const sockets = socialSocketsByUserId.get(userId);
+    if (!sockets || sockets.size === 0) return;
+    const encoded = JSON.stringify(payload);
+    for (const sock of sockets) {
+      if (sock.readyState === sock.OPEN) {
+        sock.send(encoded);
+      }
+    }
+  }
+
+  function broadcastSocial(payload: unknown, excludeUserId?: string) {
+    const encoded = JSON.stringify(payload);
+    for (const [uid, sockets] of socialSocketsByUserId.entries()) {
+      if (excludeUserId && uid === excludeUserId) continue;
+      for (const sock of sockets) {
+        if (sock.readyState === sock.OPEN) {
+          sock.send(encoded);
+        }
+      }
+    }
+  }
+
+  function enrichReelForViewer(reel: ReelRecord, viewerId: string) {
+    const likesSet = reelLikes.get(reel.id);
+    const commentsList = reelComments.get(reel.id) ?? [];
+    const creatorFollowers = countFollowers(reel.creatorUserId);
+    const isFollowingCreator = viewerId
+      ? (socialFollows.get(viewerId)?.has(reel.creatorUserId) ?? false)
+      : false;
+    return {
+      ...reel,
+      likesCount: likesSet ? likesSet.size : 0,
+      likedByMe: viewerId ? Boolean(likesSet?.has(viewerId)) : false,
+      commentsCount: commentsList.length,
+      comments: commentsList.slice(-15),
+      creatorFollowersCount: creatorFollowers,
+      isFollowingCreator,
+    };
+  }
+
+  // Instagram-style Short Video Reels Feed (Direct PeerTube MP4/HLS + Dailymotion + User Uploads)
+  app.get('/api/reels', async (req: Request, res: Response) => {
+    const cat = typeof req.query.cat === 'string' ? req.query.cat.trim().toLowerCase() : 'all';
+    const page = Math.max(1, Math.min(20, Number(req.query.page) || 1));
+    const viewerId = sanitizeUserId(req.query.viewerId);
+
+    if (cat === 'following') {
+      const followedSet = new Set(getFollowingList(viewerId));
+      const matching = customReels.filter((r) => followedSet.has(r.creatorUserId));
+      res.json({
+        items: matching.map((r) => enrichReelForViewer(r, viewerId)),
+        page: 1,
+        hasMore: false,
+      });
+      return;
+    }
+
+    const cacheKey = `reels:${cat}:${page}`;
+    const cached = reelsFeedCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      const combined = page === 1 ? [...customReels, ...cached.items] : cached.items;
+      res.json({
+        items: combined.map((r) => enrichReelForViewer(r, viewerId)),
+        page,
+        hasMore: page < 12,
+        cached: true,
+      });
+      return;
+    }
+
+    const dmQueries: Record<string, string> = {
+      all: 'hindi bollywood dance short status clip',
+      hindi: 'arijit singh hindi song status short clip',
+      bhojpuri: 'bhojpuri dance video short clip',
+      cricket: 'cricket sixes wickets match short clip',
+      comedy: 'hindi comedy funny clip short',
+      cinema: 'south action movie fight scene clip',
+    };
+    const ptQueries: Record<string, string> = {
+      all: 'music dance short film',
+      hindi: 'india music dance',
+      bhojpuri: 'indian folk dance',
+      cricket: 'cricket sports highlight',
+      comedy: 'comedy short clip',
+      cinema: 'action cinema short',
+    };
+
+    const resolvedCat =
+      cat === 'hindi' || cat === 'bhojpuri' || cat === 'cricket' || cat === 'comedy' || cat === 'cinema'
+        ? cat
+        : 'hindi';
+
+    try {
+      const [dmItems, ptRes] = await Promise.all([
+        fetchDailymotionFallbackItems(
+          dmQueries[cat] || dmQueries.all,
+          'Reels',
+          'OpenFrame Reels',
+          10,
+          page,
+          12
+        ),
+        fetch(
+          `https://sepiasearch.org/api/v1/search/videos?search=${encodeURIComponent(
+            ptQueries[cat] || ptQueries.all
+          )}&start=${(page - 1) * 8}&count=8&nsfw=false&durationMin=8&durationMax=240&sort=-views`,
+          {
+            headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0' },
+            signal: AbortSignal.timeout(7000),
+          }
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]);
+
+      const ptList = Array.isArray((ptRes as { data?: unknown[] } | null)?.data)
+        ? ((ptRes as { data: Array<{
+            uuid?: string;
+            name?: string;
+            duration?: number;
+            previewPath?: string;
+            thumbnailPath?: string;
+            embedPath?: string;
+            account?: { host?: string; displayName?: string };
+          }> }).data)
+        : [];
+
+      const ptFiltered = ptList.filter(
+        (v) => v.uuid && v.name && v.embedPath && v.account?.host && !BLOCKED_ADULT_RE.test(v.name)
+      );
+
+      // Resolve real direct .mp4 streams in parallel for instant native <video> Reels playback & zero audio overlap
+      const ptDirectMap = new Map<string, string>();
+      const ptDirectResults = await Promise.allSettled(
+        ptFiltered.slice(0, 8).map(async (v) => {
+          const host = v.account!.host!;
+          const uuid = v.uuid!;
+          const info = await fetchPeerTubeMetadataAndDirectStreams(host, uuid);
+          const mp4 =
+            info?.directServers.find((s) => /\.(mp4|webm)(\?.*)?$/i.test(s.embedUrl) && s.quality !== '1080p') ??
+            info?.directServers.find((s) => /\.(mp4|webm)(\?.*)?$/i.test(s.embedUrl));
+          return { uuid, mp4Url: mp4?.embedUrl ?? '' };
+        })
+      );
+      for (const r of ptDirectResults) {
+        if (r.status === 'fulfilled' && r.value.mp4Url) {
+          ptDirectMap.set(r.value.uuid, r.value.mp4Url);
+        }
+      }
+
+      const mappedPt: ReelRecord[] = ptFiltered.map((v) => {
+        const host = v.account!.host!;
+        const uuid = v.uuid!;
+        const thumb = v.previewPath || v.thumbnailPath || '';
+        const creatorName = (v.account?.displayName || 'OpenFrame Creator').slice(0, 28);
+        const creatorHandle = creatorName.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'creator';
+        const directMp4Url = ptDirectMap.get(uuid);
+        return {
+          id: `reel-pt-${uuid}`,
+          title: sanitizeExternalTitle(v.name!),
+          caption: `${sanitizeExternalTitle(v.name!)} #reels #openframe`,
+          category: resolvedCat,
+          durationLabel: formatClockDuration(v.duration ?? 30),
+          videoUrl:
+            directMp4Url ||
+            `https://${host}${v.embedPath}?title=0&warningTitle=0&peertubeLink=0&autoplay=0`,
+          kind: directMp4Url ? ('video' as const) : ('iframe' as const),
+          posterUrl: thumb ? `https://${host}${thumb.startsWith('/') ? '' : '/'}${thumb}` : undefined,
+          creatorUserId: `creator-${creatorHandle}`,
+          creatorName,
+          creatorHandle: `@${creatorHandle}`,
+          avatarColor: '#38bdf8',
+          createdAt: Date.now(),
+        };
+      });
+
+      const mappedDm: ReelRecord[] = dmItems.map((d, idx) => ({
+        id: `reel-${d.id}`,
+        title: d.title,
+        caption: `${d.title} · Watch & Share in OpenFrame Reels`,
+        category: resolvedCat,
+        durationLabel: d.duration,
+        videoUrl: (d.servers[0]?.embedUrl ?? '').replace(/autoplay=1/gi, 'autoplay=0'),
+        kind: 'iframe' as const,
+        posterUrl: d.posterUrl,
+        creatorUserId: `creator-of-${(idx % 6) + 1}`,
+        creatorName: idx % 2 === 0 ? 'OpenFrame Studio' : 'Cinema Shots',
+        creatorHandle: idx % 2 === 0 ? '@openframe_studio' : '@cinemashots',
+        avatarColor: idx % 2 === 0 ? '#f43f5e' : '#34d399',
+        createdAt: Date.now() - idx * 1000,
+      }));
+
+      // Always prioritize fast direct MP4 video reels first so Reels start instantly with zero overlap
+      const ptVideoReels = mappedPt.filter((r) => r.kind === 'video');
+      const ptIframeReels = mappedPt.filter((r) => r.kind === 'iframe');
+      const fetched = [...ptVideoReels, ...mappedDm, ...ptIframeReels].filter((r) =>
+        Boolean(r.videoUrl)
+      );
+      reelsFeedCache.set(cacheKey, {
+        expiresAt: Date.now() + 8 * 60 * 1000,
+        items: fetched,
+      });
+
+      const combined =
+        page === 1
+          ? [
+              ...customReels.filter((r) => cat === 'all' || r.category === cat),
+              ...fetched,
+            ]
+          : fetched;
+
+      res.json({
+        items: combined.map((r) => enrichReelForViewer(r, viewerId)),
+        page,
+        hasMore: fetched.length > 0 && page < 12,
+      });
+    } catch (err) {
+      res.status(502).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  // Publish a new Short Reel (local uploaded /api/party/media/*.mp4 OR verified safe MP4/embed URL)
+  app.post('/api/reels', async (req: Request, res: Response) => {
+    const userId = sanitizeUserId(req.body?.userId) || 'guest-creator';
+    const creatorName =
+      typeof req.body?.creatorName === 'string' && req.body.creatorName.trim()
+        ? req.body.creatorName.trim().slice(0, 32)
+        : 'OpenFrame Creator';
+    const creatorHandle =
+      typeof req.body?.creatorHandle === 'string' && req.body.creatorHandle.trim()
+        ? req.body.creatorHandle.trim().slice(0, 32)
+        : `@${creatorName.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'creator'}`;
+    const avatarColor =
+      typeof req.body?.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(req.body.avatarColor)
+        ? req.body.avatarColor
+        : '#f43f5e';
+    const title =
+      typeof req.body?.title === 'string' && req.body.title.trim()
+        ? req.body.title.trim().slice(0, 120)
+        : 'Short Video Reel';
+    const caption =
+      typeof req.body?.caption === 'string' ? req.body.caption.trim().slice(0, 240) : title;
+    const rawCat = typeof req.body?.category === 'string' ? req.body.category.trim().toLowerCase() : 'hindi';
+    const category =
+      rawCat === 'bhojpuri' || rawCat === 'cricket' || rawCat === 'comedy' || rawCat === 'cinema'
+        ? rawCat
+        : 'hindi';
+    const rawVideoUrl = typeof req.body?.videoUrl === 'string' ? req.body.videoUrl.trim() : '';
+    const kind = req.body?.kind === 'iframe' ? 'iframe' : 'video';
+    const rawPosterUrl = typeof req.body?.posterUrl === 'string' ? req.body.posterUrl.trim() : '';
+
+    if (!rawVideoUrl) {
+      res.status(400).json({ error: 'Upload a short video or paste a valid MP4/stream URL.' });
+      return;
+    }
+
+    let safeVideoUrl = '';
+    if (/^\/api\/party\/media\/[a-f0-9-]+\.(mp4|webm)$/i.test(rawVideoUrl)) {
+      safeVideoUrl = rawVideoUrl;
+    } else {
+      try {
+        const verified = await assertSafeExternalUrl(rawVideoUrl);
+        safeVideoUrl = verified.toString();
+      } catch (err) {
+        res.status(400).json({ error: getErrorMessage(err) });
+        return;
+      }
+    }
+
+    let safePosterUrl: string | undefined;
+    if (rawPosterUrl) {
+      try {
+        const verifiedPoster = await assertSafeExternalUrl(rawPosterUrl);
+        safePosterUrl = verifiedPoster.toString();
+      } catch {
+        safePosterUrl = undefined;
+      }
+    }
+
+    const newReel: ReelRecord = {
+      id: `reel-u-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
+      title,
+      caption: caption || title,
+      category,
+      durationLabel: 'Short',
+      videoUrl: safeVideoUrl,
+      kind,
+      posterUrl: safePosterUrl,
+      creatorUserId: userId,
+      creatorName,
+      creatorHandle,
+      avatarColor,
+      createdAt: Date.now(),
+    };
+
+    customReels.unshift(newReel);
+    if (customReels.length > 60) {
+      customReels.length = 60;
+    }
+
+    const payloadReel = enrichReelForViewer(newReel, userId);
+    broadcastSocial({ type: 'reel:created', reel: payloadReel });
+    res.status(201).json({ ok: true, reel: payloadReel });
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -2848,6 +3699,7 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
   const partyWss = new WebSocketServer({ noServer: true });
+  const socialWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 
   const MAX_PARTY_SIZE = 10;
   const MEMBER_COLORS = [
@@ -2937,6 +3789,10 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     } else if (reqUrl.pathname === '/ws/watch-party') {
       partyWss.handleUpgrade(request, socket, head, (ws) => {
         partyWss.emit('connection', ws, request);
+      });
+    } else if (reqUrl.pathname === '/ws/social') {
+      socialWss.handleUpgrade(request, socket, head, (ws) => {
+        socialWss.emit('connection', ws, request);
       });
     }
   });
@@ -3283,6 +4139,366 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
         session?.close();
       } catch {
         // Ignore cleanup errors
+      }
+    });
+  });
+
+  // Real-Time Social WebSocket (/ws/social): Follow, Reels Likes/Comments, Direct SMS & WhatsApp-Style Calling
+  socialWss.on('connection', (ws: WebSocket) => {
+    let myUserId = '';
+
+    ws.on('message', (raw) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      const type = typeof msg.type === 'string' ? msg.type : '';
+
+      if (type === 'social:auth') {
+        const uid =
+          sanitizeUserId(msg.userId) ||
+          `usr-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
+        const displayName =
+          typeof msg.displayName === 'string' && msg.displayName.trim()
+            ? msg.displayName.trim().slice(0, 28)
+            : 'OpenFrame User';
+        const rawHandle =
+          typeof msg.handle === 'string' && msg.handle.trim()
+            ? msg.handle.trim().slice(0, 28)
+            : `@${displayName.toLowerCase().replace(/[^a-z0-9]+/g, '') || uid.slice(0, 8)}`;
+        const avatarColor =
+          typeof msg.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(msg.avatarColor)
+            ? msg.avatarColor
+            : MEMBER_COLORS[socialUsers.size % MEMBER_COLORS.length];
+
+        if (myUserId && myUserId !== uid) {
+          socialSocketsByUserId.get(myUserId)?.delete(ws);
+        }
+
+        myUserId = uid;
+        const profile: SocialProfileRecord = {
+          userId: uid,
+          displayName,
+          handle: rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`,
+          avatarColor,
+          online: true,
+          lastSeenAt: Date.now(),
+        };
+        socialUsers.set(uid, profile);
+
+        let userSockets = socialSocketsByUserId.get(uid);
+        if (!userSockets) {
+          userSockets = new Set();
+          socialSocketsByUserId.set(uid, userSockets);
+        }
+        userSockets.add(ws);
+
+        // Collect all DM threads involving this user
+        const myThreads: Record<string, DirectMessageRecord[]> = {};
+        for (const [tKey, list] of dmThreads.entries()) {
+          const [a, b] = tKey.split('::');
+          if (a === uid || b === uid) {
+            const partnerId = a === uid ? b : a;
+            myThreads[partnerId] = list.slice(-80);
+          }
+        }
+
+        ws.send(
+          JSON.stringify({
+            type: 'social:init',
+            me: {
+              ...profile,
+              followersCount: countFollowers(uid),
+              followingCount: getFollowingList(uid).length,
+            },
+            users: serializeSocialUsers(),
+            followingIds: getFollowingList(uid),
+            threads: myThreads,
+          })
+        );
+
+        broadcastSocial({
+          type: 'social:users',
+          users: serializeSocialUsers(),
+        });
+        return;
+      }
+
+      if (!myUserId) return;
+      const me = socialUsers.get(myUserId);
+      if (!me) return;
+      me.lastSeenAt = Date.now();
+
+      if (type === 'social:follow') {
+        const targetUserId = sanitizeUserId(msg.targetUserId);
+        if (!targetUserId || targetUserId === myUserId) return;
+
+        let set = socialFollows.get(myUserId);
+        if (!set) {
+          set = new Set();
+          socialFollows.set(myUserId, set);
+        }
+        let nowFollowing = false;
+        if (set.has(targetUserId)) {
+          set.delete(targetUserId);
+          nowFollowing = false;
+        } else {
+          set.add(targetUserId);
+          nowFollowing = true;
+        }
+
+        sendToUser(myUserId, {
+          type: 'social:follow_update',
+          followerId: myUserId,
+          targetUserId,
+          following: nowFollowing,
+          followingIds: Array.from(set),
+          targetFollowersCount: countFollowers(targetUserId),
+        });
+        sendToUser(targetUserId, {
+          type: 'social:follow_update',
+          followerId: myUserId,
+          targetUserId,
+          following: nowFollowing,
+          targetFollowersCount: countFollowers(targetUserId),
+        });
+        broadcastSocial({
+          type: 'social:users',
+          users: serializeSocialUsers(),
+        });
+        return;
+      }
+
+      if (type === 'reel:like') {
+        const reelId = typeof msg.reelId === 'string' ? msg.reelId.trim().slice(0, 80) : '';
+        if (!reelId) return;
+        let set = reelLikes.get(reelId);
+        if (!set) {
+          set = new Set();
+          reelLikes.set(reelId, set);
+        }
+        let liked = false;
+        if (set.has(myUserId)) {
+          set.delete(myUserId);
+          liked = false;
+        } else {
+          set.add(myUserId);
+          liked = true;
+        }
+        broadcastSocial({
+          type: 'reel:like_update',
+          reelId,
+          userId: myUserId,
+          liked,
+          likesCount: set.size,
+        });
+        return;
+      }
+
+      if (type === 'reel:comment') {
+        const reelId = typeof msg.reelId === 'string' ? msg.reelId.trim().slice(0, 80) : '';
+        const text = typeof msg.text === 'string' ? msg.text.trim().slice(0, 300) : '';
+        const id =
+          typeof msg.id === 'string' && msg.id.trim()
+            ? msg.id.trim().slice(0, 64)
+            : `cmt-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
+        if (!reelId || !text) return;
+
+        let list = reelComments.get(reelId);
+        if (!list) {
+          list = [];
+          reelComments.set(reelId, list);
+        }
+        if (list.some((c) => c.id === id)) return;
+
+        const comment: SocialCommentRecord = {
+          id,
+          reelId,
+          userId: myUserId,
+          authorName: me.displayName,
+          authorHandle: me.handle,
+          avatarColor: me.avatarColor,
+          text,
+          createdAt: Date.now(),
+        };
+        list.push(comment);
+        if (list.length > 60) list.splice(0, list.length - 60);
+
+        broadcastSocial({
+          type: 'reel:comment_added',
+          reelId,
+          comment,
+          commentsCount: list.length,
+        });
+        return;
+      }
+
+      if (type === 'dm:send') {
+        const toUserId = sanitizeUserId(msg.toUserId);
+        const text = typeof msg.text === 'string' ? msg.text.trim().slice(0, 800) : '';
+        const id =
+          typeof msg.id === 'string' && msg.id.trim()
+            ? msg.id.trim().slice(0, 64)
+            : `dm-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
+        const rawShare = msg.reelShare as
+          | { id?: unknown; title?: unknown; posterUrl?: unknown }
+          | undefined;
+        const reelShare =
+          rawShare && typeof rawShare.id === 'string' && typeof rawShare.title === 'string'
+            ? {
+                id: rawShare.id.slice(0, 80),
+                title: rawShare.title.slice(0, 120),
+                posterUrl:
+                  typeof rawShare.posterUrl === 'string' && /^https?:\/\//i.test(rawShare.posterUrl)
+                    ? rawShare.posterUrl.slice(0, 400)
+                    : undefined,
+              }
+            : undefined;
+
+        if (!toUserId || toUserId === myUserId || (!text && !reelShare)) return;
+
+        const tKey = getDmThreadKey(myUserId, toUserId);
+        let thread = dmThreads.get(tKey);
+        if (!thread) {
+          thread = [];
+          dmThreads.set(tKey, thread);
+        }
+        if (thread.some((m) => m.id === id)) return;
+
+        const dmMsg: DirectMessageRecord = {
+          id,
+          threadKey: tKey,
+          fromUserId: myUserId,
+          toUserId,
+          text: text || `Shared a reel: ${reelShare?.title}`,
+          createdAt: Date.now(),
+          reelShare,
+        };
+        thread.push(dmMsg);
+        if (thread.length > 120) thread.splice(0, thread.length - 120);
+
+        sendToUser(myUserId, { type: 'dm:message', partnerId: toUserId, message: dmMsg });
+        sendToUser(toUserId, { type: 'dm:message', partnerId: myUserId, message: dmMsg });
+        return;
+      }
+
+      if (type === 'dm:typing') {
+        const toUserId = sanitizeUserId(msg.toUserId);
+        if (!toUserId || toUserId === myUserId) return;
+        sendToUser(toUserId, {
+          type: 'dm:typing',
+          fromUserId: myUserId,
+          isTyping: Boolean(msg.isTyping),
+        });
+        return;
+      }
+
+      if (type === 'call:ring') {
+        const toUserId = sanitizeUserId(msg.toUserId);
+        const callId =
+          typeof msg.callId === 'string' && msg.callId.trim()
+            ? msg.callId.trim().slice(0, 64)
+            : `call-${Date.now().toString(36)}`;
+        const mode = msg.mode === 'video' ? 'video' : 'audio';
+        if (!toUserId || toUserId === myUserId) return;
+
+        const targetSockets = socialSocketsByUserId.get(toUserId);
+        if (!targetSockets || targetSockets.size === 0) {
+          ws.send(
+            JSON.stringify({
+              type: 'call:unavailable',
+              callId,
+              toUserId,
+              reason: 'Friend is offline right now — send them an SMS or share your Invite Link!',
+            })
+          );
+          return;
+        }
+
+        sendToUser(toUserId, {
+          type: 'call:incoming',
+          callId,
+          mode,
+          fromUser: {
+            userId: me.userId,
+            displayName: me.displayName,
+            handle: me.handle,
+            avatarColor: me.avatarColor,
+          },
+        });
+        return;
+      }
+
+      if (type === 'call:accept') {
+        const toUserId = sanitizeUserId(msg.toUserId);
+        const callId = typeof msg.callId === 'string' ? msg.callId.slice(0, 64) : '';
+        if (!toUserId || !callId) return;
+        sendToUser(toUserId, {
+          type: 'call:accepted',
+          callId,
+          fromUserId: myUserId,
+        });
+        return;
+      }
+
+      if (type === 'call:decline') {
+        const toUserId = sanitizeUserId(msg.toUserId);
+        const callId = typeof msg.callId === 'string' ? msg.callId.slice(0, 64) : '';
+        if (!toUserId || !callId) return;
+        sendToUser(toUserId, {
+          type: 'call:declined',
+          callId,
+          fromUserId: myUserId,
+        });
+        return;
+      }
+
+      if (type === 'call:hangup') {
+        const toUserId = sanitizeUserId(msg.toUserId);
+        const callId = typeof msg.callId === 'string' ? msg.callId.slice(0, 64) : '';
+        if (!toUserId || !callId) return;
+        sendToUser(toUserId, {
+          type: 'call:ended',
+          callId,
+          fromUserId: myUserId,
+        });
+        return;
+      }
+
+      if (type === 'call:signal') {
+        const toUserId = sanitizeUserId(msg.toUserId);
+        const callId = typeof msg.callId === 'string' ? msg.callId.slice(0, 64) : '';
+        if (!toUserId || !callId) return;
+        sendToUser(toUserId, {
+          type: 'call:signal',
+          callId,
+          fromUserId: myUserId,
+          signalType: msg.signalType,
+          payload: msg.payload,
+        });
+      }
+    });
+
+    ws.on('close', () => {
+      if (!myUserId) return;
+      const set = socialSocketsByUserId.get(myUserId);
+      if (set) {
+        set.delete(ws);
+        if (set.size === 0) {
+          socialSocketsByUserId.delete(myUserId);
+          const profile = socialUsers.get(myUserId);
+          if (profile) {
+            profile.online = false;
+            profile.lastSeenAt = Date.now();
+          }
+          broadcastSocial({
+            type: 'social:users',
+            users: serializeSocialUsers(),
+          });
+        }
       }
     });
   });

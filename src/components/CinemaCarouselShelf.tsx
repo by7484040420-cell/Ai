@@ -13,6 +13,7 @@ interface CinemaCarouselShelfProps {
   onPlay: (video: VideoItem) => void;
   onToggleSave: (id: string, item?: VideoItem) => void;
   onWatchParty: (video: VideoItem) => void;
+  onDownload?: (video: VideoItem) => void;
   onRemove?: (id: string) => void;
   onViewAll?: () => void;
   onLoadMore?: () => void;
@@ -29,6 +30,7 @@ export function CinemaCarouselShelf({
   onPlay,
   onToggleSave,
   onWatchParty,
+  onDownload,
   onRemove,
   onViewAll,
   onLoadMore,
@@ -200,6 +202,7 @@ export function CinemaCarouselShelf({
               onPlay={onPlay}
               onToggleSave={(id) => onToggleSave(id, video)}
               onWatchParty={onWatchParty}
+              onDownload={onDownload}
               onRemove={video.isCustom ? onRemove : undefined}
             />
           </div>

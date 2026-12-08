@@ -2,13 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, ty
 import {
   AlertTriangle,
   Bookmark,
+  Check,
   Download,
+  Expand,
   FileText,
+  HardDriveDownload,
   Languages,
   Link2,
   Loader2,
+  Maximize2,
+  Minimize2,
+  PictureInPicture2,
   Play,
   RefreshCw,
+  RotateCcw,
+  RotateCw,
   Server,
   ShieldCheck,
   Star,
@@ -35,6 +43,15 @@ import {
 import { apiUrl, resolveMediaUrl } from '../utils/appRuntime.ts';
 import { getCleanServerLabel, sanitizeDisplayTitle } from '../utils/brandSanitizer.ts';
 import { parseEmbedInput } from '../utils/embedParser.ts';
+import {
+  downloadToPhoneFiles,
+  getOfflinePlaybackBlobUrl,
+  isSavedOffline,
+  resolveVideoDownload,
+  saveOfflineCopy,
+  type DownloadProgressInfo,
+} from '../utils/mobileDownload.ts';
+import { recordWatchHistory } from '../utils/watchHistory.ts';
 import { isHlsStreamUrl, useHlsVideo } from '../utils/useHlsVideo.ts';
 
 interface TheaterPlayerProps {
@@ -43,11 +60,13 @@ interface TheaterPlayerProps {
   dataSaver?: boolean;
   relatedCatalog?: VideoItem[];
   watchlistIds?: string[];
+  initialSeekSec?: number;
   onToggleSave: (id: string, item?: VideoItem) => void;
   onToggleUnavailable: (id: string) => void;
   onOpenAiDub: (video: VideoItem) => void;
   onStartWatchParty: (video: VideoItem) => void;
   onPlayVideo?: (video: VideoItem) => void;
+  onOfflineVaultChanged?: () => void;
   onClose: () => void;
 }
 
@@ -87,11 +106,13 @@ export function TheaterPlayer({
   dataSaver = false,
   relatedCatalog = [],
   watchlistIds = [],
+  initialSeekSec,
   onToggleSave,
   onToggleUnavailable,
   onOpenAiDub,
   onStartWatchParty,
   onPlayVideo,
+  onOfflineVaultChanged,
   onClose,
 }: TheaterPlayerProps) {
   const [selectedServerId, setSelectedServerId] = useState<string>(video.servers[0]?.id ?? '');
@@ -103,6 +124,13 @@ export function TheaterPlayer({
   const [showDirectInput, setShowDirectInput] = useState(false);
   const [customDirectUrl, setCustomDirectUrl] = useState('');
   const [customDirectError, setCustomDirectError] = useState<string | null>(null);
+
+  // Mobile Downloads, Offline Cache Vault & Pro Playback Controls
+  const [downloadBusy, setDownloadBusy] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<DownloadProgressInfo | null>(null);
+  const [offlineCached, setOfflineCached] = useState<boolean>(() => isSavedOffline(video.id));
+  const [offlineBlobUrl, setOfflineBlobUrl] = useState<string | null>(null);
+  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
 
   // YouTube-style live related items + Autoplay Next
   const [remoteRelated, setRemoteRelated] = useState<VideoItem[]>([]);
@@ -122,9 +150,17 @@ export function TheaterPlayer({
   const [archiveBaseCues, setArchiveBaseCues] = useState<SubtitleCue[] | null>(null);
   const [translatedCache, setTranslatedCache] = useState<Record<string, SubtitleCue[]>>({});
 
+  // Full Display & Edge-to-Edge Fill Screen state
+  const [isFullDisplay, setIsFullDisplay] = useState(false);
+  const [fillCover, setFillCover] = useState(false);
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const usedNativeFullscreenRef = useRef(false);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const lastTriggeredIdxRef = useRef<number>(-1);
   const checkedServerIdsRef = useRef<Set<string>>(new Set());
+  const lastHistoryWriteSecRef = useRef<number>(-10);
+  const appliedInitialSeekRef = useRef<boolean>(false);
 
   const stopSpeech = useCallback(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -155,6 +191,13 @@ export function TheaterPlayer({
     setRemoteRelated([]);
     checkedServerIdsRef.current = new Set();
 
+    setDownloadBusy(false);
+    setDownloadProgress(null);
+    setOfflineCached(isSavedOffline(video.id));
+    setPlaybackSpeed(1);
+    lastHistoryWriteSecRef.current = -10;
+    appliedInitialSeekRef.current = false;
+
     setSelectedLang('en');
     setUploadedCues(null);
     setUploadedSrtName(null);
@@ -163,13 +206,89 @@ export function TheaterPlayer({
     setDubError(null);
     setCurrentTimeSec(0);
     stopSpeech();
+
+    let revokedUrl: string | null = null;
+    setOfflineBlobUrl(null);
+    void getOfflinePlaybackBlobUrl(video.id).then((blobUrl) => {
+      if (blobUrl) {
+        revokedUrl = blobUrl;
+        setOfflineBlobUrl(blobUrl);
+      }
+    });
+    return () => {
+      if (revokedUrl) URL.revokeObjectURL(revokedUrl);
+    };
   }, [video.id, video.servers, stopSpeech]);
 
+  const enterFullDisplay = useCallback(async () => {
+    setIsFullDisplay(true);
+    const stageEl = stageRef.current as
+      | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
+      | null;
+    if (stageEl) {
+      try {
+        if (stageEl.requestFullscreen) {
+          await stageEl.requestFullscreen();
+          usedNativeFullscreenRef.current = true;
+        } else if (stageEl.webkitRequestFullscreen) {
+          stageEl.webkitRequestFullscreen();
+          usedNativeFullscreenRef.current = true;
+        }
+      } catch {
+        usedNativeFullscreenRef.current = false;
+      }
+    }
+    try {
+      const orientation = screen.orientation as { lock?: (mode: string) => Promise<void> };
+      await orientation?.lock?.('landscape');
+    } catch {
+      // Orientation lock optional in desktop browsers / iOS
+    }
+  }, []);
+
+  const exitFullDisplay = useCallback(() => {
+    setIsFullDisplay(false);
+    try {
+      (screen.orientation as { unlock?: () => void })?.unlock?.();
+    } catch {
+      // Ignore
+    }
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+    usedNativeFullscreenRef.current = false;
+  }, []);
+
+  const toggleFullDisplay = useCallback(() => {
+    if (isFullDisplay) exitFullDisplay();
+    else void enterFullDisplay();
+  }, [isFullDisplay, enterFullDisplay, exitFullDisplay]);
+
   useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement && usedNativeFullscreenRef.current) {
+        usedNativeFullscreenRef.current = false;
+        setIsFullDisplay(false);
+        try {
+          (screen.orientation as { unlock?: () => void })?.unlock?.();
+        } catch {
+          // Ignore
+        }
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isFullDisplay) {
+        exitFullDisplay();
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onKeyDown);
     return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKeyDown);
       stopSpeech();
     };
-  }, [stopSpeech]);
+  }, [isFullDisplay, exitFullDisplay, stopSpeech]);
 
   const activeServer =
     allServers.find((s) => s.id === selectedServerId) ?? allServers[0] ?? null;
@@ -419,6 +538,11 @@ export function TheaterPlayer({
     const t = el.currentTime;
     setCurrentTimeSec(t);
 
+    if (Math.abs(t - lastHistoryWriteSecRef.current) >= 5) {
+      lastHistoryWriteSecRef.current = t;
+      recordWatchHistory(video, t, Number.isFinite(el.duration) ? el.duration : undefined);
+    }
+
     if (el.paused || !activeCues || selectedLang === 'en') return;
 
     const idx = activeCues.findIndex(
@@ -559,7 +683,113 @@ export function TheaterPlayer({
     e.target.value = '';
   };
 
-  const activeDirectSrc = proxyFallbackUrl ?? (activeServer ? resolveMediaUrl(activeServer.embedUrl) : '');
+  const handleMobileDownload = async (mode: 'phone' | 'offline') => {
+    if (downloadBusy) return;
+    setDownloadBusy(true);
+    setDownloadProgress({
+      status: 'resolving',
+      percent: 0,
+      label: 'Checking direct MP4 file...',
+    });
+
+    try {
+      const resolved = await resolveVideoDownload({
+        url: activeServer?.sourceUrl || activeServer?.embedUrl || video.servers[0]?.embedUrl,
+        title: video.title,
+        category: video.category,
+        knownServers: allServers,
+        knownDownloads: video.downloads,
+      });
+
+      if (!resolved.downloadable || !resolved.directUrl) {
+        setDownloadProgress({
+          status: 'error',
+          percent: 0,
+          label:
+            resolved.reason ||
+            'No direct MP4 file found for this external embed. OpenTube, Archive, and direct MP4 titles save straight to phone.',
+        });
+        return;
+      }
+
+      if (mode === 'offline') {
+        const res = await saveOfflineCopy(video, resolved.directUrl, (info) =>
+          setDownloadProgress(info)
+        );
+        if (res.ok) {
+          setOfflineCached(true);
+          onOfflineVaultChanged?.();
+          const url = await getOfflinePlaybackBlobUrl(video.id);
+          if (url) setOfflineBlobUrl(url);
+        }
+        setDownloadProgress({
+          status: res.ok ? 'completed' : 'error',
+          percent: res.ok ? 100 : 0,
+          label: res.message,
+        });
+      } else {
+        const res = await downloadToPhoneFiles({
+          directUrl: resolved.directUrl,
+          title: video.title,
+          filename: resolved.filename,
+          onProgress: (info) => setDownloadProgress(info),
+        });
+        setDownloadProgress({
+          status: res.ok ? 'completed' : 'error',
+          percent: res.ok ? 100 : 0,
+          label: res.message,
+        });
+      }
+    } catch {
+      setDownloadProgress({
+        status: 'error',
+        percent: 0,
+        label: 'Download failed. Check connection and retry.',
+      });
+    } finally {
+      setDownloadBusy(false);
+    }
+  };
+
+  const handleSeekBy = (deltaSec: number) => {
+    const el = videoElRef.current;
+    if (!el) return;
+    const dur = Number.isFinite(el.duration) ? el.duration : el.currentTime + 60;
+    el.currentTime = Math.max(0, Math.min(dur, el.currentTime + deltaSec));
+  };
+
+  const handleCycleSpeed = () => {
+    const speeds = [0.75, 1, 1.25, 1.5, 2];
+    const next = speeds[(speeds.indexOf(playbackSpeed) + 1) % speeds.length] ?? 1;
+    setPlaybackSpeed(next);
+    if (videoElRef.current) {
+      videoElRef.current.playbackRate = next;
+    }
+  };
+
+  const handleTogglePiP = async () => {
+    const el = videoElRef.current as
+      | (HTMLVideoElement & {
+          requestPictureInPicture?: () => Promise<unknown>;
+        })
+      | null;
+    if (!el) return;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (el.requestPictureInPicture) {
+        await el.requestPictureInPicture();
+      }
+    } catch {
+      // PiP not supported on this browser
+    }
+  };
+
+  const resolvedDirectUrl = proxyFallbackUrl ?? (activeServer ? resolveMediaUrl(activeServer.embedUrl) : '');
+  const activeDirectSrc =
+    offlineBlobUrl && (typeof navigator !== 'undefined' && !navigator.onLine)
+      ? offlineBlobUrl
+      : resolvedDirectUrl;
   const isActiveDirectHls = activeServer?.kind === 'video' && isHlsStreamUrl(activeDirectSrc);
   useHlsVideo(
     videoElRef,
@@ -637,6 +867,19 @@ export function TheaterPlayer({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={toggleFullDisplay}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-600 hover:text-white transition-colors whitespace-nowrap shrink-0"
+          >
+            {isFullDisplay ? (
+              <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>{isFullDisplay ? 'Exit Full Display' : 'Full Display'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               stopSpeech();
               onStartWatchParty(video);
@@ -651,6 +894,7 @@ export function TheaterPlayer({
             type="button"
             onClick={() => {
               stopSpeech();
+              exitFullDisplay();
               onClose();
             }}
             className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-white transition-colors"
@@ -707,8 +951,15 @@ export function TheaterPlayer({
         </div>
       )}
 
-      {/* 16:9 Cinema Stage */}
-      <div className="relative aspect-video w-full bg-black">
+      {/* 16:9 Cinema Stage OR True Edge-to-Edge Full Display */}
+      <div
+        ref={stageRef}
+        className={
+          isFullDisplay
+            ? 'fixed inset-0 z-[120] h-[100dvh] w-screen bg-black flex items-center justify-center overflow-hidden'
+            : 'relative aspect-video w-full bg-black overflow-hidden'
+        }
+      >
         {!activeServer || video.isUnavailable ? (
           <div className="flex h-full w-full flex-col items-center justify-center gap-4 p-6 text-center">
             <AlertTriangle className="h-10 w-10 text-amber-400" aria-hidden="true" />
@@ -749,9 +1000,25 @@ export function TheaterPlayer({
               ref={videoElRef}
               key={`${activeServer.id}-${activeDirectSrc}`}
               src={isActiveDirectHls ? undefined : activeDirectSrc}
+              poster={video.posterUrl}
               preload={dataSaver ? 'metadata' : 'auto'}
               controls
               playsInline
+              onLoadedMetadata={() => {
+                const el = videoElRef.current;
+                if (!el) return;
+                el.playbackRate = playbackSpeed;
+                if (
+                  !appliedInitialSeekRef.current &&
+                  typeof initialSeekSec === 'number' &&
+                  initialSeekSec > 5 &&
+                  Number.isFinite(el.duration) &&
+                  initialSeekSec < el.duration - 8
+                ) {
+                  appliedInitialSeekRef.current = true;
+                  el.currentTime = initialSeekSec;
+                }
+              }}
               onTimeUpdate={handleVideoTimeUpdate}
               onError={handleVideoElementError}
               onPause={() => window.speechSynthesis?.cancel()}
@@ -762,8 +1029,80 @@ export function TheaterPlayer({
                 }
               }}
               onSeeked={stopSpeech}
-              className="h-full w-full object-contain"
+              className={`h-full w-full ${fillCover ? 'object-cover' : 'object-contain'}`}
             />
+
+            {/* Floating Pro Video Controls (Skip, Speed, PiP, Fill Screen, Full Display) */}
+            <div className="absolute right-3 top-3 z-20 flex flex-wrap items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleSeekBy(-10)}
+                aria-label="Rewind 10 seconds"
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/20 bg-black/70 px-2 text-[11px] font-medium text-zinc-200 backdrop-blur-md hover:bg-zinc-800"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>10s</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSeekBy(10)}
+                aria-label="Forward 10 seconds"
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/20 bg-black/70 px-2 text-[11px] font-medium text-zinc-200 backdrop-blur-md hover:bg-zinc-800"
+              >
+                <span>10s</span>
+                <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCycleSpeed}
+                aria-label="Change playback speed"
+                className="inline-flex min-h-[34px] items-center rounded-lg border border-white/20 bg-black/70 px-2 font-mono-tabular text-[11px] font-semibold text-zinc-100 backdrop-blur-md hover:bg-zinc-800"
+              >
+                {playbackSpeed}x
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleTogglePiP()}
+                aria-label="Picture in Picture"
+                title="Mini Floating Player (PiP)"
+                className="hidden sm:inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/20 bg-black/70 px-2 text-[11px] font-medium text-zinc-200 backdrop-blur-md hover:bg-zinc-800"
+              >
+                <PictureInPicture2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFillCover((f) => !f)}
+                className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium backdrop-blur-md transition-colors ${
+                  fillCover
+                    ? 'border-rose-500 bg-rose-600/90 text-white'
+                    : 'border-white/20 bg-black/70 text-zinc-200 hover:bg-zinc-800'
+                }`}
+              >
+                <Expand className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{fillCover ? 'Fill ON' : 'Fill Screen'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleFullDisplay}
+                className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold backdrop-blur-md transition-colors ${
+                  isFullDisplay
+                    ? 'border-rose-500 bg-rose-600 text-white'
+                    : 'border-white/20 bg-black/70 text-white hover:bg-rose-600'
+                }`}
+              >
+                {isFullDisplay ? (
+                  <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{isFullDisplay ? 'Exit Full' : 'Full Display'}</span>
+              </button>
+            </div>
 
             {activeSubtitle && selectedLang !== 'en' && (
               <div className="pointer-events-none absolute inset-x-4 bottom-14 flex justify-center">
@@ -780,9 +1119,14 @@ export function TheaterPlayer({
             title={video.title}
             category={video.category}
             duration={video.duration}
+            posterUrl={video.posterUrl}
             dataSaver={dataSaver}
             embedBlocked={embedBlocked}
             resolvingMirror={resolvingMirror}
+            isFullDisplay={isFullDisplay}
+            fillCover={fillCover}
+            onToggleFullDisplay={toggleFullDisplay}
+            onToggleFillCover={() => setFillCover((f) => !f)}
             onSwitchMirror={() => void runStreamResolver(activeServer, true)}
           />
         )}
@@ -963,6 +1307,38 @@ export function TheaterPlayer({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
+              disabled={downloadBusy}
+              onClick={() => void handleMobileDownload('phone')}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-500 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+            >
+              {downloadBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>Download to Mobile</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={downloadBusy}
+              onClick={() => void handleMobileDownload('offline')}
+              className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 ${
+                offlineCached
+                  ? 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300'
+                  : 'border-zinc-700 bg-zinc-800/80 text-zinc-200 hover:bg-zinc-800'
+              }`}
+            >
+              {offlineCached ? (
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <HardDriveDownload className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+              )}
+              <span>{offlineCached ? 'Saved Offline' : 'Save Offline'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => onToggleSave(video.id, video)}
               className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 isSaved
@@ -1011,6 +1387,36 @@ export function TheaterPlayer({
             </button>
           </div>
         </div>
+
+        {downloadProgress && (
+          <div
+            role="status"
+            className={`rounded-xl border px-4 py-3 text-xs space-y-2 ${
+              downloadProgress.status === 'error'
+                ? 'border-amber-700/60 bg-amber-950/30 text-amber-200'
+                : 'border-emerald-600/40 bg-emerald-950/25 text-emerald-200'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium">{downloadProgress.label}</span>
+              <button
+                type="button"
+                onClick={() => setDownloadProgress(null)}
+                className="text-[11px] text-zinc-400 hover:text-white"
+              >
+                Dismiss
+              </button>
+            </div>
+            {downloadProgress.status === 'downloading' && (
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                <div
+                  className="h-full bg-rose-500 transition-all duration-200"
+                  style={{ width: `${Math.max(8, downloadProgress.percent)}%` }}
+                />
+              </div>
+            )}
+          </div>
+        )}
 
         {/* YouTube-Style Category-Matched "Up Next / Related" Section */}
         {onPlayVideo && (relatedItems.length > 0 || relatedLoading) && (
@@ -1092,15 +1498,21 @@ export function TheaterPlayer({
                     </div>
                   </div>
 
-                  <a
-                    href={dl.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDownloadBusy(true);
+                      void downloadToPhoneFiles({
+                        directUrl: dl.url,
+                        title: `${video.title}-${dl.quality}`,
+                        onProgress: (info) => setDownloadProgress(info),
+                      }).finally(() => setDownloadBusy(false));
+                    }}
                     className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg bg-zinc-800 px-4 py-2 text-xs font-medium text-white hover:bg-rose-600 transition-colors whitespace-nowrap shrink-0"
                   >
                     <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Download</span>
-                  </a>
+                    <span>Save to Mobile</span>
+                  </button>
                 </div>
               ))}
             </div>

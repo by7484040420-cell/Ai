@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Expand,
   Film,
   Languages,
   Link2,
@@ -190,6 +191,7 @@ export function WatchPartyRoom({
 
   // Full Display Watch Party state (Side Chat + Incoming SMS Popups + Hand-Zoom/Drag Faces)
   const [isFullDisplay, setIsFullDisplay] = useState(false);
+  const [fillCover, setFillCover] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [fullDisplayChatOpen, setFullDisplayChatOpen] = useState(false);
   const [faceScale, setFaceScale] = useState(1);
@@ -1453,7 +1455,7 @@ export function WatchPartyRoom({
                         emitVideoSync(!e.currentTarget.paused, e.currentTarget.currentTime);
                       }}
                       onTimeUpdate={handleVideoTimeUpdate}
-                      className="h-full w-full object-contain"
+                      className={`h-full w-full ${fillCover ? 'object-cover' : 'object-contain'}`}
                     />
 
                     {activeSubtitle && selectedLang !== 'en' && (
@@ -1474,8 +1476,10 @@ export function WatchPartyRoom({
                   <CleanCinemaFrame
                     embedUrl={roomEmbedUrl}
                     title={roomVideoTitle}
+                    posterUrl={activeCatalogItem?.posterUrl}
                     dataSaver={dataSaver}
                     compact
+                    fillCover={fillCover}
                   />
                 )}
 
@@ -1610,6 +1614,19 @@ export function WatchPartyRoom({
                               <VideoOff className="h-3.5 w-3.5" aria-hidden="true" />
                             )}
                             <span className="hidden sm:inline">Video Call</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setFillCover((f) => !f)}
+                            className={`inline-flex min-h-[38px] items-center gap-1 rounded-xl border px-2.5 py-1 text-xs font-semibold whitespace-nowrap ${
+                              fillCover
+                                ? 'border-rose-500 bg-rose-600 text-white'
+                                : 'border-white/20 bg-black/70 text-zinc-100 hover:bg-zinc-800'
+                            }`}
+                          >
+                            <Expand className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{fillCover ? 'Fill ON' : 'Fill Screen'}</span>
                           </button>
                         </div>
 
