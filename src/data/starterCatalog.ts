@@ -2873,13 +2873,55 @@ const BASE_STARTER_CATALOG: VideoItem[] = [
   },
 ];
 
+const STALE_BUNDLED_IDS = new Set([
+  'dm-x9s9i84',
+  'dm-xbn0gga',
+  'ia-slow-motion-templae',
+  'ia-hindi-songs-capcut-templates',
+]);
+
+function upgradeBundledItem(item: VideoItem): VideoItem {
+  if (!item.id.startsWith('dm-')) return item;
+  const dmId = item.id.slice(3);
+  if (!/^[a-zA-Z0-9]+$/.test(dmId)) return item;
+  const hasHls = item.servers.some((s) => s.embedUrl.includes('/api/stream/dm-hls/'));
+  if (hasHls) return item;
+  return {
+    ...item,
+    servers: [
+      {
+        id: `srv-dm-hls-${dmId}`,
+        label: 'Direct Stream · No Block',
+        embedUrl: `/api/stream/dm-hls/${dmId}.m3u8`,
+        sourceUrl: `https://www.dailymotion.com/video/${dmId}`,
+        sourceHost: 'openframe-direct',
+        kind: 'video',
+        quality: 'HD',
+      },
+      ...item.servers.map((s) => ({
+        ...s,
+        label: s.label === 'Server 1 · HD Stream' ? 'Backup Server · Mirror HD' : s.label,
+      })),
+    ],
+  };
+}
+
 export const STARTER_CATALOG: VideoItem[] = (() => {
   const map = new Map<string, VideoItem>();
   for (const item of BASE_STARTER_CATALOG) map.set(item.id, item);
   for (const item of TV_SHOWS_CATALOG) {
     if (!map.has(item.id)) map.set(item.id, item);
   }
-  for (const item of BUNDLED_MASS_CATALOG) {
+  const upgradedBundled = BUNDLED_MASS_CATALOG.filter((item) => !STALE_BUNDLED_IDS.has(item.id)).map(
+    upgradeBundledItem
+  );
+  // Prioritize unblocked Direct HLS, PeerTube, and Archive streams before YouTube embeds
+  for (const item of upgradedBundled) {
+    if (!item.id.startsWith('yt-') && !map.has(item.id)) {
+      map.set(item.id, item);
+    }
+  }
+  for (const item of upgradedBundled) {
     if (!map.has(item.id)) map.set(item.id, item);
   }
   return Array.from(map.values());

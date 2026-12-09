@@ -24,15 +24,27 @@ export async function fetchClientDailymotionVideos(
     const res = await fetch(
       `https://api.dailymotion.com/videos?search=${encodeURIComponent(
         query
-      )}&fields=id,title,duration,thumbnail_360_url&sort=relevance&limit=${limit}&page=${page}`,
+      )}&fields=id,title,duration,thumbnail_360_url,allow_embed&sort=relevance&limit=${limit}&page=${page}`,
       { signal: AbortSignal.timeout(7000) }
     );
     if (!res.ok) return [];
     const data = (await res.json()) as {
-      list?: Array<{ id?: string; title?: string; duration?: number; thumbnail_360_url?: string }>;
+      list?: Array<{
+        id?: string;
+        title?: string;
+        duration?: number;
+        thumbnail_360_url?: string;
+        allow_embed?: boolean;
+      }>;
     };
     return (data.list ?? [])
-      .filter((d) => typeof d.id === 'string' && typeof d.title === 'string' && (d.duration ?? 0) >= minSeconds)
+      .filter(
+        (d) =>
+          typeof d.id === 'string' &&
+          typeof d.title === 'string' &&
+          d.allow_embed !== false &&
+          (d.duration ?? 0) >= minSeconds
+      )
       .map((d) => {
         const id = d.id!;
         const cleanTitle = sanitizeDisplayTitle(d.title!);
@@ -45,8 +57,17 @@ export async function fetchClientDailymotionVideos(
           channel: category.includes('Song') ? 'OpenFrame Music' : 'OpenFrame Cinema',
           servers: [
             {
+              id: `srv-dm-hls-${id}`,
+              label: 'Direct Stream · No Block',
+              embedUrl: `/api/stream/dm-hls/${encodeURIComponent(id)}.m3u8`,
+              sourceUrl: `https://www.dailymotion.com/video/${encodeURIComponent(id)}`,
+              sourceHost: 'openframe-direct',
+              kind: 'video' as const,
+              quality: 'HD',
+            },
+            {
               id: `srv-dm-${id}`,
-              label: 'Server 1 · HD Stream',
+              label: 'Backup Server · Mirror HD',
               embedUrl: `https://www.dailymotion.com/embed/video/${encodeURIComponent(
                 id
               )}?autoplay=0&ui-logo=0&queue-enable=false&sharing-enable=false&ui-start-screen-info=false`,

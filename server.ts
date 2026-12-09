@@ -178,65 +178,584 @@ async function fetchYoutubeQueryCandidates(
   }
 }
 
+function rewriteM3u8Manifest(manifestText: string, baseUrl: string): string {
+  const toProxyUrl = (rawRef: string): string => {
+    try {
+      const abs = new URL(rawRef.trim(), baseUrl);
+      if (abs.protocol !== 'https:' && abs.protocol !== 'http:') return rawRef;
+      return `/api/stream/proxy?url=${encodeURIComponent(abs.toString())}`;
+    } catch {
+      return rawRef;
+    }
+  };
+
+  return manifestText
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      if (trimmed.startsWith('#')) {
+        return line.replace(/URI="([^"]+)"/gi, (_m, uri: string) => `URI="${toProxyUrl(uri)}"`);
+      }
+      return toProxyUrl(trimmed);
+    })
+    .join('\n');
+}
+
+async function fetchDailymotionHlsUrl(dmId: string): Promise<string | null> {
+  if (!/^[a-zA-Z0-9]+$/.test(dmId)) return null;
+  try {
+    const metaRes = await fetch(`https://www.dailymotion.com/player/metadata/video/${dmId}`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0 Safari/537.36',
+        Referer: 'https://www.dailymotion.com/',
+      },
+      signal: AbortSignal.timeout(6500),
+    });
+    if (!metaRes.ok) return null;
+    const meta = (await metaRes.json()) as {
+      error?: unknown;
+      qualities?: Record<string, Array<{ type?: string; url?: string }>>;
+    };
+    if (meta.error) return null;
+    const autoUrl = meta.qualities?.auto?.[0]?.url;
+    if (autoUrl && /^https:\/\//i.test(autoUrl)) return autoUrl;
+    for (const q of Object.values(meta.qualities ?? {})) {
+      const candidate = q?.find((item) => item?.url && /^https:\/\//i.test(item.url));
+      if (candidate?.url) return candidate.url;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchDailymotionFallbackItems(
   query: string,
   category: string,
   channel: string,
   minSec: number,
   page = 1,
-  limit = 20
+  limit = 20,
+  verifyHls = false
 ) {
   try {
     const dmUrl = `https://api.dailymotion.com/videos?search=${encodeURIComponent(
       query
-    )}&fields=id,title,duration,thumbnail_360_url&sort=relevance&limit=${limit}&page=${page}`;
+    )}&fields=id,title,duration,thumbnail_360_url,allow_embed&sort=relevance&limit=${limit}&page=${page}`;
     const res = await fetch(dmUrl, { signal: AbortSignal.timeout(7000) });
     if (!res.ok) return [];
     const data = (await res.json()) as {
-      list?: Array<{ id?: string; title?: string; duration?: number; thumbnail_360_url?: string }>;
+      list?: Array<{
+        id?: string;
+        title?: string;
+        duration?: number;
+        thumbnail_360_url?: string;
+        allow_embed?: boolean;
+      }>;
     };
-    return (data.list ?? [])
-      .filter(
-        (d) =>
-          typeof d.id === 'string' &&
-          typeof d.title === 'string' &&
-          (d.duration ?? 0) >= minSec &&
-          !BLOCKED_ADULT_RE.test(d.title)
-      )
-      .map((d) => {
-        const id = d.id!;
-        const cleanTitle = sanitizeExternalTitle(d.title!);
-        return {
-          id: `dm-${id}`,
-          title: cleanTitle,
-          year: 'HD',
-          category,
-          duration: formatClockDuration(d.duration ?? 0),
-          channel,
-          servers: [
-            {
-              id: `srv-dm-${id}`,
-              label: 'Server 1 · HD Stream',
-              embedUrl: `https://www.dailymotion.com/embed/video/${encodeURIComponent(
-                id
-              )}?autoplay=0&ui-logo=0&queue-enable=false&sharing-enable=false&ui-start-screen-info=false`,
-              sourceUrl: `https://www.dailymotion.com/video/${encodeURIComponent(id)}`,
-              sourceHost: 'stream-hd',
-              kind: 'iframe' as const,
-              quality: 'HD',
-            },
-          ],
-          downloads: [],
-          posterUrl: d.thumbnail_360_url || undefined,
-          fallbackGradient: 'from-rose-950/60 via-zinc-900 to-zinc-950',
-          description: `${cleanTitle} — Ad-free stream inside OpenFrame.`,
-          addedAt: new Date().toISOString().slice(0, 10),
-          published: true,
-        };
-      });
+    const filtered = (data.list ?? []).filter(
+      (d) =>
+        typeof d.id === 'string' &&
+        typeof d.title === 'string' &&
+        d.allow_embed !== false &&
+        (d.duration ?? 0) >= minSec &&
+        !BLOCKED_ADULT_RE.test(d.title)
+    );
+
+    let readyList = filtered;
+    if (verifyHls && filtered.length > 0) {
+      const checked = await Promise.all(
+        filtered.slice(0, 14).map(async (d) => ({
+          d,
+          ok: Boolean(await fetchDailymotionHlsUrl(d.id!)),
+        }))
+      );
+      readyList = checked.filter((x) => x.ok).map((x) => x.d);
+      if (readyList.length === 0) readyList = filtered.slice(0, 6);
+    }
+
+    return readyList.map((d) => {
+      const id = d.id!;
+      const cleanTitle = sanitizeExternalTitle(d.title!);
+      return {
+        id: `dm-${id}`,
+        title: cleanTitle,
+        year: 'HD',
+        category,
+        duration: formatClockDuration(d.duration ?? 0),
+        channel,
+        servers: [
+          {
+            id: `srv-dm-hls-${id}`,
+            label: 'Direct Stream · No Block',
+            embedUrl: `/api/stream/dm-hls/${encodeURIComponent(id)}.m3u8`,
+            sourceUrl: `https://www.dailymotion.com/video/${encodeURIComponent(id)}`,
+            sourceHost: 'openframe-direct',
+            kind: 'video' as const,
+            quality: 'HD',
+          },
+          {
+            id: `srv-dm-${id}`,
+            label: 'Backup Server · Mirror HD',
+            embedUrl: `https://www.dailymotion.com/embed/video/${encodeURIComponent(
+              id
+            )}?autoplay=0&ui-logo=0&queue-enable=false&sharing-enable=false&ui-start-screen-info=false`,
+            sourceUrl: `https://www.dailymotion.com/video/${encodeURIComponent(id)}`,
+            sourceHost: 'stream-hd',
+            kind: 'iframe' as const,
+            quality: 'HD',
+          },
+        ],
+        downloads: [],
+        posterUrl: d.thumbnail_360_url || undefined,
+        fallbackGradient: 'from-rose-950/60 via-zinc-900 to-zinc-950',
+        description: `${cleanTitle} — Ad-free stream inside OpenFrame.`,
+        addedAt: new Date().toISOString().slice(0, 10),
+        published: true,
+      };
+    });
   } catch {
     return [];
   }
+}
+
+async function fetchMultiQueryDirectHlsItems(
+  queries: string[],
+  category: string,
+  channel: string,
+  minSec: number,
+  page = 1,
+  targetCount = 20
+) {
+  try {
+    const batches = await Promise.all(
+      queries.map(async (q) => {
+        const dmUrl = `https://api.dailymotion.com/videos?search=${encodeURIComponent(
+          q
+        )}&fields=id,title,duration,thumbnail_360_url,allow_embed&sort=relevance&limit=15&page=${page}`;
+        const res = await fetch(dmUrl, { signal: AbortSignal.timeout(7000) });
+        if (!res.ok) return [];
+        const data = (await res.json()) as {
+          list?: Array<{
+            id?: string;
+            title?: string;
+            duration?: number;
+            thumbnail_360_url?: string;
+            allow_embed?: boolean;
+          }>;
+        };
+        return (data.list ?? []).filter(
+          (d) =>
+            typeof d.id === 'string' &&
+            typeof d.title === 'string' &&
+            d.allow_embed !== false &&
+            (d.duration ?? 0) >= minSec &&
+            !BLOCKED_ADULT_RE.test(d.title)
+        );
+      })
+    );
+
+    const dedup = new Map<
+      string,
+      { id: string; title: string; duration: number; thumbnail_360_url?: string }
+    >();
+    for (const list of batches) {
+      for (const d of list) {
+        if (d.id && !dedup.has(d.id)) {
+          dedup.set(d.id, {
+            id: d.id,
+            title: d.title!,
+            duration: d.duration ?? 0,
+            thumbnail_360_url: d.thumbnail_360_url,
+          });
+        }
+      }
+    }
+
+    const candidates = Array.from(dedup.values()).slice(0, Math.min(36, targetCount + 10));
+    const checked = await Promise.all(
+      candidates.map(async (d) => ({
+        d,
+        ok: Boolean(await fetchDailymotionHlsUrl(d.id)),
+      }))
+    );
+
+    const verified = checked.filter((x) => x.ok).map((x) => x.d).slice(0, targetCount);
+    return verified.map((d) => {
+      const cleanTitle = sanitizeExternalTitle(d.title);
+      return {
+        id: `dm-${d.id}`,
+        title: cleanTitle,
+        year: 'HD',
+        category,
+        duration: formatClockDuration(d.duration),
+        channel,
+        servers: [
+          {
+            id: `srv-dm-hls-${d.id}`,
+            label: 'Direct Stream · No Block',
+            embedUrl: `/api/stream/dm-hls/${encodeURIComponent(d.id)}.m3u8`,
+            sourceUrl: `https://www.dailymotion.com/video/${encodeURIComponent(d.id)}`,
+            sourceHost: 'openframe-direct',
+            kind: 'video' as const,
+            quality: 'HD',
+          },
+          {
+            id: `srv-dm-${d.id}`,
+            label: 'Backup Server · Mirror HD',
+            embedUrl: `https://www.dailymotion.com/embed/video/${encodeURIComponent(
+              d.id
+            )}?autoplay=0&ui-logo=0&queue-enable=false&sharing-enable=false&ui-start-screen-info=false`,
+            sourceUrl: `https://www.dailymotion.com/video/${encodeURIComponent(d.id)}`,
+            sourceHost: 'stream-hd',
+            kind: 'iframe' as const,
+            quality: 'HD',
+          },
+        ],
+        downloads: [],
+        posterUrl: d.thumbnail_360_url || undefined,
+        fallbackGradient: 'from-rose-950/60 via-zinc-900 to-zinc-950',
+        description: `${cleanTitle} — Direct zero-iframe stream inside OpenFrame.`,
+        addedAt: new Date().toISOString().slice(0, 10),
+        published: true,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+interface WorldTvIndexedChannel {
+  channelId: string;
+  name: string;
+  country: string;
+  categories: string[];
+  languages: string[];
+  streamUrl: string;
+  quality?: string;
+  logoUrl?: string;
+  score: number;
+}
+
+let worldTvIndexCache: { expiresAt: number; channels: WorldTvIndexedChannel[] } | null = null;
+let worldTvIndexPromise: Promise<WorldTvIndexedChannel[]> | null = null;
+
+async function getWorldTvCatalog(): Promise<WorldTvIndexedChannel[]> {
+  if (worldTvIndexCache && worldTvIndexCache.expiresAt > Date.now()) {
+    return worldTvIndexCache.channels;
+  }
+  if (!worldTvIndexPromise) {
+    worldTvIndexPromise = (async () => {
+      const [channelsRes, streamsRes, logosRes] = await Promise.all([
+        fetch('https://iptv-org.github.io/api/channels.json', { signal: AbortSignal.timeout(12000) }),
+        fetch('https://iptv-org.github.io/api/streams.json', { signal: AbortSignal.timeout(12000) }),
+        fetch('https://iptv-org.github.io/api/logos.json', { signal: AbortSignal.timeout(12000) }).catch(() => null),
+      ]);
+      if (!channelsRes.ok || !streamsRes.ok) {
+        return worldTvIndexCache?.channels ?? [];
+      }
+
+      const channels = (await channelsRes.json()) as Array<{
+        id?: string;
+        name?: string;
+        country?: string;
+        categories?: string[];
+        languages?: string[];
+        is_nsfw?: boolean;
+        closed?: string | null;
+      }>;
+      const streams = (await streamsRes.json()) as Array<{
+        channel?: string | null;
+        url?: string;
+        quality?: string | null;
+      }>;
+      const logos =
+        logosRes && logosRes.ok
+          ? ((await logosRes.json()) as Array<{ channel?: string; url?: string }>)
+          : [];
+
+      const logoMap = new Map<string, string>();
+      for (const l of logos) {
+        if (l.channel && l.url && /^https:\/\//i.test(l.url) && !logoMap.has(l.channel)) {
+          logoMap.set(l.channel, l.url);
+        }
+      }
+
+      const streamByChannel = new Map<string, { url: string; quality?: string }>();
+      for (const s of streams) {
+        if (!s.channel || !s.url) continue;
+        if (!/^https?:\/\/.+\.m3u8/i.test(s.url) && !/^https?:\/\//i.test(s.url)) continue;
+        if (/localhost|\.local|\.internal/i.test(s.url)) continue;
+        const existing = streamByChannel.get(s.channel);
+        const isHttps = s.url.startsWith('https://');
+        if (!existing || (!existing.url.startsWith('https://') && isHttps)) {
+          streamByChannel.set(s.channel, {
+            url: s.url,
+            quality: s.quality || undefined,
+          });
+        }
+      }
+
+      const priorityLangs = new Set(['hin', 'bho', 'pan', 'ben', 'tam', 'tel', 'mar', 'guj', 'eng']);
+      const priorityCats = new Set(['movies', 'entertainment', 'music', 'sports', 'news', 'comedy', 'kids', 'animation']);
+
+      const indexed: WorldTvIndexedChannel[] = [];
+      for (const ch of channels) {
+        if (!ch.id || !ch.name || ch.is_nsfw || ch.closed) continue;
+        const cats = Array.isArray(ch.categories) ? ch.categories.map((c) => c.toLowerCase()) : [];
+        if (cats.some((c) => c === 'xxx' || c === 'adult' || c === 'erotic')) continue;
+        if (BLOCKED_ADULT_RE.test(ch.name)) continue;
+
+        const stream = streamByChannel.get(ch.id);
+        if (!stream) continue;
+
+        const langs = Array.isArray(ch.languages) ? ch.languages.map((l) => l.toLowerCase()) : [];
+        const country = (ch.country || '').toUpperCase();
+        const logoUrl = logoMap.get(ch.id);
+
+        let score = 0;
+        if (country === 'IN') score += 100;
+        else if (country === 'US' || country === 'GB' || country === 'CA') score += 35;
+        if (langs.some((l) => l === 'hin' || l === 'bho')) score += 80;
+        else if (langs.some((l) => priorityLangs.has(l))) score += 30;
+        if (cats.some((c) => priorityCats.has(c))) score += 25;
+        if (stream.url.startsWith('https://')) score += 20;
+        if (logoUrl) score += 10;
+
+        indexed.push({
+          channelId: ch.id,
+          name: ch.name.trim(),
+          country,
+          categories: cats,
+          languages: langs,
+          streamUrl: stream.url,
+          quality: stream.quality,
+          logoUrl,
+          score,
+        });
+      }
+
+      indexed.sort((a, b) => b.score - a.score);
+      worldTvIndexCache = {
+        expiresAt: Date.now() + 30 * 60 * 1000,
+        channels: indexed,
+      };
+      return indexed;
+    })().finally(() => {
+      worldTvIndexPromise = null;
+    });
+  }
+  return worldTvIndexPromise;
+}
+
+async function probeWorldTvStream(streamUrl: string): Promise<boolean> {
+  try {
+    const res = await safeExternalFetch(streamUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0 Safari/537.36',
+      },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return false;
+    const text = (await res.text()).slice(0, 1200);
+    return text.includes('#EXTM3U');
+  } catch {
+    return false;
+  }
+}
+
+function mapWorldTvCategoryToOpenFrame(cats: string[]):
+  | 'Live Cricket'
+  | 'Live News'
+  | 'TV Shows'
+  | 'Hindi Dub'
+  | 'Hindi Songs'
+  | 'Animation' {
+  if (cats.includes('news') || cats.includes('business')) return 'Live News';
+  if (cats.includes('sports')) return 'Live Cricket';
+  if (cats.includes('music')) return 'Hindi Songs';
+  if (cats.includes('kids') || cats.includes('animation')) return 'Animation';
+  if (cats.includes('movies')) return 'Hindi Dub';
+  return 'TV Shows';
+}
+
+async function fetchVerifiedWorldTvItems(
+  cat: string,
+  userQuery = '',
+  page = 1,
+  limit = 20
+) {
+  const catalog = await getWorldTvCatalog();
+  const qLower = userQuery.trim().toLowerCase();
+  const cLower = cat.trim().toLowerCase();
+
+  const matching = catalog.filter((ch) => {
+    if (qLower) {
+      const hay = `${ch.name} ${ch.country} ${ch.categories.join(' ')} ${ch.languages.join(' ')}`.toLowerCase();
+      if (!hay.includes(qLower)) return false;
+    }
+    if (cLower === 'all') {
+      return ch.categories.some((c) =>
+        ['movies', 'entertainment', 'music', 'sports', 'news', 'comedy', 'kids', 'animation', 'series'].includes(c)
+      );
+    }
+    if (cLower === 'movies') return ch.categories.includes('movies');
+    if (cLower === 'entertainment') {
+      return ch.categories.some((c) => ['entertainment', 'series', 'general', 'family', 'classic'].includes(c));
+    }
+    if (cLower === 'music') return ch.categories.includes('music');
+    if (cLower === 'sports') return ch.categories.includes('sports');
+    if (cLower === 'news') return ch.categories.some((c) => c === 'news' || c === 'business');
+    if (cLower === 'comedy') return ch.categories.includes('comedy') || /comedy|laugh|mast/i.test(ch.name);
+    if (cLower === 'kids') return ch.categories.some((c) => c === 'kids' || c === 'animation');
+    return true;
+  });
+
+  const batchWindow = Math.max(limit * 2, 34);
+  const startIdx = (page - 1) * batchWindow;
+  const slice = matching.slice(startIdx, startIdx + batchWindow);
+
+  const probed = await Promise.all(
+    slice.map(async (ch) => ({
+      ch,
+      ok: await probeWorldTvStream(ch.streamUrl),
+    }))
+  );
+
+  const verified = probed.filter((p) => p.ok).map((p) => p.ch).slice(0, limit);
+  const items = verified.map((ch) => {
+    const safeId = ch.channelId.replace(/[^a-zA-Z0-9_-]/g, '-');
+    const cleanName = sanitizeExternalTitle(ch.name);
+    const mappedCat = mapWorldTvCategoryToOpenFrame(ch.categories);
+    const countryLabel = ch.country === 'IN' ? 'INDIA LIVE TV' : `${ch.country || 'WORLD'} LIVE TV`;
+    return {
+      id: `worldtv-${safeId}`,
+      title: `${cleanName} · Live 24x7 TV`,
+      year: countryLabel,
+      category: mappedCat,
+      duration: 'LIVE',
+      channel: 'OpenFrame Live TV',
+      servers: [
+        {
+          id: `srv-worldtv-${safeId}`,
+          label: 'Direct Live TV · No Iframe',
+          embedUrl: `/api/stream/proxy?url=${encodeURIComponent(ch.streamUrl)}`,
+          sourceUrl: ch.streamUrl,
+          sourceHost: 'openframe-direct',
+          kind: 'video' as const,
+          quality: ch.quality || 'LIVE',
+        },
+      ],
+      downloads: [],
+      posterUrl: ch.logoUrl,
+      fallbackGradient:
+        mappedCat === 'Live Cricket'
+          ? 'from-emerald-950/70 via-zinc-900 to-zinc-950'
+          : mappedCat === 'Live News'
+          ? 'from-rose-950/70 via-zinc-900 to-zinc-950'
+          : mappedCat === 'Hindi Songs'
+          ? 'from-amber-950/70 via-zinc-900 to-zinc-950'
+          : 'from-indigo-950/70 via-zinc-900 to-zinc-950',
+      description: `${cleanName} free-to-air live television channel streaming directly in OpenFrame without YouTube or iframes.`,
+      addedAt: new Date().toISOString().slice(0, 10),
+      published: true,
+    };
+  });
+
+  return {
+    items,
+    totalMatches: matching.length,
+    hasMore: startIdx + batchWindow < matching.length && items.length > 0 && page < 15,
+  };
+}
+
+async function fetchOpenTubeDirectItems(
+  query: string,
+  category: string,
+  channel: string,
+  minSec = 300,
+  limit = 6
+) {
+  try {
+    const sepiaRes = await fetch(
+      `https://sepiasearch.org/api/v1/search/videos?search=${encodeURIComponent(
+        query
+      )}&count=${Math.min(12, limit + 4)}&nsfw=false&durationMin=${minSec}&sort=-views`,
+      { signal: AbortSignal.timeout(6000) }
+    );
+    if (!sepiaRes.ok) return [];
+    const data = (await sepiaRes.json()) as {
+      data?: Array<{
+        uuid?: string;
+        name?: string;
+        description?: string;
+        duration?: number;
+        publishedAt?: string;
+        previewPath?: string;
+        thumbnailPath?: string;
+        embedPath?: string;
+        account?: { host?: string };
+      }>;
+    };
+    const candidates = (data.data ?? []).filter(
+      (v) =>
+        v.uuid &&
+        v.name &&
+        v.account?.host &&
+        !BLOCKED_ADULT_RE.test(v.name) &&
+        /^[a-z0-9.-]+$/i.test(v.account.host)
+    );
+    const enriched = await Promise.all(
+      candidates.slice(0, limit).map(async (v) => {
+        const host = v.account!.host!;
+        const uuid = v.uuid!;
+        const info = await fetchPeerTubeMetadataAndDirectStreams(host, uuid).catch(() => null);
+        if (!info || info.directServers.length === 0) return null;
+        const cleanTitle = sanitizeExternalTitle(v.name!);
+        const thumb = v.previewPath || v.thumbnailPath || '';
+        const posterUrl = thumb
+          ? `https://${host}${thumb.startsWith('/') ? '' : '/'}${thumb}`
+          : info.posterUrl;
+        return {
+          id: `pt-${uuid}`,
+          title: cleanTitle,
+          year: typeof v.publishedAt === 'string' && /^\d{4}/.test(v.publishedAt) ? v.publishedAt.slice(0, 4) : 'OpenTube',
+          category,
+          duration: formatClockDuration(v.duration ?? 0),
+          channel,
+          servers: info.directServers.slice(0, 2),
+          downloads: [],
+          posterUrl,
+          fallbackGradient: 'from-emerald-950/60 via-zinc-900 to-zinc-950',
+          description: `${cleanTitle} — Direct OpenTube stream (No Iframe).`,
+          addedAt: new Date().toISOString().slice(0, 10),
+          published: true,
+        };
+      })
+    );
+    return enriched.filter((x): x is NonNullable<typeof x> => x !== null);
+  } catch {
+    return [];
+  }
+}
+
+function getCategoryFallbackDirectQuery(category: string, title = ''): string {
+  const lower = `${category} ${title}`.toLowerCase();
+  if (/bigg?\s*boss/i.test(lower)) return 'bigg boss hindi episode';
+  if (/kapil|gulati|tkss/i.test(lower)) return 'kapil sharma show comedy';
+  if (/\bcid\b|crime\s*patrol/i.test(lower)) return 'cid crime patrol hindi episode';
+  if (/taarak\s*mehta/i.test(lower)) return 'taarak mehta ka ooltah chashmah';
+  if (lower.includes('tv')) return 'kapil sharma bigg boss hindi full';
+  if (lower.includes('song') || lower.includes('bhojpuri')) {
+    return lower.includes('bhojpuri') ? 'bhojpuri hit video song' : 'hindi hit video song';
+  }
+  if (lower.includes('sci-fi') || lower.includes('hollywood')) {
+    return 'hollywood hindi dubbed full movie';
+  }
+  if (lower.includes('series')) return 'hindi web series episode';
+  if (lower.includes('anim')) return 'hindi dubbed anime cartoon movie';
+  return 'hindi dubbed full movie';
 }
 
 async function verifyEmbeddableCandidates(candidates: YoutubeCandidate[]) {
@@ -1346,7 +1865,7 @@ async function startServer() {
         ? 'OpenFrame Anime'
         : 'OpenFrame Cinema';
 
-    const cacheKey = `movies:${cat}:${page}:${userQuery.toLowerCase()}`;
+    const cacheKey = `movies2:${cat}:${page}:${userQuery.toLowerCase()}`;
     const cached = ytSearchCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       res.json({ ...cached.payload, cached: true });
@@ -1354,9 +1873,32 @@ async function startServer() {
     }
 
     try {
-      const rawBatches = await Promise.all(
-        queries.map((q) => fetchYoutubeQueryCandidates(q, minDurationSec))
-      );
+      const dmQuery =
+        userQuery ||
+        (cat === 'south'
+          ? 'south indian hindi dubbed full movie'
+          : cat === 'hollywood'
+          ? 'hollywood hindi dubbed full movie'
+          : cat === 'bollywood'
+          ? 'bollywood full movie'
+          : cat === 'webseries'
+          ? 'hindi web series full episode'
+          : cat === 'anime'
+          ? 'hindi dubbed anime full movie'
+          : 'hindi dubbed full movie');
+
+      const [rawBatches, dmDirectItems] = await Promise.all([
+        Promise.all(queries.map((q) => fetchYoutubeQueryCandidates(q, minDurationSec))),
+        fetchDailymotionFallbackItems(
+          dmQuery,
+          mappedCategory,
+          mappedChannel,
+          Math.min(600, minDurationSec),
+          page,
+          14,
+          true
+        ).catch(() => []),
+      ]);
 
       const dedup = new Map<string, YoutubeCandidate>();
       for (const batch of rawBatches) {
@@ -1366,12 +1908,14 @@ async function startServer() {
       }
 
       const verifiedCandidates = await verifyEmbeddableCandidates(
-        Array.from(dedup.values()).slice(0, 42)
+        Array.from(dedup.values()).slice(0, 36)
       );
 
-      const items = verifiedCandidates.map((c) => {
+      const dmBackupPool = dmDirectItems.map((d) => d.servers[0]).filter(Boolean);
+      const ytItems = verifiedCandidates.map((c, idx) => {
         const yearMatch = c.title.match(/\b(19\d\d|20[0-2]\d)\b/);
         const year = yearMatch?.[1] ?? 'HD';
+        const fallbackDirect = dmBackupPool.length > 0 ? dmBackupPool[idx % dmBackupPool.length] : null;
         return {
           id: `yt-${c.videoId}`,
           title: c.title,
@@ -1389,6 +1933,15 @@ async function startServer() {
               kind: 'iframe' as const,
               quality: 'HD',
             },
+            ...(fallbackDirect
+              ? [
+                  {
+                    ...fallbackDirect,
+                    id: `srv-dm-bkp-${c.videoId}`,
+                    label: 'Direct Stream · No Block',
+                  },
+                ]
+              : []),
           ],
           downloads: [],
           posterUrl: `https://i.ytimg.com/vi/${c.videoId}/hqdefault.jpg`,
@@ -1400,16 +1953,9 @@ async function startServer() {
       });
 
       const finalItems =
-        items.length > 0
-          ? items
-          : await fetchDailymotionFallbackItems(
-              queries[0] || 'hindi dubbed full movie',
-              mappedCategory,
-              mappedChannel,
-              minDurationSec,
-              page,
-              24
-            );
+        dmDirectItems.length > 0
+          ? [...dmDirectItems.slice(0, 8), ...ytItems.slice(0, 12), ...dmDirectItems.slice(8), ...ytItems.slice(12)]
+          : ytItems;
 
       const payload = { items: finalItems, page, hasMore: finalItems.length > 0 && page < 15 };
       ytSearchCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, payload });
@@ -1419,7 +1965,7 @@ async function startServer() {
     }
   });
 
-  // Live & Full-Episode Indian TV Shows Hub (Bigg Boss, Kapil Comedy Live & Shows, CID, Crime Patrol, Taarak Mehta, Reality & Serials)
+  // Live & Full-Episode Indian TV Shows Hub (100% Zero-Iframe Direct HLS for Bigg Boss & Reality + Kapil, CID, Comedy)
   app.get('/api/tv-shows', async (req: Request, res: Response) => {
     const userQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const cat = typeof req.query.cat === 'string' ? req.query.cat.trim().toLowerCase() : 'all';
@@ -1429,51 +1975,70 @@ async function startServer() {
       string,
       {
         liveOnly?: boolean;
+        excludeYoutube?: boolean;
         minSec: number;
         titleMustMatch?: RegExp;
+        dmQueries: string[];
         queries: string[][];
       }
     > = {
       all: {
         minSec: 900,
+        dmQueries: [
+          'bigg boss hindi full episode',
+          'bigg boss weekend ka vaar',
+          'kapil sharma show full episode',
+          'cid full episode hindi',
+          'khatron ke khiladi full episode',
+          'taarak mehta ka ooltah chashmah',
+        ],
         queries: [
           [
-            'Bigg Boss Full Episode Colors TV',
             'The Kapil Sharma Show Full Episode SET India',
             'CID Full Episode Sony TV',
-          ],
-          [
             'Taarak Mehta Ka Ooltah Chashmah Full Episode',
-            'Crime Patrol Full Episode Sony TV',
-            'Khatron Ke Khiladi Full Episode Colors TV',
           ],
           [
+            'Crime Patrol Full Episode Sony TV',
             'Indian Idol Dance Plus Full Episode Hindi',
             'Kaun Banega Crorepati KBC Full Episode Hindi',
-            'Hindi TV Serial Full Episode Official Drama',
           ],
         ],
       },
       live: {
         liveOnly: true,
         minSec: 0,
-        titleMustMatch: /kapil|comedy|tkss|gulati|krushna|kiku|bigg\s*boss|cid|taarak|show|live/i,
+        titleMustMatch: /kapil|comedy|tkss|gulati|krushna|kiku|cid|taarak|show|live/i,
+        dmQueries: ['kapil sharma show comedy', 'comedy nights kapil full', 'taarak mehta comedy'],
         queries: [
           ['The Kapil Sharma Show live comedy nonstop', 'Kapil Sharma Comedy Live Hindi'],
           ['Hindi Comedy Show Live Nonstop Full'],
         ],
       },
       biggboss: {
-        minSec: 600,
-        titleMustMatch: /bigg?\s*boss|weekend\s*ka\s*vaar|salman\s*khan/i,
-        queries: [
-          ['Bigg Boss Full Episode Colors TV', 'Bigg Boss Weekend Ka Vaar Full Episode'],
-          ['Bigg Boss Hindi Full Episode Salman Khan', 'Bigg Boss Finale Episode Highlights'],
+        excludeYoutube: true,
+        minSec: 300,
+        dmQueries: [
+          'bigg boss 18 full episode',
+          'bigg boss 17 full episode',
+          'bigg boss 16 full episode',
+          'bigg boss 13 full episode',
+          'bigg boss weekend ka vaar',
+          'bigg boss hindi episode',
+          'bigg boss 11 episode',
+          'bigg boss 10 episode',
         ],
+        queries: [],
       },
       kapil: {
         minSec: 600,
         titleMustMatch: /kapil|gulati|tkss|sapna|comedy\s*circus|sunil\s*grover/i,
+        dmQueries: [
+          'kapil sharma show full episode',
+          'comedy nights with kapil',
+          'the kapil sharma show comedy',
+          'dr mashoor gulati kapil sharma',
+        ],
         queries: [
           ['The Kapil Sharma Show Full Episode SET India', 'Dr Mashoor Gulati Kapil Sharma Comedy Full'],
           ['Kapil Sharma Sunil Grover Comedy Show Full Episode', 'Best of Comedy Circus Kapil Sharma Full'],
@@ -1482,6 +2047,12 @@ async function startServer() {
       cid: {
         minSec: 900,
         titleMustMatch: /\bcid\b|crime\s*patrol|savdhaan|pradyuman|daya|salunkhe/i,
+        dmQueries: [
+          'cid hindi full episode',
+          'crime patrol hindi full episode',
+          'cid new episode sony',
+          'savdhaan india full episode',
+        ],
         queries: [
           ['CID Full Episode Sony TV', 'Crime Patrol Full Episode Sony TV'],
           ['CID Season 2 Full Episode Mystery', 'Crime Patrol Satark Full Episode Hindi'],
@@ -1489,20 +2060,36 @@ async function startServer() {
       },
       comedy: {
         minSec: 600,
+        dmQueries: [
+          'taarak mehta ka ooltah chashmah',
+          'bhabiji ghar par hain full episode',
+          'kapil sharma comedy full',
+        ],
         queries: [
           ['Taarak Mehta Ka Ooltah Chashmah Full Episode', 'Bhabiji Ghar Par Hain Full Episode'],
           ['The Kapil Sharma Show Best Comedy Full Episode', 'Sarabhai vs Sarabhai Comedy Show Full'],
         ],
       },
       reality: {
-        minSec: 900,
-        queries: [
-          ['Khatron Ke Khiladi Full Episode Colors TV', 'Indian Idol Full Episode Hindi'],
-          ['Roadies Splitsvilla Full Episode MTV', 'Kaun Banega Crorepati Full Episode'],
+        excludeYoutube: true,
+        minSec: 300,
+        dmQueries: [
+          'khatron ke khiladi full episode',
+          'bigg boss 18 full episode',
+          'roadies full episode hindi',
+          'splitsvilla full episode',
+          'indian idol full episode',
+          'bigg boss weekend ka vaar',
         ],
+        queries: [],
       },
       serials: {
         minSec: 900,
+        dmQueries: [
+          'anupama hindi serial full episode',
+          'yeh rishta kya kehlata hai full episode',
+          'hindi serial full episode',
+        ],
         queries: [
           ['Hindi TV Serial Full Episode Official Drama', 'Dangal TV Hindi Serial Full Episode'],
           ['Anupama Yeh Rishta Hindi Serial Episode', 'Romantic Family Hindi TV Show Full Episode'],
@@ -1511,11 +2098,15 @@ async function startServer() {
     };
 
     const spec = tvSpecs[cat] ?? tvSpecs.all;
-    const queries = userQuery
+    const isColorsGeoBlockedQuery =
+      Boolean(spec.excludeYoutube) || /bigg?\s*boss|khatron|splitsvilla|roadies|colors\s*tv/i.test(userQuery);
+    const queries = isColorsGeoBlockedQuery
+      ? []
+      : userQuery
       ? [`${userQuery} Hindi TV Show Full Episode`]
-      : spec.queries[(page - 1) % spec.queries.length];
+      : spec.queries[(page - 1) % Math.max(1, spec.queries.length)] ?? [];
 
-    const cacheKey = `tvshows:${cat}:${page}:${userQuery.toLowerCase()}`;
+    const cacheKey = `tvshows3:${cat}:${page}:${userQuery.toLowerCase()}`;
     const cached = ytSearchCache.get(cacheKey);
     res.setHeader('Cache-Control', 'public, max-age=240');
     if (cached && cached.expiresAt > Date.now()) {
@@ -1534,26 +2125,60 @@ async function startServer() {
         ];
       }
 
-      const rawBatches = await Promise.all(
-        queries.map((q) =>
-          fetchYoutubeQueryCandidates(q, spec.minSec, {
-            liveOnly: Boolean(spec.liveOnly),
-            allowAnyDuration: Boolean(spec.liveOnly),
-          })
-        )
-      );
+      const dmQueryList = userQuery
+        ? [userQuery, `${userQuery} full episode`, `${userQuery} hindi`]
+        : spec.dmQueries;
+
+      const [rawBatches, dmItems, ptDirectItems] = await Promise.all([
+        queries.length > 0
+          ? Promise.all(
+              queries.map((q) =>
+                fetchYoutubeQueryCandidates(q, spec.minSec, {
+                  liveOnly: Boolean(spec.liveOnly),
+                  allowAnyDuration: Boolean(spec.liveOnly),
+                })
+              )
+            )
+          : Promise.resolve([]),
+        fetchMultiQueryDirectHlsItems(
+          dmQueryList,
+          'TV Shows',
+          'OpenFrame TV',
+          spec.liveOnly ? 180 : 300,
+          page,
+          isColorsGeoBlockedQuery ? 24 : 18
+        ),
+        fetchOpenTubeDirectItems(
+          userQuery || (cat === 'biggboss' ? 'bigg boss hindi' : 'indian comedy tv show'),
+          'TV Shows',
+          'OpenFrame TV',
+          300,
+          4
+        ),
+      ]);
 
       const dedup = new Map<string, YoutubeCandidate>();
-      for (const batch of [...liveBatches, ...rawBatches]) {
-        for (const c of batch) {
-          if (spec.titleMustMatch && !userQuery && !spec.titleMustMatch.test(c.title)) continue;
-          if (!dedup.has(c.videoId)) dedup.set(c.videoId, c);
+      if (!isColorsGeoBlockedQuery) {
+        for (const batch of [...liveBatches, ...rawBatches]) {
+          for (const c of batch) {
+            if (/bigg?\s*boss|khatron\s*ke\s*khiladi|colors\s*tv|splitsvilla|roadies/i.test(c.title)) {
+              continue;
+            }
+            if (spec.titleMustMatch && !userQuery && !spec.titleMustMatch.test(c.title)) continue;
+            if (!dedup.has(c.videoId)) dedup.set(c.videoId, c);
+          }
         }
       }
 
-      const verified = await verifyEmbeddableCandidates(Array.from(dedup.values()).slice(0, 36));
-      const items = verified.map((c) => {
+      const dmBackupPool = dmItems.map((d) => d.servers[0]).filter(Boolean);
+      const verified =
+        dedup.size > 0
+          ? await verifyEmbeddableCandidates(Array.from(dedup.values()).slice(0, 24))
+          : [];
+
+      const items = verified.map((c, idx) => {
         const yearMatch = c.title.match(/\b(19\d\d|20[0-2]\d)\b/);
+        const fallbackDirect = dmBackupPool.length > 0 ? dmBackupPool[idx % dmBackupPool.length] : null;
         return {
           id: `yt-tv-${c.videoId}`,
           title: c.title,
@@ -1571,6 +2196,15 @@ async function startServer() {
               kind: 'iframe' as const,
               quality: c.isLive ? 'LIVE' : 'HD',
             },
+            ...(fallbackDirect
+              ? [
+                  {
+                    ...fallbackDirect,
+                    id: `srv-dm-tvbkp-${c.videoId}`,
+                    label: 'Direct Stream · No Block',
+                  },
+                ]
+              : []),
           ],
           downloads: [],
           posterUrl: `https://i.ytimg.com/vi/${c.videoId}/hqdefault.jpg`,
@@ -1581,17 +2215,12 @@ async function startServer() {
         };
       });
 
-      const finalItems =
-        items.length > 0
-          ? items
-          : await fetchDailymotionFallbackItems(
-              queries[0] || 'bigg boss kapil sharma cid full episode',
-              'TV Shows',
-              'OpenFrame TV',
-              spec.liveOnly ? 120 : 600,
-              page,
-              24
-            );
+      const directFirst = [...dmItems, ...ptDirectItems];
+      const finalItems = isColorsGeoBlockedQuery
+        ? directFirst
+        : spec.liveOnly && items.length > 0
+        ? [...items.slice(0, 6), ...directFirst, ...items.slice(6)]
+        : [...directFirst, ...items];
 
       const payload = { items: finalItems, page, hasMore: finalItems.length > 0 && page < 15 };
       ytSearchCache.set(cacheKey, { expiresAt: Date.now() + 8 * 60 * 1000, payload });
@@ -1601,9 +2230,37 @@ async function startServer() {
     }
   });
 
+  // Free-to-Air Global & Indian Live TV Hub (100% Zero-Iframe Direct HLS via IPTV-org Verified Streams)
+  app.get('/api/world-tv', async (req: Request, res: Response) => {
+    const userQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const cat = typeof req.query.cat === 'string' ? req.query.cat.trim().toLowerCase() : 'all';
+    const page = Math.max(1, Math.min(15, Number(req.query.page) || 1));
+
+    const cacheKey = `worldtv:${cat}:${page}:${userQuery.toLowerCase()}`;
+    const cached = ytSearchCache.get(cacheKey);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({ ...cached.payload, cached: true });
+      return;
+    }
+
+    try {
+      const result = await fetchVerifiedWorldTvItems(cat, userQuery, page, 24);
+      const payload = {
+        items: result.items,
+        page,
+        hasMore: result.hasMore,
+      };
+      ytSearchCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, payload });
+      res.json({ ...payload, totalMatches: result.totalMatches, cached: false });
+    } catch (err) {
+      res.status(502).json({ error: getErrorMessage(err) });
+    }
+  });
+
   // Curated OTT Genre Shelves (Web Series, TV Shows, Crime Thrillers, Hollywood Sci-Fi, Anime & Family)
   app.get('/api/ott-shelves', async (_req: Request, res: Response) => {
-    const cacheKey = 'ott:shelves:v2';
+    const cacheKey = 'ott:shelves:v5';
     const cached = ottShelvesCache.get(cacheKey);
     res.setHeader('Cache-Control', 'public, max-age=300');
     if (cached && cached.expiresAt > Date.now()) {
@@ -1617,10 +2274,12 @@ async function startServer() {
         category: 'TV Shows' as const,
         channel: 'OpenFrame TV',
         minSec: 15 * 60,
+        dmQuery: 'kapil sharma cid bigg boss hindi',
+        dmMinSec: 300,
         queries: [
-          'Bigg Boss Full Episode Colors TV',
-          'The Kapil Sharma Show Full Episode SET India',
-          'CID Full Episode Sony TV',
+          'The Kapil Sharma Show Full Episode',
+          'CID Full Episode Hindi',
+          'Taarak Mehta Ka Ooltah Chashmah Full Episode',
         ],
       },
       {
@@ -1628,6 +2287,8 @@ async function startServer() {
         category: 'Series' as const,
         channel: 'OpenFrame Series',
         minSec: 20 * 60,
+        dmQuery: 'hindi web series episode',
+        dmMinSec: 420,
         queries: [
           'TVF Kota Factory Aspirants Panchayat Hindi Web Series Full Episodes',
           'Asur Apharan Hindi Web Series Full Episodes Official',
@@ -1638,6 +2299,8 @@ async function startServer() {
         category: 'Hindi Dub' as const,
         channel: 'OpenFrame Cinema',
         minSec: 40 * 60,
+        dmQuery: 'south indian hindi dubbed full movie',
+        dmMinSec: 600,
         queries: [
           'South Suspense Crime Thriller Hindi Dubbed Full Movie',
           'Mystery Psychological Thriller Hindi Dubbed Full Movie',
@@ -1648,6 +2311,8 @@ async function startServer() {
         category: 'Sci-Fi' as const,
         channel: 'OpenFrame Cinema',
         minSec: 40 * 60,
+        dmQuery: 'hollywood hindi dubbed full movie',
+        dmMinSec: 600,
         queries: [
           'Sci Fi Hollywood Hindi Dubbed Full Movie',
           'Hollywood Action Adventure Hindi Dubbed Full Movie',
@@ -1658,6 +2323,8 @@ async function startServer() {
         category: 'Animation' as const,
         channel: 'OpenFrame Anime',
         minSec: 40 * 60,
+        dmQuery: 'hindi dubbed anime cartoon movie',
+        dmMinSec: 300,
         queries: [
           'Hindi Dubbed Anime Full Movie Official',
           'Animated Family Adventure Full Movie Hindi Dubbed',
@@ -1666,51 +2333,89 @@ async function startServer() {
     ];
 
     try {
-      const resolved = await Promise.all(
-        shelfSpecs.map(async (spec) => {
-          const batches = await Promise.all(
-            spec.queries.map((q) => fetchYoutubeQueryCandidates(q, spec.minSec))
-          );
-          const dedup = new Map<string, YoutubeCandidate>();
-          for (const batch of batches) {
-            for (const c of batch) {
-              if (!dedup.has(c.videoId)) dedup.set(c.videoId, c);
+      const [resolved, worldLiveTvRes, bbDirectShelf] = await Promise.all([
+        Promise.all(
+          shelfSpecs.map(async (spec) => {
+            const [batches, dmItems] = await Promise.all([
+              Promise.all(spec.queries.map((q) => fetchYoutubeQueryCandidates(q, spec.minSec))),
+              fetchDailymotionFallbackItems(
+                spec.dmQuery,
+                spec.category,
+                spec.channel,
+                spec.dmMinSec,
+                1,
+                10,
+                true
+              ).catch(() => []),
+            ]);
+            const dedup = new Map<string, YoutubeCandidate>();
+            for (const batch of batches) {
+              for (const c of batch) {
+                if (/bigg?\s*boss|khatron\s*ke\s*khiladi|colors\s*tv|splitsvilla|roadies/i.test(c.title)) {
+                  continue;
+                }
+                if (!dedup.has(c.videoId)) dedup.set(c.videoId, c);
+              }
             }
-          }
-          const verified = await verifyEmbeddableCandidates(Array.from(dedup.values()).slice(0, 14));
-          const items = verified.map((c) => {
-            const yearMatch = c.title.match(/\b(19\d\d|20[0-2]\d)\b/);
-            return {
-              id: `yt-${c.videoId}`,
-              title: c.title,
-              year: yearMatch?.[1] ?? 'HD',
-              category: spec.category,
-              duration: c.durationLabel,
-              channel: spec.channel,
-              servers: [
-                {
-                  id: `srv-yt-${c.videoId}`,
-                  label: 'Server 1 · HD Stream',
-                  embedUrl: `https://www.youtube-nocookie.com/embed/${c.videoId}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1`,
-                  sourceUrl: `https://www.youtube.com/watch?v=${c.videoId}`,
-                  sourceHost: 'stream-hd',
-                  kind: 'iframe' as const,
-                  quality: 'HD',
-                },
-              ],
-              downloads: [],
-              posterUrl: `https://i.ytimg.com/vi/${c.videoId}/hqdefault.jpg`,
-              fallbackGradient: 'from-rose-950/60 via-zinc-900 to-zinc-950',
-              description: `${c.title} — ${spec.category} stream in OpenFrame.`,
-              addedAt: new Date().toISOString().slice(0, 10),
-              published: true,
-            };
-          });
-          return [spec.key, items] as const;
-        })
-      );
+            const dmBackupPool = dmItems.map((d) => d.servers[0]).filter(Boolean);
+            const verified = await verifyEmbeddableCandidates(Array.from(dedup.values()).slice(0, 12));
+            const ytItems = verified.map((c, idx) => {
+              const yearMatch = c.title.match(/\b(19\d\d|20[0-2]\d)\b/);
+              const fallbackDirect = dmBackupPool.length > 0 ? dmBackupPool[idx % dmBackupPool.length] : null;
+              return {
+                id: `yt-${c.videoId}`,
+                title: c.title,
+                year: yearMatch?.[1] ?? 'HD',
+                category: spec.category,
+                duration: c.durationLabel,
+                channel: spec.channel,
+                servers: [
+                  {
+                    id: `srv-yt-${c.videoId}`,
+                    label: 'Server 1 · HD Stream',
+                    embedUrl: `https://www.youtube-nocookie.com/embed/${c.videoId}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1`,
+                    sourceUrl: `https://www.youtube.com/watch?v=${c.videoId}`,
+                    sourceHost: 'stream-hd',
+                    kind: 'iframe' as const,
+                    quality: 'HD',
+                  },
+                  ...(fallbackDirect
+                    ? [
+                        {
+                          ...fallbackDirect,
+                          id: `srv-dm-shelf-${c.videoId}`,
+                          label: 'Direct Stream · No Block',
+                        },
+                      ]
+                    : []),
+                ],
+                downloads: [],
+                posterUrl: `https://i.ytimg.com/vi/${c.videoId}/hqdefault.jpg`,
+                fallbackGradient: 'from-rose-950/60 via-zinc-900 to-zinc-950',
+                description: `${c.title} — ${spec.category} stream in OpenFrame.`,
+                addedAt: new Date().toISOString().slice(0, 10),
+                published: true,
+              };
+            });
+            return [spec.key, [...dmItems.slice(0, 6), ...ytItems]] as [string, unknown[]];
+          })
+        ),
+        fetchVerifiedWorldTvItems('all', '', 1, 10).catch(() => ({ items: [] })),
+        fetchMultiQueryDirectHlsItems(
+          ['bigg boss 18 full episode', 'bigg boss weekend ka vaar', 'bigg boss 17 full episode'],
+          'TV Shows',
+          'OpenFrame TV',
+          300,
+          1,
+          6
+        ),
+      ]);
 
       const payload: Record<string, unknown[]> = Object.fromEntries(resolved);
+      if (bbDirectShelf.length > 0 && Array.isArray(payload.tvShows)) {
+        payload.tvShows = [...bbDirectShelf, ...payload.tvShows];
+      }
+      payload.worldLiveTv = worldLiveTvRes.items;
       ottShelvesCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, payload });
       res.json({ ...payload, cached: false });
     } catch (err) {
@@ -1788,7 +2493,7 @@ async function startServer() {
         : 'Superhit Hindi Dubbed Full Movie Official';
     }
 
-    const cacheKey = `related:${outCategory}:${keywords.toLowerCase()}`;
+    const cacheKey = `related2:${outCategory}:${keywords.toLowerCase()}`;
     const cached = ytSearchCache.get(cacheKey);
     res.setHeader('Cache-Control', 'public, max-age=300');
     if (cached && cached.expiresAt > Date.now()) {
@@ -1798,15 +2503,37 @@ async function startServer() {
     }
 
     try {
-      const candidates = await fetchYoutubeQueryCandidates(searchQuery, minSec, {
-        liveOnly,
-        allowAnyDuration: liveOnly,
-      });
-      const verified = await verifyEmbeddableCandidates(candidates.slice(0, 16));
-      const items = verified
-        .filter((c) => `yt-${c.videoId}` !== excludeId && `yt-song-${c.videoId}` !== excludeId && `yt-live-${c.videoId}` !== excludeId)
-        .map((c) => {
+      const dmRelatedQuery = keywords || getCategoryFallbackDirectQuery(outCategory, rawTitle);
+      const [candidates, dmRelated] = await Promise.all([
+        fetchYoutubeQueryCandidates(searchQuery, minSec, {
+          liveOnly,
+          allowAnyDuration: liveOnly,
+        }),
+        fetchDailymotionFallbackItems(
+          dmRelatedQuery,
+          outCategory,
+          outChannel,
+          isSong ? 90 : isTvShow ? 240 : 480,
+          1,
+          8,
+          true
+        ).catch(() => []),
+      ]);
+      const verified = await verifyEmbeddableCandidates(candidates.slice(0, 14));
+      const dmBackupPool = dmRelated.map((d) => d.servers[0]).filter(Boolean);
+      const ytItems = verified
+        .filter((c) => {
+          if (`yt-${c.videoId}` === excludeId || `yt-song-${c.videoId}` === excludeId || `yt-live-${c.videoId}` === excludeId) {
+            return false;
+          }
+          if (/bigg?\s*boss|khatron\s*ke\s*khiladi|colors\s*tv|splitsvilla|roadies/i.test(c.title)) {
+            return false;
+          }
+          return true;
+        })
+        .map((c, idx) => {
           const yearMatch = c.title.match(/\b(19\d\d|20[0-2]\d)\b/);
+          const fallbackDirect = dmBackupPool.length > 0 ? dmBackupPool[idx % dmBackupPool.length] : null;
           return {
             id: isSong ? `yt-song-${c.videoId}` : isCricket || isNews ? `yt-live-${c.videoId}` : `yt-${c.videoId}`,
             title: c.title,
@@ -1824,6 +2551,15 @@ async function startServer() {
                 kind: 'iframe' as const,
                 quality: c.isLive ? 'LIVE' : 'HD',
               },
+              ...(fallbackDirect
+                ? [
+                    {
+                      ...fallbackDirect,
+                      id: `srv-dm-rel-${c.videoId}`,
+                      label: 'Direct Stream · No Block',
+                    },
+                  ]
+                : []),
             ],
             downloads: [],
             posterUrl: `https://i.ytimg.com/vi/${c.videoId}/hqdefault.jpg`,
@@ -1834,23 +2570,13 @@ async function startServer() {
           };
         });
 
-      const finalItems =
-        items.length > 0
-          ? items
-          : await fetchDailymotionFallbackItems(
-              searchQuery,
-              outCategory,
-              outChannel,
-              Math.min(180, minSec),
-              1,
-              14
-            );
+      const finalItems = [...dmRelated.filter((d) => d.id !== excludeId), ...ytItems];
 
       ytSearchCache.set(cacheKey, {
         expiresAt: Date.now() + 8 * 60 * 1000,
         payload: { items: finalItems, page: 1, hasMore: false },
       });
-      res.json({ items: finalItems, cached: false });
+      res.json({ items: finalItems.slice(0, 18), cached: false });
     } catch (err) {
       res.status(502).json({ error: getErrorMessage(err) });
     }
@@ -1898,6 +2624,22 @@ async function startServer() {
               // Ignore fallback title scrape error
             }
           }
+        }
+      }
+
+      const dmDirectUrlId = extractDailymotionIdFromUrl(rawUrl);
+      if (dmDirectUrlId) {
+        const hlsUrl = await fetchDailymotionHlsUrl(dmDirectUrlId);
+        if (hlsUrl) {
+          directServers.push({
+            id: `srv-direct-dm-${dmDirectUrlId}`,
+            label: 'Direct Stream · No Block',
+            embedUrl: `/api/stream/dm-hls/${encodeURIComponent(dmDirectUrlId)}.m3u8`,
+            sourceUrl: `https://www.dailymotion.com/video/${encodeURIComponent(dmDirectUrlId)}`,
+            sourceHost: 'openframe-direct',
+            kind: 'video',
+            quality: 'HD',
+          });
         }
       }
 
@@ -2009,41 +2751,104 @@ async function startServer() {
       }
 
       const cleanTitleKeywords = extractRelatedKeywords(title);
-      if (cleanTitleKeywords && (!embedAllowed || req.query.findMirrors === '1')) {
+      const shortKeywords = cleanTitleKeywords.split(/\s+/).slice(0, 2).join(' ');
+      const fallbackCategoryQuery = getCategoryFallbackDirectQuery(category, title);
+      const forceMirrors = req.query.findMirrors === '1';
+      const shouldResolveMirrors =
+        Boolean(cleanTitleKeywords || fallbackCategoryQuery) &&
+        (!embedAllowed || forceMirrors || Boolean(title));
+
+      if (shouldResolveMirrors) {
         const isSong = category.toLowerCase().includes('song');
-        const mirrorMinSec = isSong ? 90 : 1200;
-        const [ytCands, dmRes, ptSearchRes] = await Promise.all([
-          fetchYoutubeQueryCandidates(
-            `${cleanTitleKeywords} ${isSong ? 'official video song' : 'hindi full'}`,
-            mirrorMinSec,
-            { allowAnyDuration: category.toLowerCase().includes('live') }
-          ).catch(() => []),
-          fetch(
+        const isTv = category.toLowerCase().includes('tv');
+        const dmSearchMinSec = isSong ? 90 : isTv ? 180 : 300;
+        const primaryQuery = cleanTitleKeywords || fallbackCategoryQuery;
+
+        const searchDmCandidates = async (q: string) => {
+          if (!q) return [];
+          const dmRes = await fetch(
             `https://api.dailymotion.com/videos?search=${encodeURIComponent(
-              cleanTitleKeywords
-            )}&fields=id,title,duration&sort=relevance&limit=6`
+              q
+            )}&fields=id,title,duration,allow_embed&sort=relevance&limit=8`,
+            { signal: AbortSignal.timeout(5500) }
           )
             .then((r) => (r.ok ? r.json() : { list: [] }))
-            .catch(() => ({ list: [] })),
+            .catch(() => ({ list: [] }));
+          const list = Array.isArray((dmRes as { list?: unknown[] }).list)
+            ? (
+                dmRes as {
+                  list: Array<{
+                    id?: string;
+                    title?: string;
+                    duration?: number;
+                    allow_embed?: boolean;
+                  }>;
+                }
+              ).list
+            : [];
+          return list.filter(
+            (d) =>
+              typeof d.id === 'string' &&
+              typeof d.title === 'string' &&
+              d.allow_embed !== false &&
+              (d.duration ?? 0) >= dmSearchMinSec &&
+              !BLOCKED_ADULT_RE.test(d.title)
+          );
+        };
+
+        const [dmPrimary, dmShort, ptSearchRes, archiveHits] = await Promise.all([
+          searchDmCandidates(primaryQuery),
+          shortKeywords && shortKeywords !== primaryQuery
+            ? searchDmCandidates(shortKeywords)
+            : Promise.resolve([]),
           fetch(
             `https://sepiasearch.org/api/v1/search/videos?search=${encodeURIComponent(
-              cleanTitleKeywords
-            )}&count=4&nsfw=false&sort=-match${isSong ? '&durationMin=90' : '&durationMin=900'}`
+              primaryQuery
+            )}&count=4&nsfw=false&sort=-match${isSong ? '&durationMin=90' : '&durationMin=300'}`,
+            { signal: AbortSignal.timeout(5500) }
           )
             .then((r) => (r.ok ? r.json() : { data: [] }))
             .catch(() => ({ data: [] })),
+          !isTv && !isSong
+            ? lookupInternetArchive(shortKeywords || primaryQuery).catch(() => [])
+            : Promise.resolve([]),
         ]);
 
-        const verifiedYt = await verifyEmbeddableCandidates(
-          ytCands.filter((c) => c.videoId !== ytId).slice(0, 4)
+        let dmCandidates = [...dmPrimary, ...dmShort].filter(
+          (d, idx, arr) => arr.findIndex((x) => x.id === d.id) === idx
         );
-        for (let i = 0; i < verifiedYt.length; i++) {
-          const c = verifiedYt[i];
+
+        // Tier-3 cascade: if user explicitly hit Auto-Fix / YouTube blocked & title gave 0 DM hits, pull working unblocked category stream
+        if (dmCandidates.length === 0 && (forceMirrors || !embedAllowed)) {
+          dmCandidates = await searchDmCandidates(fallbackCategoryQuery);
+        }
+
+        // Verify Direct HLS unblocked playback for matching Dailymotion mirrors
+        const dmHlsChecks = await Promise.all(
+          dmCandidates.slice(0, 5).map(async (dm) => ({
+            dm,
+            hls: await fetchDailymotionHlsUrl(dm.id!),
+          }))
+        );
+        for (const { dm, hls } of dmHlsChecks) {
+          if (hls) {
+            directServers.push({
+              id: `srv-mirror-dm-hls-${dm.id}`,
+              label: 'Direct Stream · No Block',
+              embedUrl: `/api/stream/dm-hls/${encodeURIComponent(dm.id!)}.m3u8`,
+              sourceUrl: `https://www.dailymotion.com/video/${encodeURIComponent(dm.id!)}`,
+              sourceHost: 'openframe-direct',
+              kind: 'video',
+              quality: 'HD',
+            });
+          }
           backupServers.push({
-            id: `srv-mirror-yt-${c.videoId}`,
-            label: `Backup Server ${i + 1} · HD`,
-            embedUrl: `https://www.youtube-nocookie.com/embed/${c.videoId}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1`,
-            sourceUrl: `https://www.youtube.com/watch?v=${c.videoId}`,
+            id: `srv-mirror-dm-${dm.id}`,
+            label: 'Backup Server · Mirror HD',
+            embedUrl: `https://www.dailymotion.com/embed/video/${encodeURIComponent(
+              dm.id!
+            )}?autoplay=0&ui-logo=0&queue-enable=false&sharing-enable=false&ui-start-screen-info=false`,
+            sourceUrl: `https://www.dailymotion.com/video/${encodeURIComponent(dm.id!)}`,
             sourceHost: 'stream-hd',
             kind: 'iframe',
             quality: 'HD',
@@ -2062,7 +2867,7 @@ async function startServer() {
               }
             ).data
           : [];
-        for (const pt of ptData.slice(0, 2)) {
+        for (const pt of ptData.slice(0, 3)) {
           const ptHost = pt.account?.host?.trim();
           const ptUuid = pt.uuid?.trim();
           if (!ptHost || !ptUuid || (pt.name && BLOCKED_ADULT_RE.test(pt.name))) continue;
@@ -2085,29 +2890,39 @@ async function startServer() {
           }
         }
 
-        const dmList = Array.isArray((dmRes as { list?: unknown[] }).list)
-          ? (dmRes as { list: Array<{ id?: string; title?: string; duration?: number }> }).list
-          : [];
-        for (const dm of dmList
-          .filter(
-            (d) =>
-              typeof d.id === 'string' &&
-              typeof d.title === 'string' &&
-              (d.duration ?? 0) >= mirrorMinSec &&
-              !BLOCKED_ADULT_RE.test(d.title)
-          )
-          .slice(0, 3)) {
-          backupServers.push({
-            id: `srv-mirror-dm-${dm.id}`,
-            label: 'Backup Server · Mirror HD',
-            embedUrl: `https://www.dailymotion.com/embed/video/${encodeURIComponent(
-              dm.id!
-            )}?autoplay=0&ui-logo=0&queue-enable=false&sharing-enable=false&ui-start-screen-info=false`,
-            sourceUrl: `https://www.dailymotion.com/video/${encodeURIComponent(dm.id!)}`,
-            sourceHost: 'stream-hd',
-            kind: 'iframe',
-            quality: 'HD',
-          });
+        for (const arc of archiveHits.slice(0, 2)) {
+          const arcDirect = arc.suggestedServers.find((s) => s.kind === 'video');
+          if (arcDirect) {
+            directServers.push({
+              ...arcDirect,
+              label: 'Direct MP4 Archive · No Block',
+            });
+          }
+        }
+
+        // Only query YouTube backups if no Direct HLS/MP4 or non-YouTube backup was found
+        if (directServers.length === 0 && backupServers.length === 0) {
+          const mirrorMinSec = isSong ? 90 : isTv ? 360 : 1200;
+          const ytCands = await fetchYoutubeQueryCandidates(
+            `${primaryQuery} ${isSong ? 'official video song' : 'hindi full'}`,
+            mirrorMinSec,
+            { allowAnyDuration: category.toLowerCase().includes('live') }
+          ).catch(() => []);
+          const verifiedYt = await verifyEmbeddableCandidates(
+            ytCands.filter((c) => c.videoId !== ytId).slice(0, 3)
+          );
+          for (let i = 0; i < verifiedYt.length; i++) {
+            const c = verifiedYt[i];
+            backupServers.push({
+              id: `srv-mirror-yt-${c.videoId}`,
+              label: `Backup Server ${i + 1} · HD`,
+              embedUrl: `https://www.youtube-nocookie.com/embed/${c.videoId}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1`,
+              sourceUrl: `https://www.youtube.com/watch?v=${c.videoId}`,
+              sourceHost: 'stream-hd',
+              kind: 'iframe',
+              quality: 'HD',
+            });
+          }
         }
       }
 
@@ -2268,7 +3083,41 @@ async function startServer() {
     }
   });
 
-  // SSRF-Safe Direct Video Range Proxy (plays CORS-restricted public MP4/HLS streams cleanly)
+  // Unblocked Direct HLS Manifest Endpoint for Dailymotion streams (bypasses geo-blocks & iframe bans)
+  app.get('/api/stream/dm-hls/:id', async (req: Request, res: Response) => {
+    const rawId = typeof req.params.id === 'string' ? req.params.id.replace(/\.m3u8$/i, '') : '';
+    if (!/^[a-zA-Z0-9]{4,24}$/.test(rawId)) {
+      res.status(400).json({ error: 'Invalid stream identifier.' });
+      return;
+    }
+
+    try {
+      const masterUrl = await fetchDailymotionHlsUrl(rawId);
+      if (!masterUrl) {
+        res.status(404).json({ error: 'Direct HLS manifest unavailable for this stream.' });
+        return;
+      }
+      const upstream = await safeExternalFetch(masterUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0 Safari/537.36',
+          Referer: 'https://www.dailymotion.com/',
+        },
+      });
+      if (!upstream.ok) {
+        res.status(upstream.status).json({ error: 'Could not load master HLS playlist.' });
+        return;
+      }
+      const text = await upstream.text();
+      const rewritten = rewriteM3u8Manifest(text, upstream.url || masterUrl);
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(rewritten);
+    } catch (err) {
+      res.status(502).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  // SSRF-Safe Direct Video & HLS Proxy (plays CORS-restricted or geo-signed MP4/M3U8/TS streams cleanly)
   app.get('/api/stream/proxy', async (req: Request, res: Response) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     if (!rawUrl) {
@@ -2278,21 +3127,45 @@ async function startServer() {
 
     try {
       const headers: Record<string, string> = {
-        'User-Agent': 'Mozilla/5.0',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0 Safari/537.36',
       };
       if (typeof req.headers.range === 'string') {
         headers.Range = req.headers.range;
       }
 
-      const upstream = await safeExternalFetch(rawUrl, { headers });
+      const upstream = await safeExternalFetch(rawUrl, {
+        headers,
+        signal: AbortSignal.timeout(9000),
+      });
       const contentType = (upstream.headers.get('content-type') ?? '').toLowerCase();
+      const looksLikeM3u8 =
+        contentType.includes('mpegurl') ||
+        /\.m3u8(\?|$|#)/i.test(upstream.url || rawUrl) ||
+        /\.m3u8(\?|$|#)/i.test(rawUrl);
+
       if (
+        !looksLikeM3u8 &&
+        contentType !== '' &&
         !contentType.startsWith('video/') &&
         !contentType.startsWith('audio/') &&
-        !contentType.includes('mpegurl') &&
+        !contentType.includes('mp2t') &&
         !contentType.includes('octet-stream')
       ) {
         res.status(415).json({ error: 'Target URL is not a direct audio/video media stream.' });
+        return;
+      }
+
+      if (looksLikeM3u8) {
+        const text = await upstream.text();
+        if (!text.includes('#EXTM3U') && !contentType.includes('mpegurl')) {
+          res.status(415).json({ error: 'Upstream URL did not return a valid HLS playlist.' });
+          return;
+        }
+        const rewritten = rewriteM3u8Manifest(text, upstream.url || rawUrl);
+        res.status(upstream.status);
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(rewritten);
         return;
       }
 
@@ -2706,7 +3579,7 @@ async function startServer() {
       ? [`${userQuery} ${userSuffixes[(page - 1) % userSuffixes.length]}`]
       : pool[(page - 1) % pool.length];
 
-    const cacheKey = `songs:${cat}:${page}:${userQuery.toLowerCase()}`;
+    const cacheKey = `songs2:${cat}:${page}:${userQuery.toLowerCase()}`;
     const cached = ytSearchCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       res.json({ ...cached.payload, cached: true });
@@ -2714,9 +3587,22 @@ async function startServer() {
     }
 
     try {
-      const rawBatches = await Promise.all(
-        queries.map((q) => fetchYoutubeQueryCandidates(q, 90))
-      );
+      const songCategoryLabel = cat === 'bhojpuri' || cat === 'pawan' || cat === 'khesari' ? 'Bhojpuri Songs' : 'Hindi Songs';
+      const [rawBatches, dmSongs] = await Promise.all([
+        Promise.all(queries.map((q) => fetchYoutubeQueryCandidates(q, 90))),
+        fetchMultiQueryDirectHlsItems(
+          userQuery
+            ? [userQuery, `${userQuery} song`]
+            : cat === 'bhojpuri' || cat === 'pawan' || cat === 'khesari'
+            ? ['pawan singh bhojpuri song', 'khesari lal bhojpuri song', 'bhojpuri dj video song']
+            : ['hindi hit video song', 'arijit singh hindi song', 'bollywood video song'],
+          songCategoryLabel,
+          'OpenFrame Music',
+          90,
+          page,
+          8
+        ),
+      ]);
 
       const dedup = new Map<string, YoutubeCandidate>();
       for (const batch of rawBatches) {
@@ -2729,7 +3615,8 @@ async function startServer() {
         Array.from(dedup.values()).slice(0, 30)
       );
 
-      const items = verifiedCandidates.map((c) => {
+      const dmSongPool = dmSongs.map((d) => d.servers[0]).filter(Boolean);
+      const items = verifiedCandidates.map((c, idx) => {
         const yearMatch = c.title.match(/\b(19\d\d|20[0-2]\d)\b/);
         const year = yearMatch?.[1] ?? 'HD';
         const isBhojpuri =
@@ -2739,6 +3626,7 @@ async function startServer() {
           /bhojpuri|pawan\s*singh|khesari|shilpi|neelkamal|nirahua|kallu|ritesh|pramod\s*premi|gunjan|samar\s*singh|antaras?ing/i.test(
             `${c.title} ${c.channel} ${userQuery}`
           );
+        const directBkp = dmSongPool.length > 0 ? dmSongPool[idx % dmSongPool.length] : null;
         return {
           id: `yt-song-${c.videoId}`,
           title: c.title,
@@ -2756,6 +3644,9 @@ async function startServer() {
               kind: 'iframe' as const,
               quality: 'HD',
             },
+            ...(directBkp
+              ? [{ ...directBkp, id: `srv-dm-song-${c.videoId}`, label: 'Direct Stream · No Block' }]
+              : []),
           ],
           downloads: [],
           posterUrl: `https://i.ytimg.com/vi/${c.videoId}/hqdefault.jpg`,
@@ -2768,17 +3659,7 @@ async function startServer() {
         };
       });
 
-      const finalItems =
-        items.length > 0
-          ? items
-          : await fetchDailymotionFallbackItems(
-              queries[0] || 'hindi bhojpuri hit video song',
-              cat === 'bhojpuri' ? 'Bhojpuri Songs' : 'Hindi Songs',
-              'OpenFrame Music',
-              90,
-              page,
-              24
-            );
+      const finalItems = dmSongs.length > 0 ? [...dmSongs.slice(0, 6), ...items, ...dmSongs.slice(6)] : items;
 
       const payload = { items: finalItems, page, hasMore: finalItems.length > 0 && page < 15 };
       ytSearchCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, payload });
@@ -2788,7 +3669,7 @@ async function startServer() {
     }
   });
 
-  // Live Broadcast Hub: Live Cricket, Cricket Highlights, Cricket News, 24x7 Hindi & World Live News
+  // Live Broadcast Hub: Live Cricket, Cricket Highlights, Cricket News, 24x7 Hindi & World Live News (+ Direct World TV HLS)
   app.get('/api/live-hub', async (req: Request, res: Response) => {
     const section =
       typeof req.query.section === 'string' ? req.query.section.trim().toLowerCase() : 'cricket_live';
@@ -2802,6 +3683,7 @@ async function startServer() {
         minSec: number;
         category: 'Live Cricket' | 'Cricket News' | 'Live News';
         deskLabel: string;
+        worldTvCat?: string;
         queries: string[][];
       }
     > = {
@@ -2810,6 +3692,7 @@ async function startServer() {
         minSec: 0,
         category: 'Live Cricket',
         deskLabel: 'OpenFrame Sports',
+        worldTvCat: 'sports',
         queries: [
           ['live cricket match today streaming', 'india cricket match live score commentary'],
           ['T20 ODI cricket live match today', 'cricket watch along live hindi'],
@@ -2842,6 +3725,7 @@ async function startServer() {
         minSec: 0,
         category: 'Live News',
         deskLabel: 'OpenFrame Hindi News',
+        worldTvCat: 'news',
         queries: [
           ['hindi news live tv 24x7', 'aaj ki taja khabar hindi live news'],
           ['breaking news hindi live india', 'desh duniya top news live hindi'],
@@ -2852,6 +3736,7 @@ async function startServer() {
         minSec: 0,
         category: 'Live News',
         deskLabel: 'OpenFrame World News',
+        worldTvCat: 'news',
         queries: [
           ['english world news live 24/7', 'international breaking news live stream'],
           ['global headlines live news tv', 'science geopolitics world news live'],
@@ -2862,6 +3747,7 @@ async function startServer() {
         minSec: 0,
         category: 'Live News',
         deskLabel: 'OpenFrame Market Desk',
+        worldTvCat: 'news',
         queries: [
           ['share market stock market business news live india', 'nifty sensex live news'],
           ['business finance economy live news bulletin', 'market closing bell live hindi'],
@@ -2874,7 +3760,7 @@ async function startServer() {
       ? [`${userQuery} ${spec.liveOnly ? 'live' : section.includes('cricket') ? 'cricket' : 'news'}`]
       : spec.queries[(page - 1) % spec.queries.length];
 
-    const cacheKey = `livehub:${section}:${page}:${userQuery.toLowerCase()}`;
+    const cacheKey = `livehub2:${section}:${page}:${userQuery.toLowerCase()}`;
     const cached = ytSearchCache.get(cacheKey);
     res.setHeader('Cache-Control', 'public, max-age=180');
     if (cached && cached.expiresAt > Date.now()) {
@@ -2883,15 +3769,30 @@ async function startServer() {
     }
 
     try {
-      let rawBatches = await Promise.all(
-        queries.map((q) =>
-          fetchYoutubeQueryCandidates(q, spec.minSec, {
-            liveOnly: spec.liveOnly,
-            allowAnyDuration: spec.liveOnly,
-          })
-        )
-      );
+      const [rawBatchesResult, worldTvLive, dmFallbackLive] = await Promise.all([
+        Promise.all(
+          queries.map((q) =>
+            fetchYoutubeQueryCandidates(q, spec.minSec, {
+              liveOnly: spec.liveOnly,
+              allowAnyDuration: spec.liveOnly,
+            })
+          )
+        ),
+        page === 1 && !userQuery && spec.worldTvCat
+          ? fetchVerifiedWorldTvItems(spec.worldTvCat, '', 1, 6).catch(() => ({ items: [] }))
+          : Promise.resolve({ items: [] }),
+        fetchDailymotionFallbackItems(
+          userQuery || (section.includes('news') ? 'hindi live news bulletin' : 'cricket match highlights india'),
+          spec.category,
+          spec.deskLabel,
+          120,
+          page,
+          6,
+          true
+        ).catch(() => []),
+      ]);
 
+      let rawBatches = rawBatchesResult;
       if (spec.liveOnly && rawBatches.flat().length === 0) {
         rawBatches = await Promise.all(
           queries.map((q) => fetchYoutubeQueryCandidates(q, 180, { allowAnyDuration: true }))
@@ -2909,48 +3810,46 @@ async function startServer() {
         Array.from(dedup.values()).slice(0, 24)
       );
 
-      const items = verifiedCandidates.map((c) => ({
-        id: `yt-live-${c.videoId}`,
-        title: c.title,
-        year: c.isLive ? '24x7' : '2026',
-        category: spec.category,
-        duration: c.isLive ? 'LIVE' : c.durationLabel,
-        channel: spec.deskLabel,
-        servers: [
-          {
-            id: `srv-yt-${c.videoId}`,
-            label: c.isLive ? 'Live Feed 1 · HD' : 'Server 1 · HD Stream',
-            embedUrl: `https://www.youtube-nocookie.com/embed/${c.videoId}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1`,
-            sourceUrl: `https://www.youtube.com/watch?v=${c.videoId}`,
-            sourceHost: 'stream-hd',
-            kind: 'iframe' as const,
-            quality: c.isLive ? 'LIVE' : 'HD',
-          },
-        ],
-        downloads: [],
-        posterUrl: `https://i.ytimg.com/vi/${c.videoId}/hqdefault.jpg`,
-        fallbackGradient:
-          spec.category === 'Live Cricket'
-            ? 'from-emerald-950/70 via-zinc-900 to-zinc-950'
-            : spec.category === 'Cricket News'
-            ? 'from-amber-950/70 via-zinc-900 to-zinc-950'
-            : 'from-rose-950/70 via-zinc-900 to-zinc-950',
-        description: `${c.title} — ${spec.category} broadcast stream inside OpenFrame.`,
-        addedAt: new Date().toISOString().slice(0, 10),
-        published: true,
-      }));
+      const dmBackupPool = [...worldTvLive.items, ...dmFallbackLive].map((d) => d.servers[0]).filter(Boolean);
+      const ytItems = verifiedCandidates.map((c, idx) => {
+        const directBkp = dmBackupPool.length > 0 ? dmBackupPool[idx % dmBackupPool.length] : null;
+        return {
+          id: `yt-live-${c.videoId}`,
+          title: c.title,
+          year: c.isLive ? '24x7' : '2026',
+          category: spec.category,
+          duration: c.isLive ? 'LIVE' : c.durationLabel,
+          channel: spec.deskLabel,
+          servers: [
+            {
+              id: `srv-yt-${c.videoId}`,
+              label: c.isLive ? 'Live Feed 1 · HD' : 'Server 1 · HD Stream',
+              embedUrl: `https://www.youtube-nocookie.com/embed/${c.videoId}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1`,
+              sourceUrl: `https://www.youtube.com/watch?v=${c.videoId}`,
+              sourceHost: 'stream-hd',
+              kind: 'iframe' as const,
+              quality: c.isLive ? 'LIVE' : 'HD',
+            },
+            ...(directBkp
+              ? [{ ...directBkp, id: `srv-dm-live-${c.videoId}`, label: 'Direct Live TV · No Block' }]
+              : []),
+          ],
+          downloads: [],
+          posterUrl: `https://i.ytimg.com/vi/${c.videoId}/hqdefault.jpg`,
+          fallbackGradient:
+            spec.category === 'Live Cricket'
+              ? 'from-emerald-950/70 via-zinc-900 to-zinc-950'
+              : spec.category === 'Cricket News'
+              ? 'from-amber-950/70 via-zinc-900 to-zinc-950'
+              : 'from-rose-950/70 via-zinc-900 to-zinc-950',
+          description: `${c.title} — ${spec.category} broadcast stream inside OpenFrame.`,
+          addedAt: new Date().toISOString().slice(0, 10),
+          published: true,
+        };
+      });
 
-      const finalItems =
-        items.length > 0
-          ? items
-          : await fetchDailymotionFallbackItems(
-              queries[0] || 'cricket news live',
-              spec.category,
-              spec.deskLabel,
-              120,
-              page,
-              20
-            );
+      const directLiveFirst = [...worldTvLive.items, ...dmFallbackLive];
+      const finalItems = [...directLiveFirst, ...ytItems];
 
       const payload = { items: finalItems, page, hasMore: finalItems.length > 0 && page < 8 };
       ytSearchCache.set(cacheKey, { expiresAt: Date.now() + 3 * 60 * 1000, payload });
@@ -2960,7 +3859,7 @@ async function startServer() {
     }
   });
 
-  // Paginated Open Cinema Archive (22,400+ feature films, Hindi classics, Cartoons, Sci-Fi & Noir)
+  // Paginated Open Cinema Archive (22,400+ feature films, Hindi classics, Cartoons, Sci-Fi & Noir — Direct MP4 First!)
   app.get('/api/archive/movies', async (req: Request, res: Response) => {
     const userQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const collection =
@@ -2980,7 +3879,7 @@ async function startServer() {
 
     const baseClause = collectionClauses[collection] ?? collectionClauses.all;
     const cleanQ = userQuery.replace(/[()[\]{}:"]/g, ' ').trim();
-    const cacheKey = `ia:${collection}:${rows}:${page}:${cleanQ.toLowerCase()}`;
+    const cacheKey = `ia2:${collection}:${rows}:${page}:${cleanQ.toLowerCase()}`;
     const cached = archiveMoviesCache.get(cacheKey);
     res.setHeader('Cache-Control', 'public, max-age=300');
     if (cached && cached.expiresAt > Date.now()) {
@@ -2995,7 +3894,7 @@ async function startServer() {
         archiveQuery
       )}&fl[]=identifier,title,year,runtime,creator,description&sort[]=downloads+desc&rows=${rows}&page=${page}&output=json`;
 
-      const iaRes = await fetch(url);
+      const iaRes = await fetch(url, { signal: AbortSignal.timeout(9000) });
       if (!iaRes.ok) {
         res.status(502).json({ error: `Archive catalog returned ${iaRes.status}.` });
         return;
@@ -3016,51 +3915,116 @@ async function startServer() {
       };
 
       const numFound = Number(data?.response?.numFound ?? 0);
-      const docs = Array.isArray(data?.response?.docs) ? data.response!.docs : [];
+      const docs = (Array.isArray(data?.response?.docs) ? data.response!.docs : []).filter(
+        (d) => typeof d.identifier === 'string' && typeof d.title === 'string'
+      );
 
-      const items = docs
-        .filter((d) => typeof d.identifier === 'string' && typeof d.title === 'string')
-        .map((d) => {
-          const id = d.identifier!;
-          const rawDesc = Array.isArray(d.description) ? d.description[0] : d.description;
-          const cleanDesc = (rawDesc ?? '')
-            .replace(/<[^>]*>/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 180);
-          return {
-            id: `ia-${id}`,
-            title: d.title!,
-            year: d.year ? String(d.year).slice(0, 4) : 'Classic',
-            category:
-              collection === 'cartoons'
-                ? ('Animation' as const)
-                : collection === 'scifi'
-                ? ('Sci-Fi' as const)
-                : collection === 'hindi'
-                ? ('Hindi Dub' as const)
-                : ('Classic' as const),
-            duration: typeof d.runtime === 'string' && d.runtime ? d.runtime : 'Feature',
-            channel: 'OpenFrame Archive',
-            servers: [
-              {
-                id: `srv-ia-${id}`,
-                label: 'Server 1 · Cinema HD',
-                embedUrl: `https://archive.org/embed/${encodeURIComponent(id)}`,
-                sourceUrl: `https://archive.org/details/${encodeURIComponent(id)}`,
-                sourceHost: 'cinema-archive',
-                kind: 'iframe' as const,
-                quality: 'HD',
-              },
-            ],
-            downloads: [],
-            posterUrl: `https://archive.org/services/img/${encodeURIComponent(id)}`,
-            fallbackGradient: 'from-zinc-800 via-zinc-900 to-zinc-950',
-            description: cleanDesc || 'Public-domain feature film in OpenFrame Cinema.',
-            addedAt: new Date().toISOString().slice(0, 10),
-            published: true,
-          };
+      // Resolve Direct MP4 URLs in parallel for the top 16 films so they play natively in <video> with ZERO iframe
+      const directMediaList = await Promise.all(
+        docs.map((d, idx) =>
+          idx < 16
+            ? Promise.race([
+                fetchArchiveDirectMedia(d.identifier!),
+                new Promise<{ mp4File?: string; srtFile?: string }>((r) => setTimeout(() => r({}), 4000)),
+              ])
+            : Promise.resolve<{ mp4File?: string; srtFile?: string }>({})
+        )
+      );
+
+      const items = docs.map((d, idx) => {
+        const id = d.identifier!;
+        const media = directMediaList[idx] ?? {};
+        const rawDesc = Array.isArray(d.description) ? d.description[0] : d.description;
+        const cleanDesc = (rawDesc ?? '')
+          .replace(/<[^>]*>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 180);
+
+        const servers: Array<{
+          id: string;
+          label: string;
+          embedUrl: string;
+          sourceUrl: string;
+          sourceHost: string;
+          kind: 'video' | 'iframe';
+          quality: string;
+        }> = [];
+
+        const downloads: Array<{
+          id: string;
+          label: string;
+          quality: string;
+          format: string;
+          url: string;
+          license: string;
+        }> = [];
+
+        if (media.mp4File) {
+          const mp4Url = `https://archive.org/download/${encodeURIComponent(id)}/${media.mp4File
+            .split('/')
+            .map(encodeURIComponent)
+            .join('/')}`;
+          servers.push({
+            id: `srv-ia-mp4-${id}`,
+            label: 'Direct MP4 (No Iframe)',
+            embedUrl: mp4Url,
+            sourceUrl: `https://archive.org/details/${encodeURIComponent(id)}`,
+            sourceHost: 'openframe-direct',
+            kind: 'video',
+            quality: 'MP4',
+          });
+          downloads.push({
+            id: `dl-ia-${id}`,
+            label: 'Direct MP4 Film',
+            quality: 'HD MP4',
+            format: 'MP4',
+            url: mp4Url,
+            license: 'Open Cinema Archive',
+          });
+        }
+
+        servers.push({
+          id: `srv-ia-${id}`,
+          label: media.mp4File ? 'Backup Server · Archive Player' : 'Server 1 · Cinema HD',
+          embedUrl: `https://archive.org/embed/${encodeURIComponent(id)}`,
+          sourceUrl: `https://archive.org/details/${encodeURIComponent(id)}`,
+          sourceHost: 'cinema-archive',
+          kind: 'iframe',
+          quality: 'HD',
         });
+
+        const srtUrl = media.srtFile
+          ? `https://archive.org/download/${encodeURIComponent(id)}/${media.srtFile
+              .split('/')
+              .map(encodeURIComponent)
+              .join('/')}`
+          : undefined;
+
+        return {
+          id: `ia-${id}`,
+          title: d.title!,
+          year: d.year ? String(d.year).slice(0, 4) : 'Classic',
+          category:
+            collection === 'cartoons'
+              ? ('Animation' as const)
+              : collection === 'scifi'
+              ? ('Sci-Fi' as const)
+              : collection === 'hindi'
+              ? ('Hindi Dub' as const)
+              : ('Classic' as const),
+          duration: typeof d.runtime === 'string' && d.runtime ? d.runtime : 'Feature',
+          channel: 'OpenFrame Archive',
+          servers,
+          downloads,
+          srtUrl,
+          posterUrl: `https://archive.org/services/img/${encodeURIComponent(id)}`,
+          fallbackGradient: 'from-zinc-800 via-zinc-900 to-zinc-950',
+          description: cleanDesc || 'Public-domain feature film in OpenFrame Cinema.',
+          addedAt: new Date().toISOString().slice(0, 10),
+          published: true,
+        };
+      });
 
       const payload = {
         items,
@@ -3097,7 +4061,7 @@ async function startServer() {
     };
     const isSongCat = cat === 'songs' || cat === 'bhojpuri';
     const searchTerm = userQuery || dmQueries[cat] || dmQueries.hindi;
-    const cacheKey = `dm:${cat}:${limit}:${page}:${searchTerm.toLowerCase()}`;
+    const cacheKey = `dm2:${cat}:${limit}:${page}:${searchTerm.toLowerCase()}`;
     const cached = ytSearchCache.get(cacheKey);
     res.setHeader('Cache-Control', 'public, max-age=300');
     if (cached && cached.expiresAt > Date.now()) {
@@ -3108,7 +4072,7 @@ async function startServer() {
     try {
       const dmUrl = `https://api.dailymotion.com/videos?search=${encodeURIComponent(
         searchTerm
-      )}&fields=id,title,duration,thumbnail_360_url,owner.screenname&sort=relevance&limit=${limit}&page=${page}`;
+      )}&fields=id,title,duration,thumbnail_360_url,allow_embed,owner.screenname&sort=relevance&limit=${limit}&page=${page}`;
       const dmRes = await fetch(dmUrl);
       if (!dmRes.ok) {
         res.status(502).json({ error: `Dailymotion catalog returned ${dmRes.status}.` });
@@ -3122,17 +4086,19 @@ async function startServer() {
           title?: string;
           duration?: number;
           thumbnail_360_url?: string;
+          allow_embed?: boolean;
           'owner.screenname'?: string;
         }>;
       };
 
-      const minSec = isSongCat ? 60 : 1200; // >= 20 min for free movies, >= 1 min for songs
+      const minSec = isSongCat ? 60 : 900; // >= 15 min for free movies, >= 1 min for songs
       const rawList = Array.isArray(data.list) ? data.list : [];
       const items = rawList
         .filter(
           (d) =>
             typeof d.id === 'string' &&
             typeof d.title === 'string' &&
+            d.allow_embed !== false &&
             (d.duration ?? 0) >= minSec &&
             !BLOCKED_ADULT_RE.test(d.title)
         )
@@ -3164,8 +4130,17 @@ async function startServer() {
             channel: isSongCat ? 'OpenFrame Music' : 'OpenFrame Cinema',
             servers: [
               {
+                id: `srv-dm-hls-${id}`,
+                label: 'Direct Stream · No Block',
+                embedUrl: `/api/stream/dm-hls/${encodeURIComponent(id)}.m3u8`,
+                sourceUrl: `https://www.dailymotion.com/video/${encodeURIComponent(id)}`,
+                sourceHost: 'openframe-direct',
+                kind: 'video' as const,
+                quality: 'HD',
+              },
+              {
                 id: `srv-dm-${id}`,
-                label: 'Server 1 · HD Stream',
+                label: 'Backup Server · Mirror HD',
                 embedUrl: `https://www.dailymotion.com/embed/video/${encodeURIComponent(
                   id
                 )}?autoplay=0&ui-logo=0&queue-enable=false&sharing-enable=false&ui-start-screen-info=false`,
@@ -3255,14 +4230,15 @@ async function startServer() {
       };
 
       const rawList = Array.isArray(data.data) ? data.data : [];
-      const items = rawList
-        .filter((v) => {
-          if (!v.uuid || !v.name || !v.embedPath || !v.account?.host) return false;
-          if (BLOCKED_ADULT_RE.test(v.name)) return false;
-          const h = v.account.host.toLowerCase();
-          return /^[a-z0-9.-]+$/.test(h) && !h.endsWith('.local') && !h.endsWith('.internal');
-        })
-        .map((v) => {
+      const filteredList = rawList.filter((v) => {
+        if (!v.uuid || !v.name || !v.embedPath || !v.account?.host) return false;
+        if (BLOCKED_ADULT_RE.test(v.name)) return false;
+        const h = v.account.host.toLowerCase();
+        return /^[a-z0-9.-]+$/.test(h) && !h.endsWith('.local') && !h.endsWith('.internal');
+      });
+
+      const items = await Promise.all(
+        filteredList.map(async (v, idx) => {
           const host = v.account!.host!;
           const uuid = v.uuid!;
           const cleanTitle = sanitizeExternalTitle(v.name!);
@@ -3283,6 +4259,12 @@ async function startServer() {
               ? ('Documentary' as const)
               : ('Hindi Dub' as const);
 
+          const directMeta =
+            idx < 10
+              ? await fetchPeerTubeMetadataAndDirectStreams(host, uuid).catch(() => null)
+              : null;
+
+          const directList = directMeta?.directServers ?? [];
           return {
             id: `pt-${uuid}`,
             title: cleanTitle,
@@ -3291,9 +4273,10 @@ async function startServer() {
             duration: formatClockDuration(v.duration ?? 0),
             channel: 'OpenFrame OpenTube',
             servers: [
+              ...directList.slice(0, 2),
               {
                 id: `srv-pt-${uuid.slice(0, 12)}`,
-                label: 'Server 1 · OpenTube HD',
+                label: directList.length > 0 ? 'Backup Server · OpenTube HD' : 'Server 1 · OpenTube HD',
                 embedUrl: `https://${host}${v.embedPath}?title=0&warningTitle=0&peertubeLink=0`,
                 sourceUrl: `https://${host}/videos/watch/${encodeURIComponent(uuid)}`,
                 sourceHost: 'stream-hd',
@@ -3306,11 +4289,12 @@ async function startServer() {
             fallbackGradient: 'from-emerald-950/60 via-zinc-900 to-zinc-950',
             description:
               (v.description ? sanitizeExternalTitle(v.description).slice(0, 160) : '') ||
-              `${cleanTitle} — Ad-free OpenTube stream with auto direct HLS fallback.`,
+              `${cleanTitle} — Ad-free OpenTube stream with direct HLS/MP4 playback.`,
             addedAt: new Date().toISOString().slice(0, 10),
             published: true,
           };
-        });
+        })
+      );
 
       const payload = {
         items,
@@ -3695,11 +4679,11 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
   const SHARED_STATE_PATH = resolveSharedStatePath();
 
   const DEFAULT_APP_RELEASE: SharedAppRelease = {
-    version: '2.1.0',
-    buildNumber: 21,
-    title: 'TV Shows Live & Real-Time Update Push',
+    version: '2.2.0',
+    buildNumber: 22,
+    title: 'Zero-Iframe Bigg Boss & World Live TV',
     notes:
-      'Added Bigg Boss, Kapil Comedy Live, CID Full Episodes, and automatic live movie/app updates for all users.',
+      'Bigg Boss & Reality shows now stream 100% in Direct HLS with zero YouTube blocks, plus World Live TV (Movies, Music, News, Sports) & Direct MP4 Archive.',
     forceUpdate: false,
     updatedAt: Date.now(),
   };
@@ -3718,7 +4702,7 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
             raw.appRelease && typeof raw.appRelease.version === 'string'
               ? {
                   version: raw.appRelease.version.slice(0, 24),
-                  buildNumber: Math.max(21, Number(raw.appRelease.buildNumber) || 21),
+                  buildNumber: Math.max(22, Number(raw.appRelease.buildNumber) || 22),
                   title: String(raw.appRelease.title || DEFAULT_APP_RELEASE.title).slice(0, 120),
                   notes: String(raw.appRelease.notes || DEFAULT_APP_RELEASE.notes).slice(0, 500),
                   apkUrl:

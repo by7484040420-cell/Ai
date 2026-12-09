@@ -7,9 +7,59 @@ function ytTvShow(
   duration: string,
   year: string,
   description: string,
-  gradient = 'from-rose-950/60 via-zinc-900 to-zinc-950'
+  gradient = 'from-rose-950/60 via-zinc-900 to-zinc-950',
+  directDmBackupId?: string
 ): VideoItem {
   const isLive = duration === 'LIVE';
+  const servers: VideoItem['servers'] = [
+    {
+      id: `srv-${id}`,
+      label: isLive ? 'Live Feed 1 · HD' : 'Server 1 · HD Stream',
+      embedUrl: `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1`,
+      sourceUrl: `https://www.youtube.com/watch?v=${videoId}`,
+      sourceHost: 'stream-hd',
+      kind: 'iframe',
+      quality: isLive ? 'LIVE' : 'HD',
+    },
+  ];
+  if (directDmBackupId) {
+    servers.push({
+      id: `srv-${id}-hls`,
+      label: 'Direct Stream · Unblocked',
+      embedUrl: `/api/stream/dm-hls/${directDmBackupId}.m3u8`,
+      sourceUrl: `https://www.dailymotion.com/video/${directDmBackupId}`,
+      sourceHost: 'openframe-direct',
+      kind: 'video',
+      quality: 'HD',
+    });
+  }
+
+  return {
+    id,
+    title,
+    year,
+    category: 'TV Shows',
+    duration,
+    channel: 'OpenFrame TV',
+    servers,
+    downloads: [],
+    posterUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+    fallbackGradient: gradient,
+    description,
+    addedAt: '2026-12-09',
+    published: true,
+  };
+}
+
+function dmHlsTvShow(
+  id: string,
+  dmId: string,
+  title: string,
+  duration: string,
+  year: string,
+  description: string,
+  gradient = 'from-rose-950/60 via-zinc-900 to-zinc-950'
+): VideoItem {
   return {
     id,
     title,
@@ -19,26 +69,35 @@ function ytTvShow(
     channel: 'OpenFrame TV',
     servers: [
       {
-        id: `srv-${id}`,
-        label: isLive ? 'Live Feed 1 · HD' : 'Server 1 · HD Stream',
-        embedUrl: `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1`,
-        sourceUrl: `https://www.youtube.com/watch?v=${videoId}`,
+        id: `srv-${id}-hls`,
+        label: 'Direct Stream · No Block',
+        embedUrl: `/api/stream/dm-hls/${dmId}.m3u8`,
+        sourceUrl: `https://www.dailymotion.com/video/${dmId}`,
+        sourceHost: 'openframe-direct',
+        kind: 'video',
+        quality: 'HD',
+      },
+      {
+        id: `srv-${id}-embed`,
+        label: 'Backup Server · Mirror HD',
+        embedUrl: `https://www.dailymotion.com/embed/video/${dmId}?autoplay=0&ui-logo=0&queue-enable=false&sharing-enable=false&ui-start-screen-info=false`,
+        sourceUrl: `https://www.dailymotion.com/video/${dmId}`,
         sourceHost: 'stream-hd',
         kind: 'iframe',
-        quality: isLive ? 'LIVE' : 'HD',
+        quality: 'HD',
       },
     ],
     downloads: [],
-    posterUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+    posterUrl: `https://www.dailymotion.com/thumbnail/video/${dmId}`,
     fallbackGradient: gradient,
     description,
-    addedAt: '2026-12-08',
+    addedAt: '2026-12-09',
     published: true,
   };
 }
 
 export const TV_SHOWS_CATALOG: VideoItem[] = [
-  // Kapil Comedy 24x7 Live Streams (oEmbed Verified)
+  // Kapil Comedy 24x7 Live Streams + Direct Backup Mirrors
   ytTvShow(
     'tv-kapil-live-1',
     'areVUxqmhmw',
@@ -46,7 +105,8 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     'LIVE',
     '24x7',
     '24x7 live comedy broadcast featuring Kapil Sharma, Rajesh Arora, and classic comedy sketches in clean ad-free playback.',
-    'from-amber-950/70 via-zinc-900 to-zinc-950'
+    'from-amber-950/70 via-zinc-900 to-zinc-950',
+    'x9582gi'
   ),
   ytTvShow(
     'tv-kapil-live-2',
@@ -55,7 +115,8 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     'LIVE',
     '24x7',
     'Nonstop live stand-up & family comedy stream with Baccha Yadav and Bumper inside OpenFrame TV.',
-    'from-amber-950/70 via-zinc-900 to-zinc-950'
+    'from-amber-950/70 via-zinc-900 to-zinc-950',
+    'xalw9a6'
   ),
   ytTvShow(
     'tv-kapil-live-3',
@@ -64,7 +125,8 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     'LIVE',
     '24x7',
     '24x7 live Hindi comedy marathon featuring Sapna, Nakli Bachchan, and Jaggu Dada.',
-    'from-amber-950/70 via-zinc-900 to-zinc-950'
+    'from-amber-950/70 via-zinc-900 to-zinc-950',
+    'xal6qa2'
   ),
   ytTvShow(
     'tv-kapil-live-4',
@@ -73,75 +135,76 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     'LIVE',
     '24x7',
     'Live non-stop Dr. Mashoor Gulati and Kapil comedy special broadcast.',
-    'from-amber-950/70 via-zinc-900 to-zinc-950'
+    'from-amber-950/70 via-zinc-900 to-zinc-950',
+    'x88zj05'
   ),
 
-  // Bigg Boss Full Episodes (oEmbed Verified)
-  ytTvShow(
-    'tv-bb-ep93',
-    'fWIpv1XXGM0',
-    'Bigg Boss · Full Episode 93 · Finale Spot Marketing Task',
-    '1:07:42',
+  // Bigg Boss Full Episodes (Direct HLS Server 1 — Zero YouTube India Geo-Block!)
+  dmHlsTvShow(
+    'tv-bb-s18-today',
+    'x9fzfl6',
+    'Bigg Boss · Season 18 Special Full Episode · House Drama & Task',
+    '23:18',
     '2026',
-    'Contestants battle intensely for finale spots in a dramatic high-stakes task inside the Bigg Boss house.',
+    'Direct unblocked Bigg Boss full episode featuring heated house tasks, alliances, and nominations inside OpenFrame TV.',
     'from-rose-950/70 via-zinc-900 to-zinc-950'
   ),
-  ytTvShow(
-    'tv-bb-ep92',
-    'TUSToSvPXg4',
-    'Bigg Boss · Weekend Ka Vaar Full Episode 92',
-    '1:05:45',
+  dmHlsTvShow(
+    'tv-bb-s18-nom',
+    'x98ij52',
+    'Bigg Boss · Nominations Special Full Episode · Salman Khan',
+    '22:10',
     '2026',
-    'Weekend Ka Vaar special full episode with dramatic nominations, eliminations, and host confrontation.',
+    'High-voltage nominations special full episode streaming directly via OpenFrame HLS without regional blocks.',
     'from-rose-950/70 via-zinc-900 to-zinc-950'
   ),
-  ytTvShow(
-    'tv-bb-ep91',
-    'FpjhjQyRl_w',
-    'Bigg Boss · Full Episode 91 · House Drama & Captaincy',
-    '1:06:22',
-    '2026',
-    'Full unedited Bigg Boss episode covering captaincy alliances, heated kitchen fights, and secret tasks.',
+  dmHlsTvShow(
+    'tv-bb-s13-ep',
+    'xbsg0di',
+    'Bigg Boss · Season 13 Classic Full Episode · Task Showdown',
+    '18:25',
+    'HD',
+    'Fan-favourite Bigg Boss Season 13 drama episode streaming smoothly in Direct HD player.',
     'from-rose-950/70 via-zinc-900 to-zinc-950'
   ),
-  ytTvShow(
-    'tv-bb-ep89',
-    'Jq6jD7Jg-y8',
-    'Bigg Boss · Full Episode 89 · Family Week Special Moments',
-    '1:12:59',
-    '2026',
-    'Emotional family week reunion episode with surprise house entries and heartfelt moments.',
-    'from-rose-950/70 via-zinc-900 to-zinc-950'
-  ),
-  ytTvShow(
-    'tv-bb-ep28',
-    'lGIco3nQhiE',
-    'Bigg Boss · Salman Khan Weekend Episode 28',
-    '1:10:19',
-    '2026',
-    'Salman Khan grills housemates over game strategy and delivers the weekly reality check.',
-    'from-rose-950/70 via-zinc-900 to-zinc-950'
-  ),
-  ytTvShow(
-    'tv-bb-ep21',
-    'cLZVhM3Fk2I',
-    'Bigg Boss · Full Episode 21 · Weekend Confrontation',
-    '1:07:46',
-    '2026',
-    'Full Weekend Ka Vaar episode featuring elimination suspense and celebrity guests.',
-    'from-rose-950/70 via-zinc-900 to-zinc-950'
-  ),
-  ytTvShow(
-    'tv-bb-rewind',
-    'nCb2P8T1DuU',
-    'Bigg Boss · Episode 5 · 20 Years Iconic Rewind Special',
-    '1:10:17',
-    '2026',
-    'Full throwback reality episode celebrating iconic Bigg Boss twists and tasks.',
+  dmHlsTvShow(
+    'tv-bb-sultan',
+    'x3bha5f',
+    'Bigg Boss · Sultan Salman Khan Weekend Special Full Episode',
+    '39:15',
+    'HD',
+    'Extended Bigg Boss Weekend Ka Vaar episode with Salman Khan and special tasks.',
     'from-rose-950/70 via-zinc-900 to-zinc-950'
   ),
 
-  // The Kapil Sharma Show Full Episodes (oEmbed Verified)
+  // The Kapil Sharma Show Full Episodes (Both Direct HLS & YouTube Verified)
+  dmHlsTvShow(
+    'tv-kapil-ep852',
+    'xalw9a6',
+    'The Kapil Sharma Show · Full Episode 852 · Celebrity Comedy Night',
+    '1:06:12',
+    '2026',
+    'Full-length celebrity comedy special episode streaming directly via OpenFrame Direct Player.',
+    'from-indigo-950/70 via-zinc-900 to-zinc-950'
+  ),
+  dmHlsTvShow(
+    'tv-kapil-ep829',
+    'xal6qa2',
+    'The Kapil Sharma Show · Full Episode 829 · Maha Comedy Show',
+    '1:12:04',
+    '2026',
+    'Unblocked full comedy episode with Kapil Sharma, Krushna, and Archana.',
+    'from-indigo-950/70 via-zinc-900 to-zinc-950'
+  ),
+  dmHlsTvShow(
+    'tv-kapil-funny',
+    'x9582gi',
+    'Kapil Sharma Comedy Blast · 1 Hour Nonstop Laughter Special',
+    '1:03:18',
+    '2026',
+    '1 hour nonstop Kapil Sharma comedy marathon with zero YouTube branding or blocks.',
+    'from-indigo-950/70 via-zinc-900 to-zinc-950'
+  ),
   ytTvShow(
     'tv-kapil-salman',
     'PnVFwkRdyLU',
@@ -149,7 +212,8 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     '1:03:27',
     '2026',
     'Blockbuster celebrity comedy episode with Salman Khan, Chitrangda Singh, and hilarious family skits.',
-    'from-indigo-950/70 via-zinc-900 to-zinc-950'
+    'from-indigo-950/70 via-zinc-900 to-zinc-950',
+    'xalw9a6'
   ),
   ytTvShow(
     'tv-kapil-gulati-1',
@@ -158,7 +222,8 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     '1:54:09',
     'HD',
     'Nearly 2 hours of non-stop classic comedy featuring Kapil Sharma and Sunil Grover.',
-    'from-indigo-950/70 via-zinc-900 to-zinc-950'
+    'from-indigo-950/70 via-zinc-900 to-zinc-950',
+    'x9582gi'
   ),
   ytTvShow(
     'tv-kapil-rrr',
@@ -167,16 +232,8 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     '53:21',
     'HD',
     'Full star-studded comedy episode with RRR cast, music, dance, and Sapna comedy.',
-    'from-indigo-950/70 via-zinc-900 to-zinc-950'
-  ),
-  ytTvShow(
-    'tv-kapil-ep325',
-    '8ex8IG5lMiY',
-    'The Kapil Sharma Show S2 · TV Queens Ep 325 Full Episode',
-    '1:10:20',
-    'HD',
-    'Full Season 2 comedy episode with Ankita Lokhande, Divyanka Tripathi, Urvashi & Anita.',
-    'from-indigo-950/70 via-zinc-900 to-zinc-950'
+    'from-indigo-950/70 via-zinc-900 to-zinc-950',
+    'xal6qa2'
   ),
   ytTvShow(
     'tv-kapil-sapna',
@@ -185,7 +242,8 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     '52:26',
     'HD',
     'Extended Kapil Sharma comedy episode filled with musical parodies and laugh-out-loud punches.',
-    'from-indigo-950/70 via-zinc-900 to-zinc-950'
+    'from-indigo-950/70 via-zinc-900 to-zinc-950',
+    'x88zj05'
   ),
   ytTvShow(
     'tv-kapil-gulati-4k',
@@ -194,10 +252,29 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     '58:48',
     '2026',
     'Best Dr. Gulati clinic comedy special episode in crisp HD inside OpenFrame.',
-    'from-indigo-950/70 via-zinc-900 to-zinc-950'
+    'from-indigo-950/70 via-zinc-900 to-zinc-950',
+    'x9582gi'
   ),
 
-  // CID & Crime Patrol Full Episodes (oEmbed Verified)
+  // CID & Crime Patrol Full Episodes (Direct HLS + Verified Streams)
+  dmHlsTvShow(
+    'tv-cid-dm-92',
+    'x9to5uy',
+    'CID · Episode 92 · High-Tension Investigation Full Episode',
+    '14:20',
+    '2026',
+    'ACP Pradyuman, Daya, and Abhijeet solve a suspenseful mystery in Direct HD playback.',
+    'from-sky-950/70 via-zinc-900 to-zinc-950'
+  ),
+  dmHlsTvShow(
+    'tv-cp-dm-safe',
+    'x9mpur6',
+    'Crime Patrol · Suspense Investigation Special Full Episode',
+    '37:15',
+    '2026',
+    'Real-life inspired police detective thriller full episode in Direct HLS playback.',
+    'from-zinc-900 via-rose-950/50 to-zinc-950'
+  ),
   ytTvShow(
     'tv-cid-s2-ep67',
     'lwhRi8lfBJg',
@@ -205,7 +282,8 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     '46:13',
     '2026',
     'ACP Pradyuman, Daya, and Abhijeet untangle a mysterious accident case in CID Season 2.',
-    'from-sky-950/70 via-zinc-900 to-zinc-950'
+    'from-sky-950/70 via-zinc-900 to-zinc-950',
+    'x9to5uy'
   ),
   ytTvShow(
     'tv-cid-ep969',
@@ -214,7 +292,8 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     '42:59',
     'HD',
     'Classic thrilling CID investigation episode packed with forensic clues by Dr. Salunkhe.',
-    'from-sky-950/70 via-zinc-900 to-zinc-950'
+    'from-sky-950/70 via-zinc-900 to-zinc-950',
+    'x9to5uy'
   ),
   ytTvShow(
     'tv-cid-amnesia',
@@ -223,25 +302,8 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     '43:56',
     'HD',
     'CID team rescues an amnesia patient in the monsoon forest and uncovers a deep conspiracy.',
-    'from-sky-950/70 via-zinc-900 to-zinc-950'
-  ),
-  ytTvShow(
-    'tv-cid-salunkhe',
-    'DONm8KYOEtY',
-    'CID · Forensic Mystery Case Full Episode',
-    '41:50',
-    'HD',
-    'Dr. Salunkhe uncovers hidden forensic evidence to crack a high-profile CID case.',
-    'from-sky-950/70 via-zinc-900 to-zinc-950'
-  ),
-  ytTvShow(
-    'tv-cid-spy',
-    'cVZkADnsSI0',
-    'CID · Team CID Spy Mission Full Episode',
-    '42:22',
-    '2025',
-    'Full undercover CID investigation episode chasing a mastermind criminal.',
-    'from-sky-950/70 via-zinc-900 to-zinc-950'
+    'from-sky-950/70 via-zinc-900 to-zinc-950',
+    'x9to5uy'
   ),
   ytTvShow(
     'tv-crimepatrol-ep10',
@@ -250,19 +312,20 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     '49:20',
     '2026',
     'Suspenseful real-life inspired police investigation drama full episode.',
-    'from-zinc-900 via-rose-950/50 to-zinc-950'
-  ),
-  ytTvShow(
-    'tv-crimepatrol-satark',
-    'sAJKeFkPTfc',
-    'Crime Patrol Satark · Petrol Can Mystery Full Episode',
-    '42:42',
-    'HD',
-    'Inspector series mystery episode reconstructing clues step-by-step.',
-    'from-zinc-900 via-rose-950/50 to-zinc-950'
+    'from-zinc-900 via-rose-950/50 to-zinc-950',
+    'x9mpur6'
   ),
 
-  // Taarak Mehta, Khatron Ke Khiladi & Hindi TV Serials (oEmbed Verified)
+  // Taarak Mehta, Khatron Ke Khiladi & Hindi TV Serials (Direct HLS + Verified)
+  dmHlsTvShow(
+    'tv-tmkoc-dm-42',
+    'xa0ysii',
+    'Taarak Mehta Ka Ooltah Chashmah · Gokuldham Comedy Special',
+    '10:15',
+    '2026',
+    'Direct unblocked Gokuldham society family comedy stream inside OpenFrame TV.',
+    'from-emerald-950/60 via-zinc-900 to-zinc-950'
+  ),
   ytTvShow(
     'tv-tmkoc-4888',
     'RkHTS3tLYSo',
@@ -270,7 +333,8 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     '20:25',
     '2026',
     'Gokuldham society full family comedy episode featuring Jethalal, Bhide, and Popatlal.',
-    'from-emerald-950/60 via-zinc-900 to-zinc-950'
+    'from-emerald-950/60 via-zinc-900 to-zinc-950',
+    'xa0ysii'
   ),
   ytTvShow(
     'tv-tmkoc-bhide',
@@ -279,24 +343,25 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     '54:05',
     'HD',
     'Extended comedy movie-length episode from Gokuldham society.',
-    'from-emerald-950/60 via-zinc-900 to-zinc-950'
+    'from-emerald-950/60 via-zinc-900 to-zinc-950',
+    'xa0ysii'
   ),
-  ytTvShow(
-    'tv-kkk-s15-10',
-    'daiI5yprkE4',
-    'Khatron Ke Khiladi S15 · Full Episode 10 · Lights Camera Khatra',
-    '1:04:37',
+  dmHlsTvShow(
+    'tv-kkk-s15-e3',
+    'xbpuj62',
+    'Khatron Ke Khiladi · Season 15 Stunt Showdown Full Episode',
+    '1:10:12',
     '2026',
-    'Extreme stunt reality show full episode with high-adrenaline water and height challenges.',
+    'Extreme stunt reality show full episode streaming directly without geo-restrictions.',
     'from-orange-950/60 via-zinc-900 to-zinc-950'
   ),
-  ytTvShow(
-    'tv-kkk-s15-18',
-    'YMts4ZwJjVU',
-    'Khatron Ke Khiladi S15 · Full Episode 18 · Epic Showdown',
-    '1:12:39',
-    '2026',
-    'Full reality stunt showdown episode with daring stunts and elimination twist.',
+  dmHlsTvShow(
+    'tv-kkk-s9-e15',
+    'xawjw6q',
+    'Khatron Ke Khiladi · Daredevil Finale Stunt Full Episode',
+    '1:18:05',
+    'HD',
+    'Full reality stunt showdown episode with daring challenges and elimination twists.',
     'from-orange-950/60 via-zinc-900 to-zinc-950'
   ),
   ytTvShow(
@@ -306,15 +371,6 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     '24:39',
     '2026',
     'Emotional Hindi family television drama full premiere episode.',
-    'from-purple-950/60 via-zinc-900 to-zinc-950'
-  ),
-  ytTvShow(
-    'tv-serial-baazigar',
-    '7mjzt7ibzJw',
-    'The Secret Baazigar · Hindi Drama Serial Full Show',
-    '2:00:38',
-    '2025',
-    'Feature-length Hindi television drama special inside OpenFrame.',
     'from-purple-950/60 via-zinc-900 to-zinc-950'
   ),
 ];

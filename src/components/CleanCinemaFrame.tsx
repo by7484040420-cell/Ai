@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -33,6 +33,7 @@ interface CleanCinemaFrameProps {
   onToggleFullDisplay?: () => void;
   onToggleFillCover?: () => void;
   onSwitchMirror?: () => void;
+  onAutoBlocked?: (errorCode?: number) => void;
 }
 
 function extractYoutubeId(rawUrl: string): string {
@@ -42,15 +43,63 @@ function extractYoutubeId(rawUrl: string): string {
   return m?.[1] ?? '';
 }
 
-function appendAutoplay(rawUrl: string): string {
+function prepareEmbedUrl(rawUrl: string, autoplay: boolean, isYouTube: boolean): string {
   try {
     const parsed = new URL(rawUrl);
-    parsed.searchParams.set('autoplay', '1');
-    parsed.searchParams.set('playsinline', '1');
+    if (isYouTube) {
+      parsed.searchParams.set('enablejsapi', '1');
+      parsed.searchParams.set('widgetid', '1');
+      if (typeof window !== 'undefined' && window.location?.origin?.startsWith('http')) {
+        parsed.searchParams.set('origin', window.location.origin);
+      }
+    }
+    if (autoplay) {
+      parsed.searchParams.set('autoplay', '1');
+      parsed.searchParams.set('playsinline', '1');
+    }
     return parsed.toString();
   } catch {
-    return rawUrl.includes('?') ? `${rawUrl}&autoplay=1&playsinline=1` : `${rawUrl}?autoplay=1&playsinline=1`;
+    const sep = rawUrl.includes('?') ? '&' : '?';
+    return `${rawUrl}${sep}${autoplay ? 'autoplay=1&playsinline=1&' : ''}${
+      isYouTube ? 'enablejsapi=1&widgetid=1' : ''
+    }`;
   }
+}
+
+interface YTGlobal {
+  Player?: new (
+    el: HTMLIFrameElement,
+    opts: { events?: { onError?: (ev: { data?: number }) => void } }
+  ) => { destroy?: () => void };
+}
+
+let ytApiPromise: Promise<YTGlobal | null> | null = null;
+function loadYoutubeIframeApi(): Promise<YTGlobal | null> {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  const win = window as unknown as { YT?: YTGlobal; onYouTubeIframeAPIReady?: () => void };
+  if (win.YT?.Player) return Promise.resolve(win.YT);
+  if (!ytApiPromise) {
+    ytApiPromise = new Promise((resolve) => {
+      const prevReady = win.onYouTubeIframeAPIReady;
+      const timer = window.setTimeout(() => resolve(win.YT ?? null), 4500);
+      win.onYouTubeIframeAPIReady = () => {
+        window.clearTimeout(timer);
+        prevReady?.();
+        resolve(win.YT ?? null);
+      };
+      if (!document.querySelector('script[src*="youtube.com/iframe_api"]')) {
+        const s = document.createElement('script');
+        s.src = 'https://www.youtube.com/iframe_api';
+        s.async = true;
+        s.onerror = () => {
+          window.clearTimeout(timer);
+          resolve(null);
+        };
+        document.head.appendChild(s);
+      }
+    });
+  }
+  return ytApiPromise;
 }
 
 export function CleanCinemaFrame({
@@ -71,12 +120,20 @@ export function CleanCinemaFrame({
   onToggleFullDisplay,
   onToggleFillCover,
   onSwitchMirror,
+  onAutoBlocked,
 }: CleanCinemaFrameProps) {
   const [shieldActive, setShieldActive] = useState(true);
   const [tvCornerCrop, setTvCornerCrop] = useState(false);
   const [frameErrored, setFrameErrored] = useState(false);
   const [hasStarted, setHasStarted] = useState(autoStart);
   const [posterFailed, setPosterFailed] = useState(false);
+
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const blockedNotifiedRef = useRef(false);
+  const onAutoBlockedRef = useRef(onAutoBlocked);
+  useEffect(() => {
+    onAutoBlockedRef.current = onAutoBlocked;
+  }, [onAutoBlocked]);
 
   const ytId = extractYoutubeId(embedUrl);
   const isYouTubeEmbed =
@@ -85,13 +142,90 @@ export function CleanCinemaFrame({
   useEffect(() => {
     setFrameErrored(false);
     setPosterFailed(false);
+    blockedNotifiedRef.current = false;
     setHasStarted(autoStart || !isYouTubeEmbed);
   }, [embedUrl, autoStart, isYouTubeEmbed]);
+
+  useEffect(() => {
+    if (!isYouTubeEmbed || !hasStarted) return;
+    let cancelled = false;
+    let ytPlayerInstance: { destroy?: () => void } | null = null;
+
+    const triggerBlock = (code?: number) => {
+      if (cancelled) return;
+      setFrameErrored(true);
+      if (!blockedNotifiedRef.current) {
+        blockedNotifiedRef.current = true;
+        onAutoBlockedRef.current?.(code);
+      }
+    };
+
+    const onMessage = (event: MessageEvent) => {
+      if (
+        typeof event.origin === 'string' &&
+        !event.origin.includes('youtube') &&
+        event.source !== iframeRef.current?.contentWindow
+      ) {
+        return;
+      }
+      if (typeof event.data !== 'string' || !event.data.startsWith('{')) return;
+      try {
+        const payload = JSON.parse(event.data) as {
+          event?: string;
+          info?: {
+            errorCode?: number;
+            videoData?: { errorCode?: string | number };
+          } | number;
+        };
+        if (payload.event === 'onError') {
+          const code = typeof payload.info === 'number' ? payload.info : undefined;
+          triggerBlock(code);
+        } else if (
+          payload.event === 'infoDelivery' &&
+          payload.info &&
+          typeof payload.info === 'object' &&
+          (payload.info.errorCode || payload.info.videoData?.errorCode)
+        ) {
+          const rawCode = Number(payload.info.errorCode ?? payload.info.videoData?.errorCode);
+          triggerBlock(Number.isFinite(rawCode) ? rawCode : 150);
+        }
+      } catch {
+        // Ignore non-JSON iframe messages
+      }
+    };
+    window.addEventListener('message', onMessage);
+
+    void loadYoutubeIframeApi().then((YT) => {
+      if (cancelled || !YT?.Player || !iframeRef.current) return;
+      try {
+        ytPlayerInstance = new YT.Player(iframeRef.current, {
+          events: {
+            onError: (ev) => {
+              const code = typeof ev?.data === 'number' ? ev.data : 150;
+              triggerBlock(code);
+            },
+          },
+        });
+      } catch {
+        // PostMessage listener remains active as fallback
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('message', onMessage);
+      try {
+        ytPlayerInstance?.destroy?.();
+      } catch {
+        // Ignore player cleanup error
+      }
+    };
+  }, [isYouTubeEmbed, hasStarted]);
 
   const cleanTitle = sanitizeDisplayTitle(title);
   const isLive = isLiveStreamItem(duration, category);
   const baseSrc = optimizeEmbedUrl(embedUrl, dataSaver);
-  const activeSrc = hasStarted ? appendAutoplay(baseSrc) : baseSrc;
+  const activeSrc = prepareEmbedUrl(baseSrc, hasStarted, isYouTubeEmbed);
 
   const resolvedPoster = optimizePosterUrl(
     posterUrl || (ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : undefined),
@@ -173,10 +307,37 @@ export function CleanCinemaFrame({
         </button>
       ) : (
         <iframe
+          ref={iframeRef}
           key={`${embedUrl}-${dataSaver ? 'low' : 'hd'}-${hasStarted ? 'play' : 'idle'}`}
           src={activeSrc}
           title={cleanTitle}
-          onError={() => setFrameErrored(true)}
+          onLoad={() => {
+            if (!isYouTubeEmbed || !iframeRef.current?.contentWindow) return;
+            const ping = () => {
+              try {
+                iframeRef.current?.contentWindow?.postMessage(
+                  JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }),
+                  '*'
+                );
+                iframeRef.current?.contentWindow?.postMessage(
+                  JSON.stringify({ event: 'listening', id: 'openframe' }),
+                  '*'
+                );
+              } catch {
+                // Ignore cross-origin post error
+              }
+            };
+            ping();
+            window.setTimeout(ping, 400);
+            window.setTimeout(ping, 1200);
+          }}
+          onError={() => {
+            setFrameErrored(true);
+            if (!blockedNotifiedRef.current) {
+              blockedNotifiedRef.current = true;
+              onAutoBlocked?.();
+            }
+          }}
           className={`h-full w-full border-0 transition-transform duration-300 ${frameScaleClass}`}
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
           referrerPolicy="strict-origin-when-cross-origin"

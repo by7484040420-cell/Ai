@@ -96,6 +96,7 @@ type ExplorerMode =
   | 'cricket'
   | 'news'
   | 'tvshows'
+  | 'worldtv'
   | 'movies'
   | 'songs'
   | 'freemovies'
@@ -112,6 +113,15 @@ type TvShowCat =
   | 'comedy'
   | 'reality'
   | 'serials';
+type WorldTvCat =
+  | 'all'
+  | 'movies'
+  | 'entertainment'
+  | 'music'
+  | 'sports'
+  | 'news'
+  | 'comedy'
+  | 'kids';
 type MovieCat =
   | 'all'
   | 'webseries'
@@ -131,6 +141,7 @@ type PeerTubeCat = 'all' | 'hindi' | 'action' | 'scifi' | 'animation' | 'documen
 type ArchiveCollection = 'all' | 'hindi' | 'cartoons' | 'scifi' | 'world';
 
 interface OttShelvesPayload {
+  worldLiveTv?: VideoItem[];
   webSeries?: VideoItem[];
   tvShows?: VideoItem[];
   crimeThriller?: VideoItem[];
@@ -274,9 +285,29 @@ export default function App() {
             .map((item) => normalizeCatalogItem(item, starterMap))
             .filter((item): item is VideoItem => item !== null && item.servers.length > 0);
           if (normalized.length > 0) {
-            const existingIds = new Set(normalized.map((v) => v.id));
+            const staleGeoBlockedIds = new Set([
+              'tv-bb-ep93',
+              'tv-bb-ep92',
+              'tv-bb-ep91',
+              'tv-bb-ep89',
+              'tv-bb-ep28',
+              'tv-bb-ep21',
+              'tv-bb-rewind',
+              'tv-kkk-s15-10',
+              'tv-kkk-s15-18',
+              'dm-x9s9i84',
+              'dm-xbn0gga',
+              'ia-slow-motion-templae',
+              'ia-hindi-songs-capcut-templates',
+            ]);
+            const cleaned = normalized.filter((n) => !staleGeoBlockedIds.has(n.id));
+            const existingIds = new Set(cleaned.map((v) => v.id));
             const newStarterItems = STARTER_CATALOG.filter((s) => !existingIds.has(s.id));
-            return [...newStarterItems, ...normalized.filter((n) => !starterMap.has(n.id)), ...normalized.filter((n) => starterMap.has(n.id))];
+            return [
+              ...newStarterItems,
+              ...cleaned.filter((n) => !starterMap.has(n.id)),
+              ...cleaned.filter((n) => starterMap.has(n.id)),
+            ];
           }
         }
       }
@@ -567,7 +598,7 @@ export default function App() {
   const [cricketSearch, setCricketSearch] = useState('');
   const [cricketStreams, setCricketStreams] = useState<VideoItem[]>(
     () =>
-      readApiCache<VideoItem[]>('live:cricket_live:') ??
+      readApiCache<VideoItem[]>('live2:cricket_live:') ??
       STARTER_CATALOG.filter((v) => v.category === 'Live Cricket' || v.category === 'Cricket News')
   );
   const [cricketPage, setCricketPage] = useState(1);
@@ -580,7 +611,7 @@ export default function App() {
   const [newsSearch, setNewsSearch] = useState('');
   const [newsStreams, setNewsStreams] = useState<VideoItem[]>(
     () =>
-      readApiCache<VideoItem[]>('live:news_hindi:') ??
+      readApiCache<VideoItem[]>('live2:news_hindi:') ??
       STARTER_CATALOG.filter((v) => v.category === 'Live News')
   );
   const [newsPage, setNewsPage] = useState(1);
@@ -588,12 +619,12 @@ export default function App() {
   const [newsLoading, setNewsLoading] = useState(false);
   const [newsError, setNewsError] = useState<string | null>(null);
 
-  // Live TV Shows & Full Episodes Hub (Bigg Boss, Kapil Comedy Live, CID, Taarak Mehta)
+  // Live TV Shows & Full Episodes Hub (Bigg Boss Direct HLS, Kapil Comedy Live, CID, Taarak Mehta)
   const [tvShowCat, setTvShowCat] = useState<TvShowCat>('all');
   const [tvShowSearch, setTvShowSearch] = useState('');
   const [tvShowStreams, setTvShowStreams] = useState<VideoItem[]>(
     () =>
-      readApiCache<VideoItem[]>('tv-shows:all:') ??
+      readApiCache<VideoItem[]>('tv-shows-v4:all:') ??
       STARTER_CATALOG.filter((v) => v.category === 'TV Shows')
   );
   const [tvShowPage, setTvShowPage] = useState(1);
@@ -601,12 +632,23 @@ export default function App() {
   const [tvShowLoading, setTvShowLoading] = useState(false);
   const [tvShowError, setTvShowError] = useState<string | null>(null);
 
+  // World Live TV Hub (100% Zero-Iframe Direct HLS Channels: India & Global Movies, Music, Sports, News)
+  const [worldTvCat, setWorldTvCat] = useState<WorldTvCat>('all');
+  const [worldTvSearch, setWorldTvSearch] = useState('');
+  const [worldTvStreams, setWorldTvStreams] = useState<VideoItem[]>(
+    () => readApiCache<VideoItem[]>('world-tv-v1:all:') ?? []
+  );
+  const [worldTvPage, setWorldTvPage] = useState(1);
+  const [worldTvHasMore, setWorldTvHasMore] = useState(true);
+  const [worldTvLoading, setWorldTvLoading] = useState(false);
+  const [worldTvError, setWorldTvError] = useState<string | null>(null);
+
   // Hindi Dubbed Movies state
   const [movieCategory, setMovieCategory] = useState<MovieCat>('all');
   const [movieSearch, setMovieSearch] = useState('');
   const [liveMovies, setLiveMovies] = useState<VideoItem[]>(
     () =>
-      readApiCache<VideoItem[]>('yt-movies:all:') ??
+      readApiCache<VideoItem[]>('yt-movies-v3:all:') ??
       STARTER_CATALOG.filter(
         (v) => v.category === 'Hindi Dub' || v.category === 'Sci-Fi' || v.category === 'Series'
       )
@@ -621,7 +663,7 @@ export default function App() {
   const [songSearch, setSongSearch] = useState('');
   const [liveSongs, setLiveSongs] = useState<VideoItem[]>(
     () =>
-      readApiCache<VideoItem[]>('yt-songs:all:') ??
+      readApiCache<VideoItem[]>('yt-songs-v2:all:') ??
       STARTER_CATALOG.filter((v) => v.category === 'Hindi Songs' || v.category === 'Bhojpuri Songs')
   );
   const [songPage, setSongPage] = useState(1);
@@ -634,7 +676,7 @@ export default function App() {
   const [dmSearch, setDmSearch] = useState('');
   const [dmMovies, setDmMovies] = useState<VideoItem[]>(
     () =>
-      readApiCache<VideoItem[]>('dm-movies:hindi:') ??
+      readApiCache<VideoItem[]>('dm-movies-v2:hindi:') ??
       STARTER_CATALOG.filter((v) => v.id.startsWith('dm-') || v.category === 'Hindi Dub').slice(0, 48)
   );
   const [dmPage, setDmPage] = useState(1);
@@ -647,7 +689,7 @@ export default function App() {
   const [peertubeSearch, setPeertubeSearch] = useState('');
   const [peertubeVideos, setPeertubeVideos] = useState<VideoItem[]>(
     () =>
-      readApiCache<VideoItem[]>('pt-videos:all:') ??
+      readApiCache<VideoItem[]>('pt-videos-v2:all:') ??
       STARTER_CATALOG.filter((v) => v.id.startsWith('pt-') || v.servers.some((s) => s.kind === 'video'))
   );
   const [peertubePage, setPeertubePage] = useState(1);
@@ -660,7 +702,7 @@ export default function App() {
   const [iaSearch, setIaSearch] = useState('');
   const [iaMovies, setIaMovies] = useState<VideoItem[]>(
     () =>
-      readApiCache<VideoItem[]>('ia-movies:all:') ??
+      readApiCache<VideoItem[]>('ia-movies-v2:all:') ??
       STARTER_CATALOG.filter((v) => v.id.startsWith('ia-') || v.category === 'Classic')
   );
   const [iaPage, setIaPage] = useState(1);
@@ -672,7 +714,8 @@ export default function App() {
   // Curated OTT Multi-Genre Shelves + Live Online Search State
   const [ottShelves, setOttShelves] = useState<OttShelvesPayload>(
     () =>
-      readApiCache<OttShelvesPayload>('ott-shelves:v2') ?? {
+      readApiCache<OttShelvesPayload>('ott-shelves:v5') ?? {
+        worldLiveTv: [],
         webSeries: STARTER_CATALOG.filter((v) => v.category === 'Series'),
         tvShows: STARTER_CATALOG.filter((v) => v.category === 'TV Shows'),
         crimeThriller: STARTER_CATALOG.filter((v) =>
@@ -703,7 +746,7 @@ export default function App() {
     append = false
   ) => {
     const isNews = section.startsWith('news_');
-    const cacheKey = `live:${section}:${queryText.trim().toLowerCase()}`;
+    const cacheKey = `live2:${section}:${queryText.trim().toLowerCase()}`;
     if (page === 1 && !append) {
       const cached = readApiCache<VideoItem[]>(cacheKey);
       if (cached && cached.length > 0) {
@@ -816,7 +859,7 @@ export default function App() {
     page = 1,
     append = false
   ) => {
-    const cacheKey = `tv-shows:${cat}:${queryText.trim().toLowerCase()}`;
+    const cacheKey = `tv-shows-v4:${cat}:${queryText.trim().toLowerCase()}`;
     if (page === 1 && !append) {
       const cached = readApiCache<VideoItem[]>(cacheKey);
       if (cached && cached.length > 0) setTvShowStreams(cached);
@@ -833,7 +876,7 @@ export default function App() {
       params.set('page', String(page));
       if (queryText.trim()) params.set('q', queryText.trim());
       const res = await fetch(apiUrl(`/api/tv-shows?${params.toString()}`), {
-        signal: AbortSignal.timeout(9500),
+        signal: AbortSignal.timeout(12000),
       });
       if (res.ok) {
         const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
@@ -848,11 +891,11 @@ export default function App() {
       const tvQueries: Record<TvShowCat, string> = {
         all: 'kapil sharma bigg boss cid full episode hindi',
         live: 'kapil sharma show comedy live 24x7',
-        biggboss: 'bigg boss full episode hindi',
+        biggboss: 'bigg boss 18 full episode',
         kapil: 'the kapil sharma show full episode',
         cid: 'cid full episode hindi crime patrol',
         comedy: 'taarak mehta ka ooltah chashmah comedy episode',
-        reality: 'khatron ke khiladi indian idol reality show',
+        reality: 'khatron ke khiladi bigg boss full episode',
         serials: 'hindi tv serial full episode',
       };
       const qClean = queryText.trim().toLowerCase();
@@ -866,16 +909,24 @@ export default function App() {
           const hay = `${v.title} ${v.description}`.toLowerCase();
           if (qClean) return hay.includes(qClean);
           if (cat === 'live') return v.duration === 'LIVE';
-          if (cat === 'biggboss') return /bigg boss/i.test(hay);
+          if (cat === 'biggboss') return /bigg boss/i.test(hay) && v.servers.some((s) => s.kind === 'video');
           if (cat === 'kapil') return /kapil/i.test(hay);
           if (cat === 'cid') return /\bcid\b|crime patrol/i.test(hay);
           if (cat === 'comedy') return /comedy|kapil|taarak/i.test(hay);
-          if (cat === 'reality') return /bigg boss|khatron|reality/i.test(hay);
+          if (cat === 'reality') return /bigg boss|khatron|reality/i.test(hay) && v.servers.some((s) => s.kind === 'video');
           if (cat === 'serials') return /taarak|serial|episode/i.test(hay);
           return true;
         },
       });
       hasMore = fetched.length > 0 && page < 12;
+    }
+
+    if (cat === 'biggboss' || cat === 'reality') {
+      fetched = fetched.filter(
+        (v) =>
+          v.servers.some((s) => s.kind === 'video') &&
+          !v.id.startsWith('yt-tv-')
+      );
     }
 
     if (fetched.length > 0) {
@@ -887,7 +938,11 @@ export default function App() {
       setTvShowPage(page);
       setTvShowHasMore(hasMore);
     } else if (!append) {
-      const starterBackup = STARTER_CATALOG.filter((v) => v.category === 'TV Shows');
+      const starterBackup = STARTER_CATALOG.filter((v) => {
+        if (v.category !== 'TV Shows') return false;
+        if (cat === 'biggboss') return /bigg boss/i.test(v.title) && v.servers.some((s) => s.kind === 'video');
+        return true;
+      });
       setTvShowStreams((prev) => (prev.length > 0 ? prev : starterBackup));
       if (starterBackup.length === 0) {
         setTvShowError('Check connection and tap Find to refresh live TV shows.');
@@ -896,13 +951,61 @@ export default function App() {
     setTvShowLoading(false);
   };
 
+  const loadWorldTv = async (
+    cat: WorldTvCat,
+    queryText: string,
+    page = 1,
+    append = false
+  ) => {
+    const cacheKey = `world-tv-v1:${cat}:${queryText.trim().toLowerCase()}`;
+    if (page === 1 && !append) {
+      const cached = readApiCache<VideoItem[]>(cacheKey);
+      if (cached && cached.length > 0) setWorldTvStreams(cached);
+    }
+    setWorldTvLoading(true);
+    setWorldTvError(null);
+
+    let fetched: VideoItem[] = [];
+    let hasMore = page < 12;
+
+    try {
+      const params = new URLSearchParams();
+      params.set('cat', cat);
+      params.set('page', String(page));
+      if (queryText.trim()) params.set('q', queryText.trim());
+      const res = await fetch(apiUrl(`/api/world-tv?${params.toString()}`), {
+        signal: AbortSignal.timeout(14000),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
+        fetched = Array.isArray(data.items) ? data.items : [];
+        if (typeof data.hasMore === 'boolean') hasMore = data.hasMore;
+      }
+    } catch {
+      // Handle offline cleanly below
+    }
+
+    if (fetched.length > 0) {
+      setWorldTvStreams((prev) => {
+        const next = append ? mergeUniqueItems(prev, fetched) : fetched;
+        writeApiCache(cacheKey, next.slice(0, 60));
+        return next;
+      });
+      setWorldTvPage(page);
+      setWorldTvHasMore(hasMore);
+    } else if (!append && worldTvStreams.length === 0) {
+      setWorldTvError('Live TV channels need an active internet connection — tap Find to retry.');
+    }
+    setWorldTvLoading(false);
+  };
+
   const loadHindiMovies = async (
     cat: MovieCat,
     queryText: string,
     page = 1,
     append = false
   ) => {
-    const cacheKey = `yt-movies:${cat}:${queryText.trim().toLowerCase()}`;
+    const cacheKey = `yt-movies-v3:${cat}:${queryText.trim().toLowerCase()}`;
     if (page === 1 && !append) {
       const cached = readApiCache<VideoItem[]>(cacheKey);
       if (cached && cached.length > 0) setLiveMovies(cached);
@@ -996,7 +1099,7 @@ export default function App() {
   };
 
   const loadSongs = async (cat: SongCat, queryText: string, page = 1, append = false) => {
-    const cacheKey = `yt-songs:${cat}:${queryText.trim().toLowerCase()}`;
+    const cacheKey = `yt-songs-v2:${cat}:${queryText.trim().toLowerCase()}`;
     if (page === 1 && !append) {
       const cached = readApiCache<VideoItem[]>(cacheKey);
       if (cached && cached.length > 0) setLiveSongs(cached);
@@ -1081,7 +1184,7 @@ export default function App() {
     page = 1,
     append = false
   ) => {
-    const cacheKey = `dm-movies:${cat}:${queryText.trim().toLowerCase()}`;
+    const cacheKey = `dm-movies-v2:${cat}:${queryText.trim().toLowerCase()}`;
     if (page === 1 && !append) {
       const cached = readApiCache<VideoItem[]>(cacheKey);
       if (cached && cached.length > 0) setDmMovies(cached);
@@ -1149,7 +1252,7 @@ export default function App() {
     append = false,
     collection: ArchiveCollection = iaCollection
   ) => {
-    const cacheKey = `ia-movies:${collection}:${queryText.trim().toLowerCase()}`;
+    const cacheKey = `ia-movies-v2:${collection}:${queryText.trim().toLowerCase()}`;
     if (page === 1 && !append) {
       const cached = readApiCache<VideoItem[]>(cacheKey);
       if (cached && cached.length > 0) setIaMovies(cached);
@@ -1217,7 +1320,7 @@ export default function App() {
     page = 1,
     append = false
   ) => {
-    const cacheKey = `pt-videos:${cat}:${queryText.trim().toLowerCase()}`;
+    const cacheKey = `pt-videos-v2:${cat}:${queryText.trim().toLowerCase()}`;
     if (page === 1 && !append) {
       const cached = readApiCache<VideoItem[]>(cacheKey);
       if (cached && cached.length > 0) setPeertubeVideos(cached);
@@ -1281,11 +1384,15 @@ export default function App() {
 
   const loadOttShelves = async () => {
     try {
-      const res = await fetch(apiUrl('/api/ott-shelves'), { signal: AbortSignal.timeout(9500) });
+      const res = await fetch(apiUrl('/api/ott-shelves'), { signal: AbortSignal.timeout(12000) });
       if (!res.ok) return;
       const data = (await res.json()) as OttShelvesPayload;
       setOttShelves((prev) => {
         const payload: OttShelvesPayload = {
+          worldLiveTv: mergeUniqueItems(
+            Array.isArray(data.worldLiveTv) ? data.worldLiveTv : [],
+            prev.worldLiveTv ?? []
+          ),
           webSeries: mergeUniqueItems(
             Array.isArray(data.webSeries) ? data.webSeries : [],
             prev.webSeries ?? []
@@ -1307,7 +1414,7 @@ export default function App() {
             prev.animeFamily ?? []
           ),
         };
-        writeApiCache('ott-shelves:v2', payload);
+        writeApiCache('ott-shelves:v5', payload);
         return payload;
       });
     } catch {
@@ -1321,11 +1428,14 @@ export default function App() {
     setOnlineSearchLoading(true);
     try {
       const encoded = encodeURIComponent(clean);
-      const [movieRes, tvRes, songRes, liveRes, ptRes] = await Promise.allSettled([
+      const [movieRes, tvRes, worldTvRes, songRes, liveRes, ptRes] = await Promise.allSettled([
         fetch(apiUrl(`/api/youtube/hindi-movies?q=${encoded}&page=1`)).then((r) =>
           r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
         ),
         fetch(apiUrl(`/api/tv-shows?q=${encoded}&page=1`)).then((r) =>
+          r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
+        ),
+        fetch(apiUrl(`/api/world-tv?q=${encoded}&page=1`)).then((r) =>
           r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
         ),
         fetch(apiUrl(`/api/youtube/songs?q=${encoded}&page=1`)).then((r) =>
@@ -1339,7 +1449,7 @@ export default function App() {
         ),
       ]);
       const collected: VideoItem[] = [];
-      for (const settled of [movieRes, tvRes, songRes, liveRes, ptRes]) {
+      for (const settled of [tvRes, worldTvRes, movieRes, songRes, liveRes, ptRes]) {
         if (settled.status === 'fulfilled' && Array.isArray(settled.value.items)) {
           collected.push(...settled.value.items);
         }
@@ -1363,6 +1473,7 @@ export default function App() {
     void loadLiveHub('cricket_live', '', 1, false);
     void loadLiveHub('news_hindi', '', 1, false);
     void loadTvShows('all', '', 1, false);
+    void loadWorldTv('all', '', 1, false);
     void loadHindiMovies('all', '', 1, false);
     void loadSongs('all', '', 1, false);
     void loadPeerTubeVideos('all', '', 1, false);
@@ -1427,6 +1538,7 @@ export default function App() {
 
   const ottMergedItems = useMemo(
     () => [
+      ...(ottShelves.worldLiveTv ?? []),
       ...(ottShelves.tvShows ?? []),
       ...(ottShelves.webSeries ?? []),
       ...(ottShelves.crimeThriller ?? []),
@@ -1442,6 +1554,7 @@ export default function App() {
       cricketStreams.find((v) => v.id === activeVideoId) ??
       newsStreams.find((v) => v.id === activeVideoId) ??
       tvShowStreams.find((v) => v.id === activeVideoId) ??
+      worldTvStreams.find((v) => v.id === activeVideoId) ??
       liveMovies.find((v) => v.id === activeVideoId) ??
       liveSongs.find((v) => v.id === activeVideoId) ??
       ottMergedItems.find((v) => v.id === activeVideoId) ??
@@ -1457,6 +1570,7 @@ export default function App() {
       cricketStreams,
       newsStreams,
       tvShowStreams,
+      worldTvStreams,
       liveMovies,
       liveSongs,
       ottMergedItems,
@@ -1473,6 +1587,7 @@ export default function App() {
   const partyCatalog = useMemo(() => {
     const map = new Map<string, VideoItem>();
     for (const v of videos.filter((x) => x.published !== false)) map.set(v.id, v);
+    for (const w of worldTvStreams) if (!map.has(w.id)) map.set(w.id, w);
     for (const c of cricketStreams) if (!map.has(c.id)) map.set(c.id, c);
     for (const n of newsStreams) if (!map.has(n.id)) map.set(n.id, n);
     for (const tv of tvShowStreams) if (!map.has(tv.id)) map.set(tv.id, tv);
@@ -1486,6 +1601,7 @@ export default function App() {
     return Array.from(map.values());
   }, [
     videos,
+    worldTvStreams,
     cricketStreams,
     newsStreams,
     tvShowStreams,
@@ -1623,7 +1739,22 @@ export default function App() {
       iaMovies
     );
 
+    const worldTvItems = mergeUniqueItems(worldTvStreams, ottShelves.worldLiveTv ?? []);
+
     return [
+      ...(worldTvItems.length > 0
+        ? [
+            {
+              title: 'World Live TV Channels (Direct · No Iframe)',
+              items: worldTvItems,
+              onViewAll: () => jumpToExplorer('worldtv'),
+              onLoadMore: worldTvHasMore
+                ? () => void loadWorldTv(worldTvCat, worldTvSearch, worldTvPage + 1, true)
+                : undefined,
+              loadingMore: worldTvLoading,
+            },
+          ]
+        : []),
       {
         title: 'Live Cricket & Match Highlights',
         items: cricketItems,
@@ -1722,6 +1853,12 @@ export default function App() {
     ];
   }, [
     publishedVideos,
+    worldTvStreams,
+    worldTvHasMore,
+    worldTvCat,
+    worldTvSearch,
+    worldTvPage,
+    worldTvLoading,
     cricketStreams,
     newsStreams,
     tvShowStreams,
@@ -1924,6 +2061,7 @@ export default function App() {
     if (mode === 'news' && newsStreams.length === 0) void loadLiveHub(newsSection, '', 1, false);
     if (mode === 'cricket' && cricketStreams.length === 0) void loadLiveHub(cricketSection, '', 1, false);
     if (mode === 'tvshows' && tvShowStreams.length === 0) void loadTvShows(tvShowCat, '', 1, false);
+    if (mode === 'worldtv' && worldTvStreams.length === 0) void loadWorldTv(worldTvCat, '', 1, false);
     explorerSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
@@ -2877,6 +3015,22 @@ export default function App() {
 
                     <button
                       type="button"
+                      onClick={() => {
+                        setExplorerMode('worldtv');
+                        if (worldTvStreams.length === 0) void loadWorldTv(worldTvCat, '', 1, false);
+                      }}
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        explorerMode === 'worldtv'
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-zinc-950 border border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      }`}
+                    >
+                      <Globe className="h-4 w-4" aria-hidden="true" />
+                      <span>World Live TV</span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => setExplorerMode('movies')}
                       className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                         explorerMode === 'movies'
@@ -3315,6 +3469,128 @@ export default function App() {
                               ) : (
                                 <span>
                                   Load More TV Shows ({tvShowStreams.length} loaded · Page {tvShowPage})
+                                </span>
+                              )}
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* EXPLORER 2C: WORLD LIVE TV CHANNELS (ZERO-IFRAME DIRECT HLS VIA IPTV-ORG) */}
+                {explorerMode === 'worldtv' && (
+                  <div className="space-y-4">
+                    <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(
+                          [
+                            ['all', 'All India & World TV'],
+                            ['movies', '24x7 Movies TV'],
+                            ['entertainment', 'Entertainment TV'],
+                            ['music', 'Music TV Channels'],
+                            ['sports', 'Sports TV'],
+                            ['news', 'Live News TV'],
+                            ['comedy', 'Comedy TV'],
+                            ['kids', 'Kids & Cartoons TV'],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => {
+                              setWorldTvCat(key);
+                              setWorldTvSearch('');
+                              void loadWorldTv(key, '', 1, false);
+                            }}
+                            className={`min-h-[34px] rounded-lg border px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                              worldTvCat === key
+                                ? 'border-rose-500 bg-rose-600 text-white'
+                                : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-800'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void loadWorldTv(worldTvCat, worldTvSearch, 1, false);
+                        }}
+                        className="flex items-center gap-2 w-full md:w-auto"
+                      >
+                        <input
+                          type="search"
+                          value={worldTvSearch}
+                          onChange={(e) => setWorldTvSearch(e.target.value)}
+                          placeholder="Search channel (e.g. Hindi, Movies, Music, DD Sports)..."
+                          aria-label="Search World Live TV channels"
+                          className="flex-1 md:w-64 min-h-[38px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={worldTvLoading}
+                          className="min-h-[38px] rounded-xl bg-rose-600 px-3.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {worldTvLoading ? 'Loading...' : 'Find'}
+                        </button>
+                      </form>
+                    </div>
+
+                    {worldTvError && (
+                      <p className="text-xs text-amber-400" role="alert">
+                        {worldTvError}
+                      </p>
+                    )}
+
+                    {worldTvLoading && worldTvStreams.length === 0 ? (
+                      <div className="flex items-center justify-center gap-2 py-8 text-xs text-zinc-400">
+                        <Loader2 className="h-4 w-4 animate-spin text-rose-500" aria-hidden="true" />
+                        <span>Probing &amp; connecting live zero-iframe TV channels...</span>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
+                          {worldTvStreams.map((wtv) => (
+                            <VideoCard
+                              key={`wtv-${wtv.id}`}
+                              video={wtv}
+                              isActive={activeVideoId === wtv.id}
+                              isSaved={watchlistIds.includes(wtv.id)}
+                              dataSaver={effectiveDataSaver}
+                              onPlay={handleSelectVideo}
+                              onToggleSave={(id) => {
+                                if (!videos.some((x) => x.id === id)) {
+                                  setVideos((prev) => [...prev, wtv]);
+                                }
+                                handleToggleSave(id);
+                              }}
+                              onWatchParty={handleStartWatchParty}
+                            />
+                          ))}
+                        </div>
+
+                        {worldTvHasMore && (
+                          <div className="flex justify-center pt-2">
+                            <button
+                              type="button"
+                              disabled={worldTvLoading}
+                              onClick={() =>
+                                void loadWorldTv(worldTvCat, worldTvSearch, worldTvPage + 1, true)
+                              }
+                              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800 px-5 py-2.5 text-xs font-semibold text-white hover:bg-zinc-700 disabled:opacity-50"
+                            >
+                              {worldTvLoading ? (
+                                <>
+                                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                                  <span>Loading Page {worldTvPage + 1}...</span>
+                                </>
+                              ) : (
+                                <span>
+                                  Load More Live TV ({worldTvStreams.length} loaded · Page {worldTvPage})
                                 </span>
                               )}
                             </button>

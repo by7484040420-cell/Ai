@@ -96,6 +96,7 @@ const RELATED_STOP_WORDS = new Set([
 function getRelatedHeading(category: string): string {
   const lower = category.toLowerCase();
   if (lower.includes('song')) return 'Up Next · Related Songs';
+  if (lower.includes('tv')) return 'Up Next · More TV Shows & Live Comedy';
   if (lower === 'series') return 'Up Next · Similar Web Series & Episodes';
   if (lower.includes('cricket')) return 'Related Live Cricket & Match Highlights';
   if (lower === 'live news') return 'Related 24x7 Live News Bulletins';
@@ -165,6 +166,7 @@ export function TheaterPlayer({
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const lastTriggeredIdxRef = useRef<number>(-1);
   const checkedServerIdsRef = useRef<Set<string>>(new Set());
+  const autoBlockedIdsRef = useRef<Set<string>>(new Set());
   const lastHistoryWriteSecRef = useRef<number>(-10);
   const appliedInitialSeekRef = useRef<boolean>(false);
 
@@ -196,6 +198,7 @@ export function TheaterPlayer({
     setCustomDirectError(null);
     setRemoteRelated([]);
     checkedServerIdsRef.current = new Set();
+    autoBlockedIdsRef.current = new Set();
 
     setDownloadBusy(false);
     setDownloadProgress(null);
@@ -381,9 +384,18 @@ export function TheaterPlayer({
           });
         }
 
-        if (data.embedAllowed === false || forceFindMirrors) {
+        const isNonYoutubeIframe =
+          server.kind === 'iframe' && !/youtube(?:-nocookie)?\.com|youtu\.be/i.test(server.embedUrl);
+        if (
+          data.embedAllowed === false ||
+          forceFindMirrors ||
+          (isNonYoutubeIframe && Boolean(data.directServers?.[0]))
+        ) {
           const bestDirect = data.directServers?.[0];
-          const bestBackup = data.backupServers?.[0];
+          const bestNonYtBackup = data.backupServers?.find(
+            (b) => !/youtube(?:-nocookie)?\.com|youtu\.be/i.test(b.embedUrl)
+          );
+          const bestBackup = bestNonYtBackup ?? data.backupServers?.[0];
           const nextPick = bestDirect ?? bestBackup;
 
           if (nextPick) {
@@ -519,15 +531,23 @@ export function TheaterPlayer({
   const handleVideoElementError = useCallback(() => {
     if (!activeServer || activeServer.kind !== 'video') return;
     const raw = resolveMediaUrl(activeServer.embedUrl);
-    // Step 1: If direct HTTPS video failed CORS/playback, auto-retry through our SSRF-safe range proxy
-    if (!proxyFallbackUrl && /^https?:\/\//i.test(raw) && !raw.includes('/api/stream/proxy')) {
+    // Step 1: If direct external HTTPS video failed CORS/playback, auto-retry through our SSRF-safe range proxy (never double-proxy /api/stream/*)
+    if (
+      !proxyFallbackUrl &&
+      /^https?:\/\//i.test(raw) &&
+      !raw.includes('/api/stream/proxy') &&
+      !raw.includes('/api/stream/dm-hls/')
+    ) {
       setProxyFallbackUrl(apiUrl(`/api/stream/proxy?url=${encodeURIComponent(raw)}`));
       setFallbackNotice('Direct CDN blocked cross-origin access — streaming through OpenFrame Proxy.');
       return;
     }
-    // Step 2: Try next available server in allServers
+    // Step 2: Try next available server in allServers (prefer non-YouTube mirrors first)
     const currentIdx = allServers.findIndex((s) => s.id === activeServer.id);
-    const nextServer = allServers.find((_, idx) => idx !== currentIdx);
+    const nextServer =
+      allServers.find(
+        (s, idx) => idx !== currentIdx && !/youtube(?:-nocookie)?\.com|youtu\.be/i.test(s.embedUrl)
+      ) ?? allServers.find((_, idx) => idx !== currentIdx);
     if (nextServer) {
       setProxyFallbackUrl(null);
       setSelectedServerId(nextServer.id);
@@ -1223,6 +1243,31 @@ export function TheaterPlayer({
             onToggleFullDisplay={toggleFullDisplay}
             onToggleFillCover={() => setFillCover((f) => !f)}
             onSwitchMirror={() => void runStreamResolver(activeServer, true)}
+            onAutoBlocked={() => {
+              if (!activeServer || autoBlockedIdsRef.current.has(activeServer.id)) return;
+              autoBlockedIdsRef.current.add(activeServer.id);
+              const readyDirect = allServers.find(
+                (s) => s.id !== activeServer.id && s.kind === 'video'
+              );
+              const readyNonYt = allServers.find(
+                (s) =>
+                  s.id !== activeServer.id &&
+                  !autoBlockedIdsRef.current.has(s.id) &&
+                  !/youtube(?:-nocookie)?\.com|youtu\.be/i.test(s.embedUrl)
+              );
+              const readyPick = readyDirect ?? readyNonYt;
+              if (readyPick) {
+                setSelectedServerId(readyPick.id);
+                setEmbedBlocked(false);
+                setFallbackNotice(
+                  readyDirect
+                    ? 'Primary player blocked in this region — switched to OpenFrame Direct Player.'
+                    : 'Primary feed blocked — switched automatically to unblocked mirror.'
+                );
+                return;
+              }
+              void runStreamResolver(activeServer, true);
+            }}
           />
         )}
       </div>
@@ -1348,9 +1393,9 @@ export function TheaterPlayer({
 
       {/* Movie Metadata & Action Controls */}
       <div className="p-5 sm:p-6 space-y-6">
-        <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-          <div className="space-y-2 min-w-0">
-            <h2 className="text-xl sm:text-2xl font-bold text-white leading-snug">
+        <div className="flex flex-col gap-4">
+          <div className="w-full space-y-2 min-w-0">
+            <h2 className="text-lg sm:text-2xl font-bold text-white leading-snug break-words">
               {sanitizeDisplayTitle(video.title)}
             </h2>
 
@@ -1378,7 +1423,7 @@ export function TheaterPlayer({
             </div>
 
             {video.description && (
-              <p className="text-sm text-zinc-300 leading-relaxed max-w-3xl">
+              <p className="text-sm text-zinc-300 leading-relaxed max-w-4xl">
                 {video.description}
               </p>
             )}
@@ -1399,7 +1444,7 @@ export function TheaterPlayer({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="button"
               disabled={downloadBusy}
