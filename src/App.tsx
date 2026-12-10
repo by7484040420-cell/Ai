@@ -8,6 +8,7 @@ import {
   Eye,
   Film,
   Globe,
+  GraduationCap,
   HardDrive,
   History,
   Home,
@@ -17,6 +18,7 @@ import {
   Monitor,
   Music,
   Newspaper,
+  PlaySquare,
   Plus,
   Radio,
   RefreshCw,
@@ -56,15 +58,21 @@ import {
   apiUrl,
   applyAppUpdateReload,
   applyViewportMode,
+  closeNativeYoutubePlayer,
+  getInstalledBuildNumber,
   getSavedDataSaverMode,
   getSavedDesktopMode,
   getSeenAppBuild,
+  hasNativeOtaEngine,
+  hasNativeYoutubeEngine,
   isEffectiveDataSaver,
+  openNativeYoutubeBackup,
   optimizePosterUrl,
   readApiCache,
   setSavedDataSaverMode,
   setSavedDesktopMode,
   setSeenAppBuild,
+  triggerNativeOtaUpdate,
   writeApiCache,
   type DataSaverMode,
 } from './utils/appRuntime.ts';
@@ -97,6 +105,8 @@ type ExplorerMode =
   | 'cricket'
   | 'news'
   | 'tvshows'
+  | 'study'
+  | 'youtube'
   | 'worldtv'
   | 'movies'
   | 'songs'
@@ -114,6 +124,17 @@ type TvShowCat =
   | 'comedy'
   | 'reality'
   | 'serials';
+type StudyCat = 'all' | 'live' | 'upsc' | 'jeeneet' | 'coding' | 'boards' | 'english';
+type YtAllCat =
+  | 'all'
+  | 'live'
+  | 'study'
+  | 'biggboss'
+  | 'movies'
+  | 'songs'
+  | 'cricket'
+  | 'news'
+  | 'tech';
 type WorldTvCat =
   | 'all'
   | 'movies'
@@ -143,6 +164,7 @@ type ArchiveCollection = 'all' | 'hindi' | 'cartoons' | 'scifi' | 'world';
 
 interface OttShelvesPayload {
   worldLiveTv?: VideoItem[];
+  studyLive?: VideoItem[];
   webSeries?: VideoItem[];
   tvShows?: VideoItem[];
   crimeThriller?: VideoItem[];
@@ -205,6 +227,7 @@ const CATEGORY_DOCK: Array<{
   { id: 'Live Cricket', label: 'Live Cricket', sub: 'Matches & T20', explorer: 'cricket' },
   { id: 'Live News', label: 'Live News', sub: '24x7 TV Desk', explorer: 'news' },
   { id: 'TV Shows', label: 'TV Shows & Live', sub: 'Bigg Boss · Kapil · CID', explorer: 'tvshows' },
+  { id: 'Study & Live', label: 'Live Study', sub: 'UPSC · JEE · Coding', explorer: 'study' },
   { id: 'Series', label: 'Web Series', sub: 'Full Seasons', explorer: 'movies' },
   { id: 'Hindi Dub', label: 'Hindi Movies', sub: 'South & Thrillers', explorer: 'movies' },
   { id: 'Sci-Fi', label: 'Hollywood & Sci-Fi', sub: 'Hindi Dubbed', explorer: 'movies' },
@@ -225,6 +248,8 @@ function getCategoryIcon(id: CategoryFilter) {
       return Newspaper;
     case 'TV Shows':
       return Tv;
+    case 'Study & Live':
+      return GraduationCap;
     case 'Series':
       return Clapperboard;
     case 'Hindi Dub':
@@ -396,9 +421,15 @@ export default function App() {
   const [offlineFiles, setOfflineFiles] = useState<OfflineSavedFile[]>(() => listOfflineCopies());
   const [quickDownloadToast, setQuickDownloadToast] = useState<string | null>(null);
   const [latestRelease, setLatestRelease] = useState<AppReleaseInfo | null>(null);
-  const [seenBuildNumber, setSeenBuildNumber] = useState<number>(getSeenAppBuild);
+  const [seenBuildNumber, setSeenBuildNumber] = useState<number>(() =>
+    Math.max(getSeenAppBuild(), getInstalledBuildNumber())
+  );
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [swUpdateReady, setSwUpdateReady] = useState(false);
+  const [otaUpdating, setOtaUpdating] = useState(false);
+  const [otaProgressPct, setOtaProgressPct] = useState(0);
+  const [otaStatusText, setOtaStatusText] = useState<string | null>(null);
+  const [otaErrorText, setOtaErrorText] = useState<string | null>(null);
   const [liveSyncNotice, setLiveSyncNotice] = useState<string | null>(null);
 
   const [lastReelEvent, setLastReelEvent] = useState<ReelUpdateEvent | null>(null);
@@ -486,6 +517,77 @@ export default function App() {
       delete win.__openframeOnSwUpdateAvailable;
     };
   }, []);
+
+  const checkLatestReleaseNow = useCallback(async () => {
+    try {
+      const res = await fetch(apiUrl('/api/app-update'), {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(7000),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { release?: AppReleaseInfo };
+      if (data.release && typeof data.release.buildNumber === 'number') {
+        setLatestRelease(data.release);
+        if (data.release.forceUpdate !== false) {
+          setUpdateBannerDismissed(false);
+        }
+      }
+    } catch {
+      // Ignore transient network check errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkLatestReleaseNow();
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void checkLatestReleaseNow();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const interval = window.setInterval(() => {
+      void checkLatestReleaseNow();
+    }, 120_000);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.clearInterval(interval);
+    };
+  }, [checkLatestReleaseNow]);
+
+  const handleApplyAppUpdate = useCallback(async () => {
+    if (otaUpdating) return;
+    setOtaErrorText(null);
+    setOtaUpdating(true);
+    setOtaProgressPct(10);
+    setOtaStatusText('Preparing update...');
+
+    if (latestRelease && hasNativeOtaEngine()) {
+      const res = await triggerNativeOtaUpdate(latestRelease, (pct, status) => {
+        setOtaProgressPct(pct);
+        setOtaStatusText(status);
+      });
+      if (res.ok) {
+        setSeenAppBuild(latestRelease.buildNumber);
+        setSeenBuildNumber(latestRelease.buildNumber);
+        setSwUpdateReady(false);
+        setOtaUpdating(false);
+        return;
+      }
+      setOtaUpdating(false);
+      setOtaErrorText(res.message || 'Update download failed. Please check internet and tap Update Again.');
+      return;
+    }
+
+    if (latestRelease) {
+      setSeenAppBuild(latestRelease.buildNumber);
+      setSeenBuildNumber(latestRelease.buildNumber);
+    }
+    setSwUpdateReady(false);
+    await syncSharedFromServer();
+    await applyAppUpdateReload();
+  }, [otaUpdating, latestRelease, syncSharedFromServer]);
 
   useEffect(() => {
     setSavedDesktopMode(desktopMode);
@@ -676,13 +778,37 @@ export default function App() {
   const [tvShowSearch, setTvShowSearch] = useState('');
   const [tvShowStreams, setTvShowStreams] = useState<VideoItem[]>(
     () =>
-      readApiCache<VideoItem[]>('tv-shows-v5:all:') ??
+      readApiCache<VideoItem[]>('tv-shows-v6:all:') ??
       STARTER_CATALOG.filter((v) => v.category === 'TV Shows')
   );
   const [tvShowPage, setTvShowPage] = useState(1);
   const [tvShowHasMore, setTvShowHasMore] = useState(true);
   const [tvShowLoading, setTvShowLoading] = useState(false);
   const [tvShowError, setTvShowError] = useState<string | null>(null);
+
+  // Study & Live Classes Hub (Live 24x7 Classes, UPSC/SSC, JEE/NEET, Coding & AI, Boards, English)
+  const [studyCat, setStudyCat] = useState<StudyCat>('all');
+  const [studySearch, setStudySearch] = useState('');
+  const [studyStreams, setStudyStreams] = useState<VideoItem[]>(
+    () =>
+      readApiCache<VideoItem[]>('study-v1:all:') ??
+      STARTER_CATALOG.filter((v) => v.category === 'Study & Live')
+  );
+  const [studyPage, setStudyPage] = useState(1);
+  const [studyHasMore, setStudyHasMore] = useState(true);
+  const [studyLoading, setStudyLoading] = useState(false);
+  const [studyError, setStudyError] = useState<string | null>(null);
+
+  // All YouTube Explorer Hub (Movies, Study, Bigg Boss, Live, Songs, Cricket, News, Tech)
+  const [ytAllCat, setYtAllCat] = useState<YtAllCat>('all');
+  const [ytAllSearch, setYtAllSearch] = useState('');
+  const [youtubeAllStreams, setYoutubeAllStreams] = useState<VideoItem[]>(
+    () => readApiCache<VideoItem[]>('yt-all-v1:all:') ?? []
+  );
+  const [ytAllPage, setYtAllPage] = useState(1);
+  const [ytAllHasMore, setYtAllHasMore] = useState(true);
+  const [ytAllLoading, setYtAllLoading] = useState(false);
+  const [ytAllError, setYtAllError] = useState<string | null>(null);
 
   // World Live TV Hub (100% Zero-Iframe Direct HLS Channels: India & Global Movies, Music, Sports, News)
   const [worldTvCat, setWorldTvCat] = useState<WorldTvCat>('all');
@@ -766,8 +892,9 @@ export default function App() {
   // Curated OTT Multi-Genre Shelves + Live Online Search State
   const [ottShelves, setOttShelves] = useState<OttShelvesPayload>(
     () =>
-      readApiCache<OttShelvesPayload>('ott-shelves:v7') ?? {
+      readApiCache<OttShelvesPayload>('ott-shelves:v8') ?? {
         worldLiveTv: [],
+        studyLive: STARTER_CATALOG.filter((v) => v.category === 'Study & Live'),
         webSeries: STARTER_CATALOG.filter((v) => v.category === 'Series'),
         tvShows: STARTER_CATALOG.filter((v) => v.category === 'TV Shows'),
         crimeThriller: STARTER_CATALOG.filter((v) =>
@@ -966,7 +1093,7 @@ export default function App() {
     page = 1,
     append = false
   ) => {
-    const cacheKey = `tv-shows-v5:${cat}:${queryText.trim().toLowerCase()}`;
+    const cacheKey = `tv-shows-v7:${cat}:${queryText.trim().toLowerCase()}`;
     if (page === 1 && !append) {
       const cached = readApiCache<VideoItem[]>(cacheKey);
       if (cached && cached.length > 0) setTvShowStreams(cached);
@@ -982,6 +1109,7 @@ export default function App() {
       params.set('cat', cat);
       params.set('page', String(page));
       if (queryText.trim()) params.set('q', queryText.trim());
+      if (hasNativeYoutubeEngine()) params.set('nativeYt', '1');
       const res = await fetch(apiUrl(`/api/tv-shows?${params.toString()}`), {
         signal: AbortSignal.timeout(12000),
       });
@@ -1032,7 +1160,8 @@ export default function App() {
       fetched = fetched.filter(
         (v) =>
           v.servers.some((s) => s.kind === 'video') &&
-          !v.id.startsWith('yt-tv-')
+          !v.id.startsWith('yt-tv-') &&
+          !v.id.startsWith('yt-all-')
       );
     }
 
@@ -1128,6 +1257,7 @@ export default function App() {
       params.set('cat', cat);
       params.set('page', String(page));
       if (queryText.trim()) params.set('q', queryText.trim());
+      if (hasNativeYoutubeEngine()) params.set('nativeYt', '1');
       const res = await fetch(apiUrl(`/api/youtube/hindi-movies?${params.toString()}`), {
         signal: AbortSignal.timeout(9500),
       });
@@ -1489,6 +1619,161 @@ export default function App() {
     setPeertubeLoading(false);
   };
 
+  const loadStudyStreams = async (
+    cat: StudyCat,
+    queryText: string,
+    page = 1,
+    append = false
+  ) => {
+    const cacheKey = `study-v1:${cat}:${queryText.trim().toLowerCase()}`;
+    if (page === 1 && !append) {
+      const cached = readApiCache<VideoItem[]>(cacheKey);
+      if (cached && cached.length > 0) setStudyStreams(cached);
+    }
+    setStudyLoading(true);
+    setStudyError(null);
+
+    let fetched: VideoItem[] = [];
+    let hasMore = page < 15;
+
+    try {
+      const params = new URLSearchParams();
+      params.set('cat', cat);
+      params.set('page', String(page));
+      if (queryText.trim()) params.set('q', queryText.trim());
+      if (hasNativeYoutubeEngine()) params.set('nativeYt', '1');
+      const res = await fetch(apiUrl(`/api/study?${params.toString()}`), {
+        signal: AbortSignal.timeout(12000),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
+        fetched = Array.isArray(data.items) ? data.items : [];
+        if (typeof data.hasMore === 'boolean') hasMore = data.hasMore;
+      }
+    } catch {
+      // Fall through cleanly to starter & client fallback
+    }
+
+    if (fetched.length === 0) {
+      const studyQueries: Record<StudyCat, string> = {
+        all: 'upsc jee neet coding python study hindi class',
+        live: 'live study class upsc current affairs ssc',
+        upsc: 'upsc ias ssc current affairs hindi',
+        jeeneet: 'jee neet physics chemistry biology lecture',
+        coding: 'python coding programming tutorial',
+        boards: 'class 10 12 ncert maths science hindi',
+        english: 'spoken english grammar maths tricks',
+      };
+      const qClean = queryText.trim().toLowerCase();
+      fetched = await fetchResilientCatalogFallback({
+        query: qClean ? `${queryText.trim()} study class` : studyQueries[cat],
+        category: 'Study & Live',
+        minSeconds: 180,
+        page,
+        starterFilter: (v) => {
+          if (v.category !== 'Study & Live') return false;
+          const hay = `${v.title} ${v.description}`.toLowerCase();
+          if (qClean) return hay.includes(qClean);
+          if (cat === 'live') return v.duration === 'LIVE' || /live/i.test(hay);
+          if (cat === 'upsc') return /upsc|ssc|current affairs|hindu|polity/i.test(hay);
+          if (cat === 'jeeneet') return /jee|neet|physics|chemistry|mole/i.test(hay);
+          if (cat === 'coding') return /python|coding|programming|developer|ai/i.test(hay);
+          if (cat === 'boards') return /class\s*10|class\s*12|ncert|cbse|board/i.test(hay);
+          if (cat === 'english') return /english|spoken|conversation|maths/i.test(hay);
+          return true;
+        },
+      });
+      hasMore = fetched.length > 0 && page < 15;
+    }
+
+    if (fetched.length > 0) {
+      setStudyStreams((prev) => {
+        const next = append ? mergeUniqueItems(prev, fetched) : fetched;
+        writeApiCache(cacheKey, next.slice(0, 60));
+        return next;
+      });
+      setStudyPage(page);
+      setStudyHasMore(hasMore);
+    } else if (!append) {
+      const starterBackup = STARTER_CATALOG.filter((v) => v.category === 'Study & Live');
+      setStudyStreams((prev) => (prev.length > 0 ? prev : starterBackup));
+      if (starterBackup.length === 0) {
+        setStudyError('Check connection and tap Find to load Live Study classes.');
+      }
+    }
+    setStudyLoading(false);
+  };
+
+  const loadYoutubeAll = async (
+    cat: YtAllCat,
+    queryText: string,
+    page = 1,
+    append = false
+  ) => {
+    const cacheKey = `yt-all-v2:${cat}:${queryText.trim().toLowerCase()}`;
+    if (page === 1 && !append) {
+      const cached = readApiCache<VideoItem[]>(cacheKey);
+      if (cached && cached.length > 0) setYoutubeAllStreams(cached);
+    }
+    setYtAllLoading(true);
+    setYtAllError(null);
+
+    let fetched: VideoItem[] = [];
+    let hasMore = page < 20;
+
+    try {
+      const params = new URLSearchParams();
+      params.set('cat', cat);
+      params.set('page', String(page));
+      if (queryText.trim()) params.set('q', queryText.trim());
+      if (hasNativeYoutubeEngine()) params.set('nativeYt', '1');
+      const res = await fetch(apiUrl(`/api/youtube/all?${params.toString()}`), {
+        signal: AbortSignal.timeout(12000),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
+        fetched = Array.isArray(data.items) ? data.items : [];
+        if (typeof data.hasMore === 'boolean') hasMore = data.hasMore;
+      }
+    } catch {
+      // Fall through cleanly
+    }
+
+    if (fetched.length === 0) {
+      const qClean = queryText.trim().toLowerCase();
+      fetched = await fetchResilientCatalogFallback({
+        query: qClean || (cat === 'study' ? 'study live class hindi' : cat === 'biggboss' ? 'bigg boss full episode' : 'hindi full movie'),
+        category: cat === 'study' ? 'Study & Live' : cat === 'biggboss' ? 'TV Shows' : 'Hindi Dub',
+        minSeconds: 120,
+        page,
+        starterFilter: (v) => {
+          const hay = `${v.title} ${v.description}`.toLowerCase();
+          if (qClean) return hay.includes(qClean);
+          if (cat === 'study') return v.category === 'Study & Live';
+          if (cat === 'biggboss') return /bigg boss/i.test(hay);
+          if (cat === 'songs') return v.category === 'Hindi Songs' || v.category === 'Bhojpuri Songs';
+          if (cat === 'cricket') return v.category === 'Live Cricket' || v.category === 'Cricket News';
+          if (cat === 'news') return v.category === 'Live News';
+          return true;
+        },
+      });
+      hasMore = fetched.length > 0 && page < 20;
+    }
+
+    if (fetched.length > 0) {
+      setYoutubeAllStreams((prev) => {
+        const next = append ? mergeUniqueItems(prev, fetched) : fetched;
+        writeApiCache(cacheKey, next.slice(0, 60));
+        return next;
+      });
+      setYtAllPage(page);
+      setYtAllHasMore(hasMore);
+    } else if (!append && youtubeAllStreams.length === 0) {
+      setYtAllError('Tap Search to refresh All YouTube videos.');
+    }
+    setYtAllLoading(false);
+  };
+
   const loadOttShelves = async () => {
     try {
       const res = await fetch(apiUrl('/api/ott-shelves'), { signal: AbortSignal.timeout(12000) });
@@ -1499,6 +1784,10 @@ export default function App() {
           worldLiveTv: mergeUniqueItems(
             Array.isArray(data.worldLiveTv) ? data.worldLiveTv : [],
             prev.worldLiveTv ?? []
+          ),
+          studyLive: mergeUniqueItems(
+            Array.isArray(data.studyLive) ? data.studyLive : [],
+            prev.studyLive ?? []
           ),
           webSeries: mergeUniqueItems(
             Array.isArray(data.webSeries) ? data.webSeries : [],
@@ -1521,7 +1810,7 @@ export default function App() {
             prev.animeFamily ?? []
           ),
         };
-        writeApiCache('ott-shelves:v7', payload);
+        writeApiCache('ott-shelves:v8', payload);
         return payload;
       });
     } catch {
@@ -1535,28 +1824,36 @@ export default function App() {
     setOnlineSearchLoading(true);
     try {
       const encoded = encodeURIComponent(clean);
-      const [movieRes, tvRes, worldTvRes, songRes, liveRes, ptRes] = await Promise.allSettled([
-        fetch(apiUrl(`/api/youtube/hindi-movies?q=${encoded}&page=1`)).then((r) =>
-          r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
-        ),
-        fetch(apiUrl(`/api/tv-shows?q=${encoded}&page=1`)).then((r) =>
-          r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
-        ),
-        fetch(apiUrl(`/api/world-tv?q=${encoded}&page=1`)).then((r) =>
-          r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
-        ),
-        fetch(apiUrl(`/api/youtube/songs?q=${encoded}&page=1`)).then((r) =>
-          r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
-        ),
-        fetch(apiUrl(`/api/live-hub?section=cricket_highlights&q=${encoded}&page=1`)).then((r) =>
-          r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
-        ),
-        fetch(apiUrl(`/api/peertube/videos?q=${encoded}&page=1`)).then((r) =>
-          r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
-        ),
-      ]);
+      const nativeParam = hasNativeYoutubeEngine() ? '&nativeYt=1' : '';
+      const [ytAllRes, studyRes, movieRes, tvRes, worldTvRes, songRes, liveRes, ptRes] =
+        await Promise.allSettled([
+          fetch(apiUrl(`/api/youtube/all?q=${encoded}&page=1${nativeParam}`)).then((r) =>
+            r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
+          ),
+          fetch(apiUrl(`/api/study?q=${encoded}&page=1${nativeParam}`)).then((r) =>
+            r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
+          ),
+          fetch(apiUrl(`/api/youtube/hindi-movies?q=${encoded}&page=1${nativeParam}`)).then((r) =>
+            r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
+          ),
+          fetch(apiUrl(`/api/tv-shows?q=${encoded}&page=1${nativeParam}`)).then((r) =>
+            r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
+          ),
+          fetch(apiUrl(`/api/world-tv?q=${encoded}&page=1`)).then((r) =>
+            r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
+          ),
+          fetch(apiUrl(`/api/youtube/songs?q=${encoded}&page=1`)).then((r) =>
+            r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
+          ),
+          fetch(apiUrl(`/api/live-hub?section=cricket_highlights&q=${encoded}&page=1`)).then((r) =>
+            r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
+          ),
+          fetch(apiUrl(`/api/peertube/videos?q=${encoded}&page=1`)).then((r) =>
+            r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
+          ),
+        ]);
       const collected: VideoItem[] = [];
-      for (const settled of [tvRes, worldTvRes, movieRes, songRes, liveRes, ptRes]) {
+      for (const settled of [ytAllRes, studyRes, tvRes, worldTvRes, movieRes, songRes, liveRes, ptRes]) {
         if (settled.status === 'fulfilled' && Array.isArray(settled.value.items)) {
           collected.push(...settled.value.items);
         }
@@ -1570,7 +1867,7 @@ export default function App() {
         });
         collected.push(...directFallback);
       }
-      setOnlineSearchResults((prev) => mergeUniqueItems(collected, prev).slice(0, 60));
+      setOnlineSearchResults((prev) => mergeUniqueItems(collected, prev).slice(0, 80));
     } finally {
       setOnlineSearchLoading(false);
     }
@@ -1581,6 +1878,8 @@ export default function App() {
     void loadLiveHub('cricket_live', '', 1, false);
     void loadLiveHub('news_hindi', '', 1, false);
     void loadTvShows('all', '', 1, false);
+    void loadStudyStreams('all', '', 1, false);
+    void loadYoutubeAll('all', '', 1, false);
     void loadWorldTv('all', '', 1, false);
     void loadHindiMovies('all', '', 1, false);
     void loadSongs('all', '', 1, false);
@@ -1589,6 +1888,12 @@ export default function App() {
     void syncSharedFromServer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'browse' || !activeVideoId) {
+      closeNativeYoutubePlayer();
+    }
+  }, [activeTab, activeVideoId]);
 
   useEffect(() => {
     if (activeTab !== 'browse' || explorerMode !== 'cricket') return;
@@ -1611,6 +1916,12 @@ export default function App() {
     } else if (targetExplorer === 'tvshows') {
       setExplorerMode('tvshows');
       void loadTvShows(tvShowCat, '', 1, false);
+    } else if (targetExplorer === 'study') {
+      setExplorerMode('study');
+      void loadStudyStreams(studyCat, '', 1, false);
+    } else if (targetExplorer === 'youtube') {
+      setExplorerMode('youtube');
+      void loadYoutubeAll(ytAllCat, '', 1, false);
     } else if (targetExplorer === 'movies') {
       setExplorerMode('movies');
       const mc: MovieCat =
@@ -1655,6 +1966,7 @@ export default function App() {
   const ottMergedItems = useMemo(
     () => [
       ...(ottShelves.worldLiveTv ?? []),
+      ...(ottShelves.studyLive ?? []),
       ...(ottShelves.tvShows ?? []),
       ...(ottShelves.webSeries ?? []),
       ...(ottShelves.crimeThriller ?? []),
@@ -1670,6 +1982,8 @@ export default function App() {
       cricketStreams.find((v) => v.id === activeVideoId) ??
       newsStreams.find((v) => v.id === activeVideoId) ??
       tvShowStreams.find((v) => v.id === activeVideoId) ??
+      studyStreams.find((v) => v.id === activeVideoId) ??
+      youtubeAllStreams.find((v) => v.id === activeVideoId) ??
       worldTvStreams.find((v) => v.id === activeVideoId) ??
       liveMovies.find((v) => v.id === activeVideoId) ??
       liveSongs.find((v) => v.id === activeVideoId) ??
@@ -1686,6 +2000,8 @@ export default function App() {
       cricketStreams,
       newsStreams,
       tvShowStreams,
+      studyStreams,
+      youtubeAllStreams,
       worldTvStreams,
       liveMovies,
       liveSongs,
@@ -1707,6 +2023,8 @@ export default function App() {
     for (const c of cricketStreams) if (!map.has(c.id)) map.set(c.id, c);
     for (const n of newsStreams) if (!map.has(n.id)) map.set(n.id, n);
     for (const tv of tvShowStreams) if (!map.has(tv.id)) map.set(tv.id, tv);
+    for (const st of studyStreams) if (!map.has(st.id)) map.set(st.id, st);
+    for (const ya of youtubeAllStreams) if (!map.has(ya.id)) map.set(ya.id, ya);
     for (const o of ottMergedItems) if (!map.has(o.id)) map.set(o.id, o);
     for (const m of liveMovies) if (!map.has(m.id)) map.set(m.id, m);
     for (const s of liveSongs) if (!map.has(s.id)) map.set(s.id, s);
@@ -1721,6 +2039,8 @@ export default function App() {
     cricketStreams,
     newsStreams,
     tvShowStreams,
+    studyStreams,
+    youtubeAllStreams,
     ottMergedItems,
     liveMovies,
     liveSongs,
@@ -1856,6 +2176,13 @@ export default function App() {
     );
 
     const worldTvItems = mergeUniqueItems(worldTvStreams, ottShelves.worldLiveTv ?? []);
+    const studyItems = mergeUniqueItems(
+      mergeUniqueItems(
+        publishedVideos.filter((v) => v.category === 'Study & Live'),
+        studyStreams
+      ),
+      ottShelves.studyLive ?? []
+    );
 
     return [
       ...(worldTvItems.length > 0
@@ -1953,6 +2280,28 @@ export default function App() {
         loadingMore: songLoading,
       },
       {
+        title: 'Live Study & Classes (UPSC · JEE · Coding · Boards)',
+        items: studyItems,
+        onViewAll: () => jumpToExplorer('study'),
+        onLoadMore: studyHasMore
+          ? () => void loadStudyStreams(studyCat, studySearch, studyPage + 1, true)
+          : undefined,
+        loadingMore: studyLoading,
+      },
+      ...(youtubeAllStreams.length > 0
+        ? [
+            {
+              title: 'All YouTube Explorer (Movies · Study · Live · Shows)',
+              items: youtubeAllStreams,
+              onViewAll: () => jumpToExplorer('youtube'),
+              onLoadMore: ytAllHasMore
+                ? () => void loadYoutubeAll(ytAllCat, ytAllSearch, ytAllPage + 1, true)
+                : undefined,
+              loadingMore: ytAllLoading,
+            },
+          ]
+        : []),
+      {
         title: 'OpenTube Movies & Indie Cinema',
         items: peertubeVideos,
         onViewAll: () => jumpToExplorer('peertube'),
@@ -1978,6 +2327,18 @@ export default function App() {
     cricketStreams,
     newsStreams,
     tvShowStreams,
+    studyStreams,
+    studyHasMore,
+    studyCat,
+    studySearch,
+    studyPage,
+    studyLoading,
+    youtubeAllStreams,
+    ytAllHasMore,
+    ytAllCat,
+    ytAllSearch,
+    ytAllPage,
+    ytAllLoading,
     ottShelves,
     liveMovies,
     dmMovies,
@@ -2177,6 +2538,8 @@ export default function App() {
     if (mode === 'news' && newsStreams.length === 0) void loadLiveHub(newsSection, '', 1, false);
     if (mode === 'cricket' && cricketStreams.length === 0) void loadLiveHub(cricketSection, '', 1, false);
     if (mode === 'tvshows' && tvShowStreams.length === 0) void loadTvShows(tvShowCat, '', 1, false);
+    if (mode === 'study' && studyStreams.length === 0) void loadStudyStreams(studyCat, '', 1, false);
+    if (mode === 'youtube' && youtubeAllStreams.length === 0) void loadYoutubeAll(ytAllCat, '', 1, false);
     if (mode === 'worldtv' && worldTvStreams.length === 0) void loadWorldTv(worldTvCat, '', 1, false);
     explorerSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
@@ -2184,8 +2547,8 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#070709] text-zinc-100 pb-20 md:pb-12">
       {/* Top Bar Contract: Zone 1 Brand wordmark — Zone 2 5 single-line nav links — Zone 3 1 primary action */}
-      <header className="sticky top-0 z-30 border-b border-zinc-900 bg-[#070709]/92 backdrop-blur-md">
-        <div className="mx-auto flex h-13 md:h-16 max-w-7xl items-center justify-between gap-4 md:gap-8 px-4 md:px-8">
+      <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-[#070709]/92 backdrop-blur-xl">
+        <div className="mx-auto flex h-14 md:h-16 max-w-7xl items-center justify-between gap-4 md:gap-8 px-4 md:px-8">
           <div className="flex items-center gap-2 min-w-0 shrink-0">
             {canStepBack && (
               <button
@@ -2208,10 +2571,12 @@ export default function App() {
                 setCategoryFilter('All');
                 setActiveVideoId(null);
               }}
-              className="inline-flex items-center gap-2 font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded"
+              className="inline-flex items-center gap-2.5 font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded"
             >
-              <OpenFrameEmblem className="h-6 w-6 shrink-0" />
-              <span>OpenFrame</span>
+              <OpenFrameEmblem className="h-7 w-7 shrink-0" />
+              <span className="bg-gradient-to-r from-white via-zinc-100 to-rose-200 bg-clip-text text-transparent">
+                CinePulse
+              </span>
             </button>
           </div>
 
@@ -2330,19 +2695,12 @@ export default function App() {
               )}
               <button
                 type="button"
-                onClick={() => {
-                  if (latestRelease) {
-                    setSeenAppBuild(latestRelease.buildNumber);
-                    setSeenBuildNumber(latestRelease.buildNumber);
-                  }
-                  setSwUpdateReady(false);
-                  void syncSharedFromServer();
-                  void applyAppUpdateReload();
-                }}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-500"
+                disabled={otaUpdating}
+                onClick={() => void handleApplyAppUpdate()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-60"
               >
                 <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Update Now</span>
+                <span>{otaUpdating ? `Updating ${otaProgressPct}%` : 'Update Now'}</span>
               </button>
               {!latestRelease?.forceUpdate && (
                 <button
@@ -2508,6 +2866,7 @@ export default function App() {
             initialVideo={partyTargetVideo}
             initialRoomCode={initialPartyCode}
             dataSaver={effectiveDataSaver}
+            onFullDisplayChange={setPlayerFullDisplay}
           />
         ) : activeTab === 'library' && librarySubTab === 'downloads' ? (
           <section aria-label="Downloads and offline files" className="space-y-6">
@@ -2519,7 +2878,7 @@ export default function App() {
                     <span>Offline Vault &amp; Mobile Downloads</span>
                   </h2>
                   <p className="text-xs text-zinc-400 mt-1">
-                    Save any Reel, Hindi MP4 movie, or Archive film straight to your phone Downloads folder or store offline inside OpenFrame.
+                    Save any Reel, Hindi MP4 movie, or Archive film straight to your phone Downloads folder or store offline inside CinePulse.
                   </p>
                 </div>
               </div>
@@ -2587,7 +2946,7 @@ export default function App() {
               <h3 className="font-display text-base font-semibold text-white">
                 Instant MP4 Mobile Download Ready
               </h3>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
                 {partyCatalog
                   .filter(
                     (v) =>
@@ -2650,7 +3009,9 @@ export default function App() {
                 onPlayVideo={handleSelectVideo}
                 onOfflineVaultChanged={() => setOfflineFiles(listOfflineCopies())}
                 onFullDisplayChange={setPlayerFullDisplay}
+                hideNativeOverlay={addModalOpen || feedModalOpen || activeTab !== 'browse'}
                 onClose={() => {
+                  closeNativeYoutubePlayer();
                   setPlayerFullDisplay(false);
                   setActiveVideoId(null);
                   setActiveSeekSec(undefined);
@@ -2662,7 +3023,7 @@ export default function App() {
             {!activeVideo && activeTab === 'browse' && heroVideo && (
               <section
                 aria-label="Featured spotlight"
-                className="relative overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-950"
+                className="relative overflow-hidden rounded-3xl border border-zinc-800/85 bg-zinc-950 shadow-[0_24px_80px_-24px_rgba(225,29,72,0.28)]"
               >
                 <div className="relative aspect-[16/10] sm:aspect-[16/7] w-full">
                   {heroVideo.posterUrl ? (
@@ -2935,10 +3296,22 @@ export default function App() {
               </div>
 
               {!showHotstarShelves && (
-                <div className="flex items-center justify-between text-xs text-zinc-400">
-                  <h2 className="font-display text-base font-semibold text-zinc-100">
-                    {isWatchlistView ? 'Saved Watchlist' : `${categoryFilter} Lineup`}
-                  </h2>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800/90 bg-zinc-900/60 px-3.5 py-2.5 text-xs text-zinc-400">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {categoryFilter !== 'All' && !isWatchlistView && (
+                      <button
+                        type="button"
+                        onClick={() => setCategoryFilter('All')}
+                        className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 text-[11px] font-medium text-zinc-200 hover:border-rose-500 hover:text-white"
+                      >
+                        <ArrowLeft className="h-3 w-3" aria-hidden="true" />
+                        <span>All Categories</span>
+                      </button>
+                    )}
+                    <h2 className="font-display text-sm sm:text-base font-semibold text-zinc-100">
+                      {isWatchlistView ? 'Saved Watchlist' : `${categoryFilter} Category`}
+                    </h2>
+                  </div>
                   <span className="font-mono-tabular">
                     {filteredVideos.length} {filteredVideos.length === 1 ? 'stream' : 'streams'}
                   </span>
@@ -3021,7 +3394,7 @@ export default function App() {
             ) : filteredVideos.length > 0 ? (
               <section
                 aria-label="Stream catalog grid"
-                className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4"
+                className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4"
               >
                 {filteredVideos.map((video) => (
                   <VideoCard
@@ -3126,7 +3499,39 @@ export default function App() {
                       }`}
                     >
                       <Tv className="h-4 w-4" aria-hidden="true" />
-                      <span>TV Shows &amp; Live</span>
+                      <span>TV Shows &amp; Bigg Boss</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExplorerMode('study');
+                        if (studyStreams.length === 0) void loadStudyStreams(studyCat, '', 1, false);
+                      }}
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        explorerMode === 'study'
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-zinc-950 border border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      }`}
+                    >
+                      <GraduationCap className="h-4 w-4" aria-hidden="true" />
+                      <span>Study &amp; Live Classes</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExplorerMode('youtube');
+                        if (youtubeAllStreams.length === 0) void loadYoutubeAll(ytAllCat, '', 1, false);
+                      }}
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        explorerMode === 'youtube'
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-zinc-950 border border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      }`}
+                    >
+                      <PlaySquare className="h-4 w-4" aria-hidden="true" />
+                      <span>All YouTube</span>
                     </button>
 
                     <button
@@ -3509,7 +3914,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
                           {cricketStreams.map((item) => (
                             <VideoCard
                               key={`cric-${item.id}`}
@@ -3632,7 +4037,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
                           {newsStreams.map((item) => (
                             <VideoCard
                               key={`news-${item.id}`}
@@ -3755,7 +4160,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
                           {tvShowStreams.map((tvItem) => (
                             <VideoCard
                               key={`tv-live-${tvItem.id}`}
@@ -3878,7 +4283,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
                           {worldTvStreams.map((wtv) => (
                             <VideoCard
                               key={`wtv-${wtv.id}`}
@@ -4004,7 +4409,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
                           {liveMovies.map((item) => (
                             <VideoCard
                               key={`mov-live-${item.id}`}
@@ -4132,7 +4537,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
                           {liveSongs.map((songItem) => (
                             <VideoCard
                               key={`song-live-${songItem.id}`}
@@ -4170,6 +4575,262 @@ export default function App() {
                               ) : (
                                 <span>
                                   Load More Songs ({liveSongs.length} loaded · Page {songPage})
+                                </span>
+                              )}
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* EXPLORER 4B: LIVE STUDY & CLASSES (LIVE 24x7, UPSC, JEE/NEET, CODING, BOARDS, ENGLISH) */}
+                {explorerMode === 'study' && (
+                  <div className="space-y-4">
+                    <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(
+                          [
+                            ['all', 'All Study & Live'],
+                            ['live', 'Live Classes 24x7'],
+                            ['upsc', 'UPSC & SSC'],
+                            ['jeeneet', 'JEE & NEET'],
+                            ['coding', 'Coding & AI'],
+                            ['boards', 'Class 10 & 12'],
+                            ['english', 'English & Math'],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => {
+                              setStudyCat(key);
+                              setStudySearch('');
+                              void loadStudyStreams(key, '', 1, false);
+                            }}
+                            className={`min-h-[34px] rounded-lg border px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                              studyCat === key
+                                ? 'border-rose-500 bg-rose-600 text-white'
+                                : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-800'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void loadStudyStreams(studyCat, studySearch, 1, false);
+                        }}
+                        className="flex items-center gap-2 w-full md:w-auto"
+                      >
+                        <input
+                          type="search"
+                          value={studySearch}
+                          onChange={(e) => setStudySearch(e.target.value)}
+                          placeholder="Search UPSC, Physics, Python, Class 10, Live..."
+                          aria-label="Search Study and Live Classes"
+                          className="flex-1 md:w-64 min-h-[38px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={studyLoading}
+                          className="min-h-[38px] rounded-xl bg-rose-600 px-3.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {studyLoading ? 'Loading...' : 'Find'}
+                        </button>
+                      </form>
+                    </div>
+
+                    {studyError && (
+                      <p className="text-xs text-amber-400" role="alert">
+                        {studyError}
+                      </p>
+                    )}
+
+                    {studyLoading && studyStreams.length === 0 ? (
+                      <div className="flex items-center justify-center gap-2 py-8 text-xs text-zinc-400">
+                        <Loader2 className="h-4 w-4 animate-spin text-rose-500" aria-hidden="true" />
+                        <span>Loading Live Study &amp; Classes (UPSC, JEE, Coding, Boards)...</span>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
+                          {studyStreams.map((studyItem) => (
+                            <VideoCard
+                              key={`study-live-${studyItem.id}`}
+                              video={studyItem}
+                              isActive={activeVideoId === studyItem.id}
+                              isSaved={watchlistIds.includes(studyItem.id)}
+                              dataSaver={effectiveDataSaver}
+                              onPlay={handleSelectVideo}
+                              onToggleSave={(id) => {
+                                if (!videos.some((x) => x.id === id)) {
+                                  setVideos((prev) => [...prev, studyItem]);
+                                }
+                                handleToggleSave(id);
+                              }}
+                              onWatchParty={handleStartWatchParty}
+                              onDownload={handleQuickDownloadVideo}
+                            />
+                          ))}
+                        </div>
+
+                        {studyHasMore && (
+                          <div className="flex justify-center pt-2">
+                            <button
+                              type="button"
+                              disabled={studyLoading}
+                              onClick={() =>
+                                void loadStudyStreams(studyCat, studySearch, studyPage + 1, true)
+                              }
+                              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800 px-5 py-2.5 text-xs font-semibold text-white hover:bg-zinc-700 disabled:opacity-50"
+                            >
+                              {studyLoading ? (
+                                <>
+                                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                                  <span>Loading Page {studyPage + 1}...</span>
+                                </>
+                              ) : (
+                                <span>
+                                  Load More Study &amp; Live Classes ({studyStreams.length} loaded · Page{' '}
+                                  {studyPage})
+                                </span>
+                              )}
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* EXPLORER 4C: ALL YOUTUBE HUB (ANY YOUTUBE SEARCH, MOVIES, STUDY, LIVE, BIGG BOSS, SONGS, TECH) */}
+                {explorerMode === 'youtube' && (
+                  <div className="space-y-4">
+                    <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(
+                          [
+                            ['all', 'All YouTube'],
+                            ['live', 'Live Now 24x7'],
+                            ['study', 'Study & Live'],
+                            ['biggboss', 'All Bigg Boss'],
+                            ['movies', 'All Movies'],
+                            ['songs', 'Songs & DJ'],
+                            ['cricket', 'Cricket'],
+                            ['news', 'News'],
+                            ['tech', 'Tech & AI'],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => {
+                              setYtAllCat(key);
+                              setYtAllSearch('');
+                              void loadYoutubeAll(key, '', 1, false);
+                            }}
+                            className={`min-h-[34px] rounded-lg border px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                              ytAllCat === key
+                                ? 'border-rose-500 bg-rose-600 text-white'
+                                : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-800'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void loadYoutubeAll(ytAllCat, ytAllSearch, 1, false);
+                        }}
+                        className="flex flex-wrap items-center gap-2 w-full md:w-auto"
+                      >
+                        <input
+                          type="search"
+                          value={ytAllSearch}
+                          onChange={(e) => setYtAllSearch(e.target.value)}
+                          placeholder="Search anything on YouTube (Study, Movies, Bigg Boss)..."
+                          aria-label="Search All YouTube"
+                          className="flex-1 md:w-64 min-h-[38px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={ytAllLoading}
+                          className="min-h-[38px] rounded-xl bg-rose-600 px-3.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {ytAllLoading ? 'Loading...' : 'Search'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openNativeYoutubeBackup(ytAllSearch.trim())}
+                          title="Open Full YouTube directly inside CinePulse APK as backup"
+                          className="min-h-[38px] rounded-xl border border-zinc-700 bg-zinc-900 px-3 text-xs font-semibold text-zinc-200 hover:bg-zinc-800 whitespace-nowrap"
+                        >
+                          Full YouTube Backup
+                        </button>
+                      </form>
+                    </div>
+
+                    {ytAllError && (
+                      <p className="text-xs text-amber-400" role="alert">
+                        {ytAllError}
+                      </p>
+                    )}
+
+                    {ytAllLoading && youtubeAllStreams.length === 0 ? (
+                      <div className="flex items-center justify-center gap-2 py-8 text-xs text-zinc-400">
+                        <Loader2 className="h-4 w-4 animate-spin text-rose-500" aria-hidden="true" />
+                        <span>Searching across All YouTube categories...</span>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
+                          {youtubeAllStreams.map((ytItem) => (
+                            <VideoCard
+                              key={`yt-all-${ytItem.id}`}
+                              video={ytItem}
+                              isActive={activeVideoId === ytItem.id}
+                              isSaved={watchlistIds.includes(ytItem.id)}
+                              dataSaver={effectiveDataSaver}
+                              onPlay={handleSelectVideo}
+                              onToggleSave={(id) => {
+                                if (!videos.some((x) => x.id === id)) {
+                                  setVideos((prev) => [...prev, ytItem]);
+                                }
+                                handleToggleSave(id);
+                              }}
+                              onWatchParty={handleStartWatchParty}
+                              onDownload={handleQuickDownloadVideo}
+                            />
+                          ))}
+                        </div>
+
+                        {ytAllHasMore && (
+                          <div className="flex justify-center pt-2">
+                            <button
+                              type="button"
+                              disabled={ytAllLoading}
+                              onClick={() =>
+                                void loadYoutubeAll(ytAllCat, ytAllSearch, ytAllPage + 1, true)
+                              }
+                              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800 px-5 py-2.5 text-xs font-semibold text-white hover:bg-zinc-700 disabled:opacity-50"
+                            >
+                              {ytAllLoading ? (
+                                <>
+                                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                                  <span>Loading Page {ytAllPage + 1}...</span>
+                                </>
+                              ) : (
+                                <span>
+                                  Load More All YouTube ({youtubeAllStreams.length} loaded · Page{' '}
+                                  {ytAllPage})
                                 </span>
                               )}
                             </button>
@@ -4252,7 +4913,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
                           {dmMovies.map((dmItem) => (
                             <VideoCard
                               key={`dm-live-${dmItem.id}`}
@@ -4372,7 +5033,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
                           {peertubeVideos.map((ptItem) => (
                             <VideoCard
                               key={`pt-live-${ptItem.id}`}
@@ -4500,7 +5161,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
                           {iaMovies.map((iaItem) => (
                             <VideoCard
                               key={`ia-live-${iaItem.id}`}
@@ -4556,7 +5217,7 @@ export default function App() {
       {/* Quiet Footer */}
       {activeTab !== 'reels' && (
         <footer className="mx-auto mt-12 max-w-7xl border-t border-zinc-900 px-4 py-6 text-xs text-zinc-500 md:px-8 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <p>OpenFrame — Live Cricket, 24x7 News, Cinema, Songs &amp; Group Watch Party.</p>
+          <p>CinePulse — Live Cricket, 24x7 News, Cinema, Songs &amp; Group Watch Party.</p>
           <button
             type="button"
             onClick={() => setFeedModalOpen(true)}
@@ -4667,6 +5328,94 @@ export default function App() {
         onSendInCallSms={(toUserId, text) => social.sendDirectSms(toUserId, text)}
         onClearNotice={social.clearCallNotice}
       />
+
+      {latestRelease &&
+        latestRelease.buildNumber > seenBuildNumber &&
+        latestRelease.forceUpdate !== false && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="App Update Required"
+            className="fixed inset-0 z-[300] flex items-center justify-center bg-[#070709]/96 p-5 backdrop-blur-xl"
+          >
+            <div className="w-full max-w-md rounded-3xl border border-rose-500/40 bg-zinc-950 p-6 sm:p-8 shadow-[0_28px_90px_-18px_rgba(225,29,72,0.5)] space-y-5 text-center">
+              <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-2xl border border-rose-500/40 bg-zinc-900 shadow-lg shadow-rose-900/30">
+                <OpenFrameEmblem className="h-14 w-14" />
+              </div>
+
+              <div className="space-y-2">
+                <p className="font-mono-tabular text-xs font-semibold tracking-wider text-rose-400">
+                  CINEPULSE UPDATE REQUIRED · v{latestRelease.version}
+                </p>
+                <h2 className="font-display text-2xl font-bold text-white leading-tight [text-wrap:balance]">
+                  {latestRelease.title || 'New CinePulse Update Ready'}
+                </h2>
+                <p className="text-sm text-zinc-300 leading-relaxed">
+                  {latestRelease.notes ||
+                    'New features, live channels, and improvements are ready. Update now inside the app to continue.'}
+                </p>
+              </div>
+
+              {otaUpdating && (
+                <div className="space-y-2 text-left">
+                  <div className="flex items-center justify-between text-xs font-mono-tabular text-zinc-300">
+                    <span>{otaStatusText || 'Installing live update...'}</span>
+                    <span>{otaProgressPct}%</span>
+                  </div>
+                  <div className="h-2.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-rose-600 to-amber-500 transition-all duration-200"
+                      style={{ width: `${Math.max(8, otaProgressPct)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {otaErrorText && (
+                <p
+                  role="alert"
+                  className="rounded-xl border border-rose-500/40 bg-rose-950/45 px-3.5 py-2.5 text-xs text-rose-200"
+                >
+                  {otaErrorText}
+                </p>
+              )}
+
+              <div className="space-y-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={otaUpdating}
+                  onClick={() => void handleApplyAppUpdate()}
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-rose-600 px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-rose-600/30 hover:bg-rose-500 disabled:opacity-60 transition-colors"
+                >
+                  {otaUpdating ? (
+                    <Loader2 className="h-4.5 w-4.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Rocket className="h-4.5 w-4.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    {otaUpdating
+                      ? `Updating In-App (${otaProgressPct}%)...`
+                      : otaErrorText
+                      ? 'Retry Update Now'
+                      : 'Update Now (No Reinstall Needed)'}
+                  </span>
+                </button>
+
+                {latestRelease.apkUrl && (
+                  <a
+                    href={latestRelease.apkUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900 px-4 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                  >
+                    <Download className="h-4 w-4" aria-hidden="true" />
+                    <span>Download Full APK Package</span>
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
       <OfflineIndicator />
     </div>

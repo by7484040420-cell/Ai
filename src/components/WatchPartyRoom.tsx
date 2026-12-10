@@ -47,7 +47,7 @@ import {
   type SubtitleCue,
 } from '../utils/onDeviceDub.ts';
 import { CleanCinemaFrame } from './CleanCinemaFrame.tsx';
-import { apiUrl, resolveMediaUrl, wsUrl } from '../utils/appRuntime.ts';
+import { apiUrl, resolveMediaUrl, setNativeImmersiveMode, wsUrl } from '../utils/appRuntime.ts';
 import { isHlsStreamUrl, useHlsVideo } from '../utils/useHlsVideo.ts';
 
 function formatClockTime(seconds: number): string {
@@ -85,6 +85,7 @@ interface WatchPartyRoomProps {
   initialVideo?: VideoItem | null;
   initialRoomCode?: string | null;
   dataSaver?: boolean;
+  onFullDisplayChange?: (full: boolean) => void;
 }
 
 const RTC_CONFIG: RTCConfiguration = {
@@ -120,6 +121,7 @@ export function WatchPartyRoom({
   initialVideo,
   initialRoomCode,
   dataSaver = false,
+  onFullDisplayChange,
 }: WatchPartyRoomProps) {
   const defaultMovie = useMemo(() => {
     if (initialVideo && initialVideo.servers.length > 0) return initialVideo;
@@ -285,7 +287,7 @@ export function WatchPartyRoom({
   }, [activeRoomId]);
 
   const whatsappHref = useMemo(() => {
-    const text = `Join my Watch Party on OpenFrame!\nMovie: ${roomVideoTitle}\nRoom Code: ${activeRoomId}\nTap to watch, video call & chat together: ${inviteUrl}`;
+    const text = `Join my Watch Party on CinePulse!\nMovie: ${roomVideoTitle}\nRoom Code: ${activeRoomId}\nTap to watch, video call & chat together: ${inviteUrl}`;
     return `https://wa.me/?text=${encodeURIComponent(text)}`;
   }, [roomVideoTitle, activeRoomId, inviteUrl]);
 
@@ -689,28 +691,49 @@ export function WatchPartyRoom({
     }, 3800);
   }, []);
 
+  const exitFullDisplay = useCallback(() => {
+    usedNativeFullscreenRef.current = false;
+    setIsFullDisplay(false);
+    setFullDisplayChatOpen(false);
+    setUnreadFullDisplayCount(0);
+    onFullDisplayChange?.(false);
+    setNativeImmersiveMode(false);
+    try {
+      (screen.orientation as { unlock?: () => void })?.unlock?.();
+    } catch {
+      // Ignore orientation unlock errors
+    }
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+  }, [onFullDisplayChange]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const win = window as unknown as { __openframeExitFullDisplay?: () => void };
+    if (isFullDisplay) {
+      win.__openframeExitFullDisplay = exitFullDisplay;
+      document.body.style.overflow = 'hidden';
+    } else {
+      delete win.__openframeExitFullDisplay;
+      document.body.style.overflow = '';
+    }
+    return () => {
+      delete win.__openframeExitFullDisplay;
+      document.body.style.overflow = '';
+    };
+  }, [isFullDisplay, exitFullDisplay]);
+
   useEffect(() => {
     const onFullscreenChange = () => {
       if (!document.fullscreenElement && usedNativeFullscreenRef.current) {
         usedNativeFullscreenRef.current = false;
-        setIsFullDisplay(false);
-        setFullDisplayChatOpen(false);
-        try {
-          (screen.orientation as { unlock?: () => void })?.unlock?.();
-        } catch {
-          // Ignore orientation unlock errors
-        }
+        exitFullDisplay();
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isFullDisplayRef.current && !document.fullscreenElement) {
-        setIsFullDisplay(false);
-        setFullDisplayChatOpen(false);
-        try {
-          (screen.orientation as { unlock?: () => void })?.unlock?.();
-        } catch {
-          // Ignore orientation unlock errors
-        }
+        exitFullDisplay();
       }
     };
     document.addEventListener('fullscreenchange', onFullscreenChange);
@@ -719,12 +742,16 @@ export function WatchPartyRoom({
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       window.removeEventListener('keydown', onKeyDown);
       if (hudHideTimerRef.current) window.clearTimeout(hudHideTimerRef.current);
+      setNativeImmersiveMode(false);
+      onFullDisplayChange?.(false);
     };
-  }, []);
+  }, [exitFullDisplay, onFullDisplayChange]);
 
   const enterFullDisplay = async () => {
     setUnreadFullDisplayCount(0);
     setIsFullDisplay(true);
+    onFullDisplayChange?.(true);
+    setNativeImmersiveMode(true);
     scheduleHudAutoHide();
     const container = stageWrapperRef.current;
     if (container?.requestFullscreen) {
@@ -740,21 +767,6 @@ export function WatchPartyRoom({
       await ori?.lock?.('landscape');
     } catch {
       // Orientation lock is optional on desktop/iOS browsers
-    }
-  };
-
-  const exitFullDisplay = () => {
-    usedNativeFullscreenRef.current = false;
-    setIsFullDisplay(false);
-    setFullDisplayChatOpen(false);
-    setUnreadFullDisplayCount(0);
-    try {
-      (screen.orientation as { unlock?: () => void })?.unlock?.();
-    } catch {
-      // Ignore orientation unlock errors
-    }
-    if (document.fullscreenElement) {
-      void document.exitFullscreen().catch(() => {});
     }
   };
 
@@ -1371,7 +1383,7 @@ export function WatchPartyRoom({
             ref={stageWrapperRef}
             className={
               isFullDisplay
-                ? 'fixed inset-0 z-50 bg-black flex flex-row overflow-hidden'
+                ? 'fixed inset-0 z-[125] h-[100dvh] w-screen bg-black flex flex-row overflow-hidden'
                 : 'rounded-2xl border border-zinc-800 bg-zinc-900/90 overflow-hidden'
             }
           >
@@ -1480,6 +1492,7 @@ export function WatchPartyRoom({
                     dataSaver={dataSaver}
                     compact
                     fillCover={fillCover}
+                    disableNativeOverlay
                   />
                 )}
 
@@ -1513,30 +1526,47 @@ export function WatchPartyRoom({
                   </button>
                 )}
 
-                {/* FULL DISPLAY CINEMA OVERLAYS (Edge-to-Edge Landscape + Hand-Zoomable Faces + Side Chat + Video Options) */}
+                {/* FULL DISPLAY CINEMA OVERLAYS (Edge-to-Edge Landscape + Hand-Zoomable Faces + Side SMS Icon + Video Options) */}
                 {isFullDisplay && (
                   <>
-                    {/* Always-accessible tiny Chat + Video Call quick floating pill even when HUD auto-hides */}
+                    {/* Always-visible Right-Side Floating SMS / Chat Icon in Full Display (works with HUD hidden, paused, or iframe streams!) */}
+                    {!fullDisplayChatOpen && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setUnreadFullDisplayCount(0);
+                          setFullDisplayChatOpen(true);
+                          window.setTimeout(() => fullChatInputRef.current?.focus(), 80);
+                        }}
+                        aria-label="Open Watch Party SMS Chat"
+                        title="Open SMS Chat"
+                        className="absolute right-3 top-1/2 -translate-y-1/2 z-[140] flex flex-col items-center justify-center gap-0.5 min-h-[54px] min-w-[50px] rounded-2xl border border-white/25 bg-black/75 px-2.5 py-2 text-white shadow-2xl backdrop-blur-md hover:border-rose-400 hover:bg-rose-600/90 active:scale-95 transition-all"
+                      >
+                        <MessageCircle className="h-5 w-5 text-rose-400" aria-hidden="true" />
+                        <span className="text-[10px] font-semibold tracking-wide">SMS</span>
+                        {unreadFullDisplayCount > 0 && (
+                          <span className="font-mono-tabular absolute -top-1.5 -right-1.5 min-w-[20px] rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white shadow">
+                            {unreadFullDisplayCount > 99 ? '99+' : unreadFullDisplayCount}
+                          </span>
+                        )}
+                      </button>
+                    )}
+
+                    {/* Quick Exit pill when HUD auto-hides so user is never stuck in Full Display */}
                     {!hudVisible && (
                       <div
                         onClick={(e) => e.stopPropagation()}
-                        className="absolute left-3 bottom-3 z-20 flex items-center gap-1.5"
+                        className="absolute left-3 top-3 z-[135] flex items-center gap-1.5"
                       >
                         <button
                           type="button"
-                          onClick={() => {
-                            setFullDisplayChatOpen((o) => !o);
-                            window.setTimeout(() => fullChatInputRef.current?.focus(), 80);
-                          }}
-                          className="relative inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-white/20 bg-black/65 px-3 py-1 text-[11px] font-semibold text-white backdrop-blur-md hover:bg-rose-600"
+                          onClick={exitFullDisplay}
+                          aria-label="Exit Full Display"
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-full border border-white/20 bg-black/60 px-2.5 py-1 text-[11px] font-semibold text-white/90 backdrop-blur-md hover:bg-zinc-800"
                         >
-                          <MessageCircle className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
-                          <span>Chat</span>
-                          {!fullDisplayChatOpen && unreadFullDisplayCount > 0 && (
-                            <span className="font-mono-tabular rounded-full bg-rose-500 px-1.5 py-0.2 text-[10px] font-bold text-white">
-                              {unreadFullDisplayCount}
-                            </span>
-                          )}
+                          <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Exit</span>
                         </button>
                       </div>
                     )}
@@ -1545,7 +1575,7 @@ export function WatchPartyRoom({
                     {hudVisible && (
                       <div
                         onClick={(e) => e.stopPropagation()}
-                        className="absolute inset-x-0 top-0 z-20 flex flex-wrap items-center justify-between gap-2 bg-gradient-to-b from-black/90 via-black/60 to-transparent px-3 pt-2.5 pb-6"
+                        className="absolute inset-x-0 top-0 z-[135] flex flex-wrap items-center justify-between gap-2 bg-gradient-to-b from-black/90 via-black/60 to-transparent px-3 pt-2.5 pb-6"
                       >
                         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                           <button
@@ -1713,7 +1743,7 @@ export function WatchPartyRoom({
                           : { right: '12px', top: '54px' }
                       }
                       title="Drag to move · Pinch or drag corner to zoom face size"
-                      className="fixed z-30 touch-none select-none cursor-grab active:cursor-grabbing flex flex-wrap gap-1.5 max-w-[90vw]"
+                      className="fixed z-[138] touch-none select-none cursor-grab active:cursor-grabbing flex flex-wrap gap-1.5 max-w-[90vw]"
                     >
                       {members.map((member, idx) => {
                         const isMe = member.peerId === myPeerId;
@@ -1767,13 +1797,14 @@ export function WatchPartyRoom({
                     {!fullDisplayChatOpen && toastMessages.length > 0 && (
                       <div
                         onClick={(e) => e.stopPropagation()}
-                        className="absolute bottom-14 left-3 z-20 flex flex-col gap-1.5 max-w-[75%] sm:max-w-sm"
+                        className="absolute bottom-14 left-3 z-[136] flex flex-col gap-1.5 max-w-[75%] sm:max-w-sm"
                       >
                         {toastMessages.map((msg) => (
                           <button
                             key={`toast-${msg.id}`}
                             type="button"
                             onClick={() => {
+                              setUnreadFullDisplayCount(0);
                               setFullDisplayChatOpen(true);
                               window.setTimeout(() => fullChatInputRef.current?.focus(), 80);
                             }}
@@ -1798,7 +1829,7 @@ export function WatchPartyRoom({
                     {hudVisible && roomKind === 'video' && (
                       <div
                         onClick={(e) => e.stopPropagation()}
-                        className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-3 pb-2.5 pt-6 space-y-1.5"
+                        className="absolute inset-x-0 bottom-0 z-[135] bg-gradient-to-t from-black/95 via-black/75 to-transparent px-3 pb-2.5 pt-6 space-y-1.5"
                       >
                         <div className="flex items-center gap-2">
                           <button
@@ -2122,7 +2153,7 @@ export function WatchPartyRoom({
 
             {/* Right-Side Live Chat Panel INSIDE Full Display (Movie keeps playing on left!) */}
             {isFullDisplay && fullDisplayChatOpen && (
-              <aside className="w-[44vw] min-w-[215px] max-w-[330px] sm:w-80 h-full shrink-0 border-l border-zinc-800 bg-zinc-950/92 backdrop-blur-md flex flex-col z-30">
+              <aside className="w-[min(74vw,300px)] sm:w-80 h-full shrink-0 border-l border-zinc-800 bg-zinc-950/95 backdrop-blur-md flex flex-col z-[140]">
                 <div className="flex items-center justify-between gap-2 border-b border-zinc-800 px-3 py-2.5">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <MessageCircle className="h-4 w-4 text-rose-400 shrink-0" aria-hidden="true" />

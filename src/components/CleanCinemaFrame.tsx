@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Crop,
   Expand,
+  ExternalLink,
   Loader2,
   Maximize2,
   Minimize2,
@@ -11,7 +12,16 @@ import {
   ShieldCheck,
   SlidersHorizontal,
 } from 'lucide-react';
-import { optimizeEmbedUrl, optimizePosterUrl } from '../utils/appRuntime.ts';
+import {
+  closeNativeYoutubePlayer,
+  hasNativeYoutubeEngine,
+  launchNativeYoutubeApp,
+  openNativeYoutubeBackup,
+  openNativeYoutubePlayer,
+  optimizeEmbedUrl,
+  optimizePosterUrl,
+  updateNativeYoutubeBounds,
+} from '../utils/appRuntime.ts';
 import { isLiveStreamItem, sanitizeDisplayTitle } from '../utils/brandSanitizer.ts';
 import { OpenFrameEmblem, OpenFramePlayButton } from './OpenFrameLogo.tsx';
 
@@ -29,6 +39,8 @@ interface CleanCinemaFrameProps {
   isFullDisplay?: boolean;
   controlsVisible?: boolean;
   fillCover?: boolean;
+  hideNativeOverlay?: boolean;
+  disableNativeOverlay?: boolean;
   onRevealControls?: () => void;
   onToggleFullDisplay?: () => void;
   onToggleFillCover?: () => void;
@@ -116,6 +128,8 @@ export function CleanCinemaFrame({
   isFullDisplay = false,
   controlsVisible = true,
   fillCover = false,
+  hideNativeOverlay = false,
+  disableNativeOverlay = false,
   onRevealControls,
   onToggleFullDisplay,
   onToggleFillCover,
@@ -129,6 +143,7 @@ export function CleanCinemaFrame({
   const [posterFailed, setPosterFailed] = useState(false);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const nativeHostRef = useRef<HTMLDivElement | null>(null);
   const blockedNotifiedRef = useRef(false);
   const onAutoBlockedRef = useRef(onAutoBlocked);
   useEffect(() => {
@@ -138,6 +153,8 @@ export function CleanCinemaFrame({
   const ytId = extractYoutubeId(embedUrl);
   const isYouTubeEmbed =
     Boolean(ytId) || embedUrl.includes('youtube-nocookie.com') || embedUrl.includes('youtube.com');
+  const useNativeYoutube =
+    !disableNativeOverlay && isYouTubeEmbed && Boolean(ytId) && hasNativeYoutubeEngine();
 
   useEffect(() => {
     setFrameErrored(false);
@@ -146,8 +163,92 @@ export function CleanCinemaFrame({
     setHasStarted(autoStart || !isYouTubeEmbed);
   }, [embedUrl, autoStart, isYouTubeEmbed]);
 
+  // Inside Android APK: run real top-level m.youtube.com native WebView (ZERO iframe) inside stage bounds
   useEffect(() => {
-    if (!isYouTubeEmbed || !hasStarted) return;
+    if (!useNativeYoutube || !hasStarted || embedBlocked || frameErrored) {
+      closeNativeYoutubePlayer();
+      return;
+    }
+
+    const host = nativeHostRef.current;
+    if (!host || !ytId) return;
+
+    const syncBounds = (initialOpen: boolean) => {
+      const rect = host.getBoundingClientRect();
+      const visible =
+        !hideNativeOverlay &&
+        rect.width > 20 &&
+        rect.height > 20 &&
+        rect.bottom > 0 &&
+        rect.top < (window.innerHeight || 9999);
+      if (initialOpen && visible) {
+        openNativeYoutubePlayer({
+          videoId: ytId,
+          rect,
+          isFullDisplay,
+          fillCover,
+        });
+      } else {
+        updateNativeYoutubeBounds({
+          rect,
+          visible,
+          isFullDisplay,
+          fillCover,
+        });
+      }
+    };
+
+    syncBounds(true);
+    const rafId = window.requestAnimationFrame(() => syncBounds(false));
+    const timerId = window.setTimeout(() => syncBounds(false), 180);
+
+    const onViewportChange = () => syncBounds(false);
+    window.addEventListener('scroll', onViewportChange, { passive: true, capture: true });
+    window.addEventListener('resize', onViewportChange);
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => syncBounds(false));
+      ro.observe(host);
+    }
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
+      window.removeEventListener('scroll', onViewportChange, { capture: true });
+      window.removeEventListener('resize', onViewportChange);
+      ro?.disconnect();
+    };
+  }, [useNativeYoutube, hasStarted, ytId, embedBlocked, frameErrored, hideNativeOverlay, isFullDisplay, fillCover]);
+
+  useEffect(() => {
+    if (!useNativeYoutube || !hasStarted || embedBlocked || frameErrored) return;
+    const win = window as unknown as {
+      __openframeNativeYtError?: (failedId: string, reason: string) => void;
+    };
+    win.__openframeNativeYtError = (failedId: string) => {
+      if (failedId && ytId && failedId !== ytId) return;
+      setFrameErrored(true);
+      if (!blockedNotifiedRef.current) {
+        blockedNotifiedRef.current = true;
+        onAutoBlockedRef.current?.(150);
+      }
+    };
+    return () => {
+      delete win.__openframeNativeYtError;
+    };
+  }, [useNativeYoutube, hasStarted, ytId, embedBlocked, frameErrored]);
+
+  useEffect(() => {
+    return () => {
+      if (useNativeYoutube) {
+        closeNativeYoutubePlayer();
+      }
+    };
+  }, [useNativeYoutube, ytId]);
+
+  useEffect(() => {
+    if (!isYouTubeEmbed || !hasStarted || useNativeYoutube) return;
     let cancelled = false;
     let ytPlayerInstance: { destroy?: () => void } | null = null;
 
@@ -220,7 +321,7 @@ export function CleanCinemaFrame({
         // Ignore player cleanup error
       }
     };
-  }, [isYouTubeEmbed, hasStarted]);
+  }, [isYouTubeEmbed, hasStarted, useNativeYoutube]);
 
   const cleanTitle = sanitizeDisplayTitle(title);
   const isLive = isLiveStreamItem(duration, category);
@@ -266,19 +367,39 @@ export function CleanCinemaFrame({
               <p className="text-sm font-semibold text-white max-w-md">
                 This embed is restricted by the host. Switch to a backup mirror or direct stream.
               </p>
-              {onSwitchMirror && (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {onSwitchMirror && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFrameErrored(false);
+                      onSwitchMirror();
+                    }}
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 transition-colors"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Auto-Load Working Mirror</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    setFrameErrored(false);
-                    onSwitchMirror();
-                  }}
-                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 transition-colors"
+                  onClick={() => openNativeYoutubeBackup(ytId || cleanTitle)}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-950/50 px-4 py-2 text-xs font-semibold text-rose-100 hover:bg-rose-600 transition-colors"
                 >
-                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Auto-Load Working Mirror</span>
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Full YouTube (In-App)</span>
                 </button>
-              )}
+                {hasNativeYoutubeEngine() && (
+                  <button
+                    type="button"
+                    onClick={() => launchNativeYoutubeApp(ytId || cleanTitle)}
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-semibold text-zinc-100 hover:bg-zinc-800 transition-colors"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>YouTube App</span>
+                  </button>
+                )}
+              </div>
             </>
           )}
         </div>
@@ -305,6 +426,16 @@ export function CleanCinemaFrame({
             <OpenFramePlayButton title={cleanTitle} compact={compact} isLive={isLive} />
           </div>
         </button>
+      ) : useNativeYoutube ? (
+        <div
+          ref={nativeHostRef}
+          className="flex h-full w-full items-center justify-center bg-black text-xs text-zinc-400"
+        >
+          <div className="flex flex-col items-center gap-2">
+            <Loader2 className="h-7 w-7 animate-spin text-rose-500" aria-hidden="true" />
+            <span>Starting Full YouTube Engine (No Iframe)...</span>
+          </div>
+        </div>
       ) : (
         <iframe
           ref={iframeRef}

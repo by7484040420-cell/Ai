@@ -440,7 +440,7 @@ async function fetchMultiQueryDirectHlsItems(
 
     const junkClipRe =
       category === 'TV Shows'
-        ? /\b(review|promo|teaser|telugu|tamil|malayalam|kannada|marathi|reaction|eviction\s*interview|gossip)\b/i
+        ? /\b(samsung|galaxy|carryminati|ai\s*video|short\s*film|review|promo|teaser|telugu|tamil|malayalam|kannada|marathi|reaction|eviction\s*interview|gossip)\b/i
         : /$^/;
 
     const candidates = Array.from(dedup.values())
@@ -2183,6 +2183,7 @@ async function startServer() {
     const userQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const cat = typeof req.query.cat === 'string' ? req.query.cat.trim().toLowerCase() : 'all';
     const page = Math.max(1, Math.min(20, Number(req.query.page) || 1));
+    const nativeYt = req.query.nativeYt === '1' || req.query.nativeYt === 'true';
 
     const categoryQueryPages: Record<string, string[][]> = {
       all: [
@@ -2309,7 +2310,7 @@ async function startServer() {
         ? 'OpenFrame Anime'
         : 'OpenFrame Cinema';
 
-    const cacheKey = `movies2:${cat}:${page}:${userQuery.toLowerCase()}`;
+    const cacheKey = `movies3:${nativeYt ? 'apk' : 'web'}:${cat}:${page}:${userQuery.toLowerCase()}`;
     const cached = ytSearchCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       res.json({ ...cached.payload, cached: true });
@@ -2339,7 +2340,7 @@ async function startServer() {
           mappedChannel,
           Math.min(600, minDurationSec),
           page,
-          14,
+          16,
           true
         ).catch(() => []),
       ]);
@@ -2351,9 +2352,9 @@ async function startServer() {
         }
       }
 
-      const verifiedCandidates = await verifyEmbeddableCandidates(
-        Array.from(dedup.values()).slice(0, 36)
-      );
+      const verifiedCandidates = nativeYt
+        ? Array.from(dedup.values()).slice(0, 28)
+        : await verifyEmbeddableCandidates(Array.from(dedup.values()).slice(0, 36));
 
       const dmBackupPool = dmDirectItems.map((d) => d.servers[0]).filter(Boolean);
       const ytItems = verifiedCandidates.map((c, idx) => {
@@ -2461,16 +2462,18 @@ async function startServer() {
       },
       biggboss: {
         excludeYoutube: true,
-        minSec: 600,
+        minSec: 360,
         dmQueries: [
-          'bigg boss 18 full episode',
-          'bigg boss 18 weekend ka vaar full episode',
-          'bigg boss 17 full episode',
-          'bigg boss 16 full episode',
-          'bigg boss 13 full episode',
-          'bigg boss hindi full episode',
-          'bigg boss ott full episode',
+          'bigg boss 18 episode',
+          'bigg boss today full episode',
+          'big boss 14 episode',
+          'bigg boss 13 episode',
           'bigg boss salman khan episode',
+          'bigg boss weekend ka vaar',
+          'bigg boss full episode',
+          'big boss episode',
+          'bigg boss 17 full episode',
+          'bigg boss ott full episode',
         ],
         queries: [],
       },
@@ -2541,16 +2544,19 @@ async function startServer() {
       },
     };
 
+    const nativeYt = req.query.nativeYt === '1' || req.query.nativeYt === 'true';
     const spec = tvSpecs[cat] ?? tvSpecs.all;
     const isColorsGeoBlockedQuery =
       Boolean(spec.excludeYoutube) || /bigg?\s*boss|khatron|splitsvilla|roadies|colors\s*tv/i.test(userQuery);
-    const queries = isColorsGeoBlockedQuery
+    // Colors TV / JioHotstar geo-blocks Bigg Boss & Khatron on YouTube in India even in native YouTube APK — use Direct HLS!
+    const shouldFetchYoutube = !isColorsGeoBlockedQuery;
+    const queries = !shouldFetchYoutube
       ? []
       : userQuery
       ? [`${userQuery} Hindi TV Show Full Episode`]
       : spec.queries[(page - 1) % Math.max(1, spec.queries.length)] ?? [];
 
-    const cacheKey = `tvshows4:${cat}:${page}:${userQuery.toLowerCase()}`;
+    const cacheKey = `tvshows6:${nativeYt ? 'apk' : 'web'}:${cat}:${page}:${userQuery.toLowerCase()}`;
     const cached = ytSearchCache.get(cacheKey);
     res.setHeader('Cache-Control', 'public, max-age=240');
     if (cached && cached.expiresAt > Date.now()) {
@@ -2570,7 +2576,7 @@ async function startServer() {
       }
 
       const dmQueryList = userQuery
-        ? [userQuery, `${userQuery} full episode`, `${userQuery} hindi`]
+        ? [userQuery, `${userQuery} episode`, `${userQuery} full episode`]
         : spec.dmQueries;
 
       const [rawBatches, dmItems, ptDirectItems] = await Promise.all([
@@ -2588,9 +2594,9 @@ async function startServer() {
           dmQueryList,
           'TV Shows',
           'OpenFrame TV',
-          isColorsGeoBlockedQuery ? 600 : spec.liveOnly ? 180 : 300,
+          isColorsGeoBlockedQuery ? 360 : spec.liveOnly ? 180 : 300,
           page,
-          isColorsGeoBlockedQuery ? 24 : 18
+          isColorsGeoBlockedQuery ? 30 : 20
         ),
         cat === 'biggboss'
           ? Promise.resolve([])
@@ -2604,10 +2610,13 @@ async function startServer() {
       ]);
 
       const dedup = new Map<string, YoutubeCandidate>();
-      if (!isColorsGeoBlockedQuery) {
+      if (shouldFetchYoutube) {
         for (const batch of [...liveBatches, ...rawBatches]) {
           for (const c of batch) {
-            if (/bigg?\s*boss|khatron\s*ke\s*khiladi|colors\s*tv|splitsvilla|roadies/i.test(c.title)) {
+            if (
+              !nativeYt &&
+              /bigg?\s*boss|khatron\s*ke\s*khiladi|colors\s*tv|splitsvilla|roadies/i.test(c.title)
+            ) {
               continue;
             }
             if (spec.titleMustMatch && !userQuery && !spec.titleMustMatch.test(c.title)) continue;
@@ -2619,7 +2628,9 @@ async function startServer() {
       const dmBackupPool = dmItems.map((d) => d.servers[0]).filter(Boolean);
       const verified =
         dedup.size > 0
-          ? await verifyEmbeddableCandidates(Array.from(dedup.values()).slice(0, 24))
+          ? nativeYt
+            ? Array.from(dedup.values()).slice(0, 28)
+            : await verifyEmbeddableCandidates(Array.from(dedup.values()).slice(0, 24))
           : [];
 
       const items = verified.map((c, idx) => {
@@ -2662,7 +2673,7 @@ async function startServer() {
       });
 
       const directFirst = [...dmItems, ...ptDirectItems];
-      const finalItems = isColorsGeoBlockedQuery
+      const finalItems = !shouldFetchYoutube
         ? directFirst
         : spec.liveOnly && items.length > 0
         ? [...items.slice(0, 6), ...directFirst, ...items.slice(6)]
@@ -2704,9 +2715,482 @@ async function startServer() {
     }
   });
 
-  // Curated OTT Genre Shelves (Web Series, TV Shows, Crime Thrillers, Hollywood Sci-Fi, Anime & Family)
+  // Study & Live Classes Hub (Live 24x7 Classes, UPSC/SSC, JEE/NEET, Coding & AI, Class 10/12 Boards, English)
+  app.get('/api/study', async (req: Request, res: Response) => {
+    const userQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const cat = typeof req.query.cat === 'string' ? req.query.cat.trim().toLowerCase() : 'all';
+    const page = Math.max(1, Math.min(20, Number(req.query.page) || 1));
+    const nativeYt = req.query.nativeYt === '1' || req.query.nativeYt === 'true';
+
+    const studySpecs: Record<
+      string,
+      {
+        liveOnly?: boolean;
+        minSec: number;
+        dmQuery: string;
+        queries: string[][];
+      }
+    > = {
+      all: {
+        minSec: 300,
+        dmQuery: 'upsc jee neet python coding math class hindi study',
+        queries: [
+          [
+            'UPSC Current Affairs Live Class Hindi',
+            'JEE NEET Physics Chemistry One Shot Hindi',
+            'Python Coding Programming Full Course Hindi',
+          ],
+          [
+            'Class 10 12 NCERT Science Maths One Shot Hindi',
+            'SSC CGL Reasoning Maths Live Class Hindi',
+            'Spoken English Practice Daily Course Hindi',
+          ],
+          [
+            'Study With Me Live Pomodoro Deep Focus',
+            'AI Machine Learning Full Course Tutorial',
+            'Indian Polity History Geography UPSC Class',
+          ],
+        ],
+      },
+      live: {
+        liveOnly: true,
+        minSec: 0,
+        dmQuery: 'upsc live class current affairs ssc math',
+        queries: [
+          [
+            'UPSC Current Affairs Live Class Hindi',
+            'Study With Me Live Pomodoro Deep Work',
+            'SSC JEE NEET Live Class Today Hindi',
+          ],
+          [
+            'Daily Current Affairs Live Class Hindi',
+            'Class 10 12 Live Revision Class Hindi',
+          ],
+        ],
+      },
+      upsc: {
+        minSec: 300,
+        dmQuery: 'upsc ias ssc current affairs polity history hindi',
+        queries: [
+          ['UPSC Current Affairs The Hindu Analysis Hindi', 'SSC CGL GK GS Maths Reasoning Full Class'],
+          ['Indian Polity Laxmikanth History UPSC Hindi', 'Bank Railway SSC Exam Preparation Full Class'],
+        ],
+      },
+      jeeneet: {
+        minSec: 600,
+        dmQuery: 'jee neet physics chemistry biology lecture hindi',
+        queries: [
+          ['JEE Main Physics Chemistry One Shot Hindi', 'NEET Biology Chemistry One Shot Revision'],
+          ['Organic Chemistry Calculus Physics JEE Lecture', 'NEET NCERT Biology Complete Chapter'],
+        ],
+      },
+      coding: {
+        minSec: 600,
+        dmQuery: 'python javascript web development coding tutorial',
+        queries: [
+          ['Python Programming Full Course Hindi English', 'Web Development React JavaScript Full Course'],
+          ['DSA Data Structures Algorithms Full Course', 'AI Artificial Intelligence Machine Learning Course'],
+        ],
+      },
+      boards: {
+        minSec: 420,
+        dmQuery: 'class 10 class 12 ncert maths science hindi',
+        queries: [
+          ['Class 10 Science Maths NCERT One Shot Hindi', 'Class 12 Physics Chemistry Maths Board Exam'],
+          ['CBSE UP Bihar Board Class 10 12 Revision', 'Class 9 11 Foundation Maths Science'],
+        ],
+      },
+      english: {
+        minSec: 240,
+        dmQuery: 'spoken english grammar maths tricks hindi',
+        queries: [
+          ['Spoken English Daily Practice Course Hindi', 'Vedic Maths Fast Calculation Tricks Hindi'],
+          ['English Grammar Complete Course Competitive Exams', 'Basic Maths Foundation All Exams Hindi'],
+        ],
+      },
+    };
+
+    const spec = studySpecs[cat] ?? studySpecs.all;
+    const queries = userQuery
+      ? [`${userQuery} class study lecture`]
+      : spec.queries[(page - 1) % spec.queries.length];
+
+    const cacheKey = `study1:${nativeYt ? 'apk' : 'web'}:${cat}:${page}:${userQuery.toLowerCase()}`;
+    const cached = ytSearchCache.get(cacheKey);
+    res.setHeader('Cache-Control', 'public, max-age=240');
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({ ...cached.payload, cached: true });
+      return;
+    }
+
+    try {
+      let liveBatches: YoutubeCandidate[][] = [];
+      if (cat === 'all' && page === 1 && !userQuery) {
+        liveBatches = [
+          await fetchYoutubeQueryCandidates('UPSC JEE Study Live Class Hindi', 0, {
+            liveOnly: true,
+            allowAnyDuration: true,
+          }),
+        ];
+      }
+
+      const [rawBatches, dmItems, ptDirectItems] = await Promise.all([
+        Promise.all(
+          queries.map((q) =>
+            fetchYoutubeQueryCandidates(q, spec.minSec, {
+              liveOnly: Boolean(spec.liveOnly),
+              allowAnyDuration: Boolean(spec.liveOnly),
+            })
+          )
+        ),
+        fetchDailymotionFallbackItems(
+          userQuery || spec.dmQuery,
+          'Study & Live',
+          'OpenFrame Study',
+          180,
+          page,
+          10,
+          true
+        ).catch(() => []),
+        fetchOpenTubeDirectItems(
+          userQuery || 'python coding science lecture course',
+          'Study & Live',
+          'OpenFrame Study',
+          300,
+          4
+        ),
+      ]);
+
+      const dedup = new Map<string, YoutubeCandidate>();
+      for (const batch of [...liveBatches, ...rawBatches]) {
+        for (const c of batch) {
+          if (!dedup.has(c.videoId)) dedup.set(c.videoId, c);
+        }
+      }
+
+      const verified = nativeYt
+        ? Array.from(dedup.values()).slice(0, 28)
+        : await verifyEmbeddableCandidates(Array.from(dedup.values()).slice(0, 28));
+
+      const dmBackupPool = dmItems.map((d) => d.servers[0]).filter(Boolean);
+      const ytItems = verified.map((c, idx) => {
+        const yearMatch = c.title.match(/\b(19\d\d|20[0-2]\d)\b/);
+        const fallbackDirect = dmBackupPool.length > 0 ? dmBackupPool[idx % dmBackupPool.length] : null;
+        return {
+          id: `yt-study-${c.videoId}`,
+          title: c.title,
+          year: c.isLive ? '24x7' : yearMatch?.[1] ?? 'HD',
+          category: 'Study & Live' as const,
+          duration: c.isLive ? 'LIVE' : c.durationLabel,
+          channel: 'OpenFrame Study',
+          servers: [
+            {
+              id: `srv-yt-${c.videoId}`,
+              label: c.isLive ? 'Live Feed 1 · HD' : 'Server 1 · HD Stream',
+              embedUrl: `https://www.youtube-nocookie.com/embed/${c.videoId}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1`,
+              sourceUrl: `https://www.youtube.com/watch?v=${c.videoId}`,
+              sourceHost: 'stream-hd',
+              kind: 'iframe' as const,
+              quality: c.isLive ? 'LIVE' : 'HD',
+            },
+            ...(fallbackDirect
+              ? [
+                  {
+                    ...fallbackDirect,
+                    id: `srv-dm-stbkp-${c.videoId}`,
+                    label: 'Direct Stream · No Block',
+                  },
+                ]
+              : []),
+          ],
+          downloads: [],
+          posterUrl: `https://i.ytimg.com/vi/${c.videoId}/hqdefault.jpg`,
+          fallbackGradient: 'from-indigo-950/60 via-zinc-900 to-zinc-950',
+          description: `${c.title} — Study & Live Class stream inside OpenFrame.`,
+          addedAt: new Date().toISOString().slice(0, 10),
+          published: true,
+        };
+      });
+
+      const finalItems =
+        spec.liveOnly || dmItems.length === 0
+          ? [...ytItems, ...dmItems, ...ptDirectItems]
+          : [...ytItems.slice(0, 14), ...dmItems.slice(0, 6), ...ptDirectItems, ...ytItems.slice(14)];
+
+      const payload = { items: finalItems, page, hasMore: finalItems.length > 0 && page < 15 };
+      ytSearchCache.set(cacheKey, { expiresAt: Date.now() + 8 * 60 * 1000, payload });
+      res.json({ ...payload, cached: false });
+    } catch (err) {
+      res.status(502).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  // All YouTube Hub (Full YouTube Search & Category Explorer across Movies, Study, Live, Bigg Boss, Songs, Cricket, Tech)
+  app.get('/api/youtube/all', async (req: Request, res: Response) => {
+    const userQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const cat = typeof req.query.cat === 'string' ? req.query.cat.trim().toLowerCase() : 'all';
+    const page = Math.max(1, Math.min(20, Number(req.query.page) || 1));
+    const nativeYt = req.query.nativeYt === '1' || req.query.nativeYt === 'true';
+
+    const ytAllSpecs: Record<
+      string,
+      {
+        liveOnly?: boolean;
+        minSec: number;
+        outCategory: string;
+        outChannel: string;
+        queries: string[][];
+      }
+    > = {
+      all: {
+        minSec: 120,
+        outCategory: 'Hindi Dub',
+        outChannel: 'OpenFrame Stream',
+        queries: [
+          [
+            'Trending Hindi Full Movies Comedy Shows',
+            'UPSC Live Class Study Hindi',
+            'New Hindi Songs Cricket Highlights',
+          ],
+          [
+            'South Hindi Dubbed Full Movie Official',
+            'Bigg Boss Kapil Sharma Show CID Full Episode',
+            'Python Coding AI Tutorial Tech Hindi',
+          ],
+          [
+            'Bollywood Full Movie HD Comedy Action',
+            'JEE NEET Class 10 Live Revision Hindi',
+            'Bhojpuri Hit Songs Nonstop',
+          ],
+        ],
+      },
+      live: {
+        liveOnly: true,
+        minSec: 0,
+        outCategory: 'Live News',
+        outChannel: 'OpenFrame Live',
+        queries: [
+          ['India Live Now News Study Cricket Comedy', 'Hindi Live Stream 24x7'],
+          ['Live Study Class UPSC Live Music Radio'],
+        ],
+      },
+      study: {
+        minSec: 240,
+        outCategory: 'Study & Live',
+        outChannel: 'OpenFrame Study',
+        queries: [
+          ['UPSC Current Affairs Live Class Hindi', 'JEE NEET Physics Chemistry One Shot', 'Python Coding Full Course'],
+          ['Class 10 12 NCERT Full Chapter Hindi', 'Spoken English Daily Course SSC Reasoning'],
+        ],
+      },
+      biggboss: {
+        minSec: 300,
+        outCategory: 'TV Shows',
+        outChannel: 'OpenFrame TV',
+        queries: [
+          ['Bigg Boss 18 19 Full Episode Colors TV', 'Bigg Boss Weekend Ka Vaar Salman Khan'],
+          ['Bigg Boss 17 16 13 Full Episode Hindi', 'Bigg Boss OTT Full Episode Grand Finale'],
+        ],
+      },
+      movies: {
+        minSec: 40 * 60,
+        outCategory: 'Hindi Dub',
+        outChannel: 'OpenFrame Cinema',
+        queries: [
+          ['South Indian Hindi Dubbed Full Movie', 'Bollywood Superhit Full Movie HD'],
+          ['Hollywood Hindi Dubbed Action Sci Fi Full Movie', 'Horror Comedy Hindi Dubbed Full Movie'],
+        ],
+      },
+      songs: {
+        minSec: 90,
+        outCategory: 'Hindi Songs',
+        outChannel: 'OpenFrame Music',
+        queries: [
+          ['Latest Bollywood Hindi Hit Video Songs', 'Bhojpuri Superhit New Song Pawan Singh Khesari'],
+          ['Arijit Singh Jubin Nautiyal Romantic Songs', 'Hindi DJ Party Nonstop Jukebox'],
+        ],
+      },
+      cricket: {
+        minSec: 120,
+        outCategory: 'Live Cricket',
+        outChannel: 'OpenFrame Sports',
+        queries: [
+          ['India Cricket Match Highlights Full HD', 'IPL T20 Match Highlights Cricket'],
+          ['Cricket Live Match Analysis Hindi', 'ICC World Cup Best Cricket Highlights'],
+        ],
+      },
+      news: {
+        liveOnly: true,
+        minSec: 0,
+        outCategory: 'Live News',
+        outChannel: 'OpenFrame News',
+        queries: [
+          ['Hindi News Live 24x7 Aaj Tak ABP India TV', 'Breaking News Live India Hindi'],
+          ['World News English Live Stream 24x7'],
+        ],
+      },
+      tech: {
+        minSec: 180,
+        outCategory: 'Study & Live',
+        outChannel: 'OpenFrame Tech',
+        queries: [
+          ['Tech Review AI Smartphone Tips Hindi', 'Science Documentary Space Cosmos Hindi'],
+          ['Coding Web Development AI Tools Tutorial Hindi'],
+        ],
+      },
+    };
+
+    const spec = ytAllSpecs[cat] ?? ytAllSpecs.all;
+    const isBiggBossQuery = cat === 'biggboss' || /bigg?\s*boss|khatron|splitsvilla|roadies/i.test(userQuery);
+    const queries = isBiggBossQuery
+      ? []
+      : userQuery
+      ? [
+          page === 1
+            ? userQuery
+            : `${userQuery} ${['full video', 'hindi', 'live', 'latest'][page % 4]}`,
+        ]
+      : spec.queries[(page - 1) % spec.queries.length];
+
+    const cacheKey = `ytall2:${nativeYt ? 'apk' : 'web'}:${cat}:${page}:${userQuery.toLowerCase()}`;
+    const cached = ytSearchCache.get(cacheKey);
+    res.setHeader('Cache-Control', 'public, max-age=240');
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({ ...cached.payload, cached: true });
+      return;
+    }
+
+    const inferCategoryFromTitle = (title: string): string => {
+      const hay = `${title} ${userQuery}`.toLowerCase();
+      if (/upsc|ssc|jee|neet|ncert|class\s*1[02]|study|lecture|python|coding|course|tutorial|spoken\s*english|syllabus|exam/i.test(hay)) {
+        return 'Study & Live';
+      }
+      if (/bigg?\s*boss|kapil\s*sharma|\bcid\b|taarak\s*mehta|crime\s*patrol|khatron|full\s*episode/i.test(hay)) {
+        return 'TV Shows';
+      }
+      if (/bhojpuri\s*song|pawan\s*singh|khesari\s*lal/i.test(hay)) {
+        return 'Bhojpuri Songs';
+      }
+      if (/\bsong\b|jukebox|music\s*video|arijit\s*singh|lyrical/i.test(hay)) {
+        return 'Hindi Songs';
+      }
+      if (/cricket|ipl|highlights|wicket|ind\s*vs/i.test(hay)) {
+        return 'Live Cricket';
+      }
+      if (/live\s*news|breaking\s*news|aaj\s*tak|abp\s*news|ndtv/i.test(hay)) {
+        return 'Live News';
+      }
+      return spec.outCategory;
+    };
+
+    try {
+      const [rawBatches, dmBackupItems] = await Promise.all([
+        queries.length > 0
+          ? Promise.all(
+              queries.map((q) =>
+                fetchYoutubeQueryCandidates(q, userQuery ? 60 : spec.minSec, {
+                  liveOnly: Boolean(spec.liveOnly),
+                  allowAnyDuration: Boolean(spec.liveOnly || userQuery),
+                })
+              )
+            )
+          : Promise.resolve([]),
+        isBiggBossQuery
+          ? fetchMultiQueryDirectHlsItems(
+              userQuery
+                ? [userQuery, `${userQuery} episode`, 'bigg boss 18 episode']
+                : ['bigg boss 18 episode', 'big boss 14 episode', 'bigg boss 13 episode', 'bigg boss salman khan episode'],
+              'TV Shows',
+              'OpenFrame TV',
+              360,
+              page,
+              24
+            )
+          : fetchDailymotionFallbackItems(
+              userQuery || (cat === 'study' ? 'study class hindi' : 'hindi full movie'),
+              spec.outCategory,
+              spec.outChannel,
+              120,
+              page,
+              8,
+              true
+            ).catch(() => []),
+      ]);
+
+      const dedup = new Map<string, YoutubeCandidate>();
+      for (const batch of rawBatches) {
+        for (const c of batch) {
+          if (/bigg?\s*boss|khatron\s*ke\s*khiladi|colors\s*tv|splitsvilla|roadies/i.test(c.title)) {
+            continue;
+          }
+          if (!dedup.has(c.videoId)) dedup.set(c.videoId, c);
+        }
+      }
+
+      const verified =
+        dedup.size === 0
+          ? []
+          : nativeYt
+          ? Array.from(dedup.values()).slice(0, 30)
+          : await verifyEmbeddableCandidates(Array.from(dedup.values()).slice(0, 28));
+
+      const dmBackupPool = dmBackupItems.map((d) => d.servers[0]).filter(Boolean);
+      const ytItems = verified.map((c, idx) => {
+        const yearMatch = c.title.match(/\b(19\d\d|20[0-2]\d)\b/);
+        const itemCategory = cat === 'all' || userQuery ? inferCategoryFromTitle(c.title) : spec.outCategory;
+        const fallbackDirect = dmBackupPool.length > 0 ? dmBackupPool[idx % dmBackupPool.length] : null;
+        return {
+          id: `yt-all-${c.videoId}`,
+          title: c.title,
+          year: c.isLive ? '24x7' : yearMatch?.[1] ?? 'HD',
+          category: itemCategory,
+          duration: c.isLive ? 'LIVE' : c.durationLabel,
+          channel: spec.outChannel,
+          servers: [
+            {
+              id: `srv-yt-${c.videoId}`,
+              label: c.isLive ? 'Live Feed 1 · HD' : 'Server 1 · HD Stream',
+              embedUrl: `https://www.youtube-nocookie.com/embed/${c.videoId}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1`,
+              sourceUrl: `https://www.youtube.com/watch?v=${c.videoId}`,
+              sourceHost: 'stream-hd',
+              kind: 'iframe' as const,
+              quality: c.isLive ? 'LIVE' : 'HD',
+            },
+            ...(fallbackDirect
+              ? [
+                  {
+                    ...fallbackDirect,
+                    id: `srv-dm-ytbkp-${c.videoId}`,
+                    label: 'Direct Stream · No Block',
+                  },
+                ]
+              : []),
+          ],
+          downloads: [],
+          posterUrl: `https://i.ytimg.com/vi/${c.videoId}/hqdefault.jpg`,
+          fallbackGradient: 'from-rose-950/60 via-zinc-900 to-zinc-950',
+          description: `${c.title} — Streamed inside OpenFrame.`,
+          addedAt: new Date().toISOString().slice(0, 10),
+          published: true,
+        };
+      });
+
+      const finalItems = isBiggBossQuery
+        ? dmBackupItems
+        : nativeYt
+        ? ytItems
+        : [...ytItems, ...dmBackupItems.slice(0, 6)];
+      const payload = { items: finalItems, page, hasMore: finalItems.length > 0 && page < 20 };
+      ytSearchCache.set(cacheKey, { expiresAt: Date.now() + 8 * 60 * 1000, payload });
+      res.json({ ...payload, cached: false });
+    } catch (err) {
+      res.status(502).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  // Curated OTT Genre Shelves (Web Series, TV Shows, Study & Live, Crime Thrillers, Hollywood Sci-Fi, Anime & Family)
   app.get('/api/ott-shelves', async (_req: Request, res: Response) => {
-    const cacheKey = 'ott:shelves:v6';
+    const cacheKey = 'ott:shelves:v7';
     const cached = ottShelvesCache.get(cacheKey);
     res.setHeader('Cache-Control', 'public, max-age=300');
     if (cached && cached.expiresAt > Date.now()) {
@@ -2715,6 +3199,19 @@ async function startServer() {
     }
 
     const shelfSpecs = [
+      {
+        key: 'studyLive',
+        category: 'Study & Live' as const,
+        channel: 'OpenFrame Study',
+        minSec: 300,
+        dmQuery: 'upsc jee neet coding python study hindi class',
+        dmMinSec: 180,
+        queries: [
+          'UPSC Current Affairs Live Class Hindi',
+          'JEE NEET Physics Chemistry One Shot Hindi',
+          'Python Coding Programming Full Course Hindi',
+        ],
+      },
       {
         key: 'tvShows',
         category: 'TV Shows' as const,
@@ -2848,12 +3345,12 @@ async function startServer() {
         ),
         fetchVerifiedWorldTvItems('all', '', 1, 10).catch(() => ({ items: [] })),
         fetchMultiQueryDirectHlsItems(
-          ['bigg boss 18 full episode', 'bigg boss 18 weekend ka vaar full episode', 'bigg boss 17 full episode'],
+          ['bigg boss 18 episode', 'big boss 14 episode', 'bigg boss 13 episode', 'bigg boss salman khan episode'],
           'TV Shows',
           'OpenFrame TV',
-          600,
+          360,
           1,
-          6
+          10
         ),
       ]);
 
@@ -2884,6 +3381,7 @@ async function startServer() {
     const isTvShow =
       catLower === 'tv shows' ||
       /bigg?\s*boss|kapil\s*sharma|\bcid\b|crime\s*patrol|taarak\s*mehta|khatron/i.test(rawTitle);
+    const isStudy = catLower.includes('study');
     const isSeries = catLower === 'series';
     const isAnime = catLower === 'animation';
 
@@ -2893,7 +3391,14 @@ async function startServer() {
     let outCategory = category || 'Hindi Dub';
     let outChannel = 'OpenFrame Cinema';
 
-    if (isSong) {
+    if (isStudy) {
+      minSec = 300;
+      outCategory = 'Study & Live';
+      outChannel = 'OpenFrame Study';
+      searchQuery = keywords
+        ? `${keywords} Study Live Class Lecture Hindi`
+        : 'UPSC JEE Coding Live Study Class Hindi';
+    } else if (isSong) {
       minSec = 90;
       outCategory = isBhojpuri ? 'Bhojpuri Songs' : 'Hindi Songs';
       outChannel = 'OpenFrame Music';
@@ -5118,6 +5623,10 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     notes: string;
     apkUrl?: string;
     webAppUrl?: string;
+    otaManifestUrl?: string;
+    githubRepo?: string;
+    githubBranch?: string;
+    commitSha?: string;
     forceUpdate: boolean;
     updatedAt: number;
   }
@@ -5161,12 +5670,12 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
   const SHARED_STATE_PATH = resolveSharedStatePath();
 
   const DEFAULT_APP_RELEASE: SharedAppRelease = {
-    version: '2.3.0',
-    buildNumber: 23,
-    title: 'Free Cloud Video Upload & Live Cricket Center',
+    version: '3.0.0',
+    buildNumber: 28,
+    title: 'CinePulse Cinema Upgrade & Auto In-App Updates',
     notes:
-      'Upload videos straight to free external Cloud S3 CDN, fixed Bigg Boss Direct HLS playback, and live IPL & International Cricket Match Scorecards.',
-    forceUpdate: false,
+      'New CinePulse branding & app icon, GitHub auto-sync, mandatory version lock, and instant in-app updates without reinstalling the APK.',
+    forceUpdate: true,
     updatedAt: Date.now(),
   };
 
@@ -5181,10 +5690,15 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
             ? raw.deletedSharedIds.filter((x): x is string => typeof x === 'string').slice(-200)
             : [],
           appRelease:
-            raw.appRelease && typeof raw.appRelease.version === 'string'
+            raw.appRelease &&
+            typeof raw.appRelease.version === 'string' &&
+            Number(raw.appRelease.buildNumber || 0) >= DEFAULT_APP_RELEASE.buildNumber
               ? {
                   version: raw.appRelease.version.slice(0, 24),
-                  buildNumber: Math.max(23, Number(raw.appRelease.buildNumber) || 23),
+                  buildNumber: Math.max(
+                    DEFAULT_APP_RELEASE.buildNumber,
+                    Number(raw.appRelease.buildNumber) || DEFAULT_APP_RELEASE.buildNumber
+                  ),
                   title: String(raw.appRelease.title || DEFAULT_APP_RELEASE.title).slice(0, 120),
                   notes: String(raw.appRelease.notes || DEFAULT_APP_RELEASE.notes).slice(0, 500),
                   apkUrl:
@@ -5196,10 +5710,55 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
                     /^https:\/\//i.test(raw.appRelease.webAppUrl)
                       ? raw.appRelease.webAppUrl.slice(0, 500)
                       : undefined,
-                  forceUpdate: Boolean(raw.appRelease.forceUpdate),
+                  otaManifestUrl:
+                    typeof raw.appRelease.otaManifestUrl === 'string' &&
+                    /^https:\/\//i.test(raw.appRelease.otaManifestUrl)
+                      ? raw.appRelease.otaManifestUrl.slice(0, 500)
+                      : undefined,
+                  githubRepo:
+                    typeof raw.appRelease.githubRepo === 'string'
+                      ? raw.appRelease.githubRepo.slice(0, 120)
+                      : undefined,
+                  githubBranch:
+                    typeof raw.appRelease.githubBranch === 'string'
+                      ? raw.appRelease.githubBranch.slice(0, 60)
+                      : undefined,
+                  commitSha:
+                    typeof raw.appRelease.commitSha === 'string'
+                      ? raw.appRelease.commitSha.slice(0, 40)
+                      : undefined,
+                  forceUpdate: raw.appRelease.forceUpdate !== false,
                   updatedAt: Number(raw.appRelease.updatedAt) || Date.now(),
                 }
-              : DEFAULT_APP_RELEASE,
+              : {
+                  ...DEFAULT_APP_RELEASE,
+                  apkUrl:
+                    typeof raw.appRelease?.apkUrl === 'string' && /^https:\/\//i.test(raw.appRelease.apkUrl)
+                      ? raw.appRelease.apkUrl.slice(0, 500)
+                      : undefined,
+                  webAppUrl:
+                    typeof raw.appRelease?.webAppUrl === 'string' &&
+                    /^https:\/\//i.test(raw.appRelease.webAppUrl)
+                      ? raw.appRelease.webAppUrl.slice(0, 500)
+                      : undefined,
+                  otaManifestUrl:
+                    typeof raw.appRelease?.otaManifestUrl === 'string' &&
+                    /^https:\/\//i.test(raw.appRelease.otaManifestUrl)
+                      ? raw.appRelease.otaManifestUrl.slice(0, 500)
+                      : undefined,
+                  githubRepo:
+                    typeof raw.appRelease?.githubRepo === 'string'
+                      ? raw.appRelease.githubRepo.slice(0, 120)
+                      : undefined,
+                  githubBranch:
+                    typeof raw.appRelease?.githubBranch === 'string'
+                      ? raw.appRelease.githubBranch.slice(0, 60)
+                      : undefined,
+                  commitSha:
+                    typeof raw.appRelease?.commitSha === 'string'
+                      ? raw.appRelease.commitSha.slice(0, 40)
+                      : undefined,
+                },
         };
       }
     } catch {
@@ -5537,6 +6096,325 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     res.json({ release: sharedState.appRelease });
   });
 
+  // Live built bundle manifest for zero-reinstall Android APK OTA updates
+  app.get('/api/ota/manifest', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const distDir = path.resolve(process.cwd(), 'dist');
+    const files: Array<{ path: string; url: string; size: number }> = [];
+    const walkDist = (dir: string, rel: string) => {
+      if (!fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        const relPath = rel ? `${rel}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) {
+          walkDist(full, relPath);
+        } else if (!entry.name.endsWith('.map') && entry.name !== 'ota-manifest.json') {
+          try {
+            const st = fs.statSync(full);
+            files.push({
+              path: relPath,
+              url: `/api/ota/file/${relPath}`,
+              size: st.size,
+            });
+          } catch {
+            // Skip unreadable entry
+          }
+        }
+      }
+    };
+    walkDist(distDir, '');
+    res.json({
+      version: sharedState.appRelease.version,
+      buildNumber: sharedState.appRelease.buildNumber,
+      commitSha: sharedState.appRelease.commitSha ?? '',
+      generatedAt: Date.now(),
+      files,
+    });
+  });
+
+  // Serve individual OTA bundle files cleanly without cache
+  app.get(/^\/api\/ota\/file\/(.+)$/, (req: Request, res: Response) => {
+    const rawRel = String((req.params as Record<string, string>)[0] ?? '').replace(/\\/g, '/');
+    const cleanRel = rawRel.replace(/^\/+/, '');
+    if (!cleanRel || cleanRel.includes('..') || cleanRel.includes('\0')) {
+      res.status(400).send('Invalid file path');
+      return;
+    }
+    const distDir = path.resolve(process.cwd(), 'dist');
+    const resolved = path.resolve(distDir, cleanRel);
+    if (!resolved.startsWith(`${distDir}${path.sep}`) || !fs.existsSync(resolved)) {
+      res.status(404).send('File not found');
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(resolved);
+  });
+
+  async function checkGithubForUpdate(forceBroadcast = false): Promise<{
+    updated: boolean;
+    release: SharedAppRelease;
+    statusText: string;
+  }> {
+    const repo = sharedState.appRelease.githubRepo?.trim();
+    const branch = sharedState.appRelease.githubBranch?.trim() || 'main';
+    if (!repo || !/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(repo)) {
+      return {
+        updated: false,
+        release: sharedState.appRelease,
+        statusText: 'Save a valid GitHub repository (owner/repo) first.',
+      };
+    }
+
+    // 1) Check built OTA branch (`ota-dist`) if present
+    try {
+      const otaUrl = `https://raw.githubusercontent.com/${repo}/ota-dist/ota-manifest.json?ts=${Date.now()}`;
+      const otaRes = await fetch(otaUrl, {
+        headers: { 'User-Agent': 'CinePulse-OTA-Checker' },
+        signal: AbortSignal.timeout(7000),
+      });
+      if (otaRes.ok) {
+        const manifest = (await otaRes.json()) as {
+          version?: string;
+          buildNumber?: number;
+          commitSha?: string;
+          files?: unknown[];
+        };
+        if (Array.isArray(manifest.files) && manifest.files.length > 0) {
+          const remoteSha = String(manifest.commitSha || '').slice(0, 40);
+          const remoteBuild = Number(manifest.buildNumber || 0);
+          const changed =
+            forceBroadcast ||
+            remoteBuild > sharedState.appRelease.buildNumber ||
+            (remoteSha && remoteSha !== (sharedState.appRelease.commitSha || ''));
+          if (changed) {
+            const nextRelease: SharedAppRelease = {
+              ...sharedState.appRelease,
+              version:
+                typeof manifest.version === 'string' && manifest.version.trim()
+                  ? manifest.version.trim().slice(0, 24)
+                  : sharedState.appRelease.version,
+              buildNumber: Math.max(sharedState.appRelease.buildNumber + 1, remoteBuild),
+              title: 'New GitHub Update Ready',
+              notes: `Fresh build synced from ${repo} (${remoteSha || 'latest'}). Tap Update to apply immediately.`,
+              otaManifestUrl: `https://raw.githubusercontent.com/${repo}/ota-dist/ota-manifest.json`,
+              githubRepo: repo,
+              githubBranch: branch,
+              commitSha: remoteSha || sharedState.appRelease.commitSha,
+              forceUpdate: true,
+              updatedAt: Date.now(),
+            };
+            sharedState.appRelease = nextRelease;
+            saveSharedState();
+            broadcastSocial({ type: 'app:update', release: nextRelease });
+            return {
+              updated: true,
+              release: nextRelease,
+              statusText: `Synced GitHub OTA build #${nextRelease.buildNumber} (${remoteSha || 'ota-dist'}) and notified all APK users.`,
+            };
+          }
+        }
+      }
+    } catch {
+      // Fall through to commit check
+    }
+
+    // 2) Fallback: check GitHub commits API on main/branch
+    try {
+      const commitRes = await fetch(
+        `https://api.github.com/repos/${repo}/commits/${encodeURIComponent(branch)}`,
+        {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'CinePulse-OTA-Checker',
+          },
+          signal: AbortSignal.timeout(7000),
+        }
+      );
+      if (commitRes.ok) {
+        const commitData = (await commitRes.json()) as {
+          sha?: string;
+          commit?: { message?: string };
+        };
+        const shortSha = String(commitData.sha || '').slice(0, 7);
+        const commitMsg = String(commitData.commit?.message || 'GitHub repository updated').slice(
+          0,
+          280
+        );
+        if (
+          shortSha &&
+          (forceBroadcast || shortSha !== (sharedState.appRelease.commitSha || '').slice(0, 7))
+        ) {
+          const nextBuild = sharedState.appRelease.buildNumber + 1;
+          const nextRelease: SharedAppRelease = {
+            ...sharedState.appRelease,
+            version: `3.0.${nextBuild}`,
+            buildNumber: nextBuild,
+            title: 'GitHub Push Update Ready',
+            notes: `${commitMsg} (${shortSha})`,
+            githubRepo: repo,
+            githubBranch: branch,
+            commitSha: shortSha,
+            forceUpdate: true,
+            updatedAt: Date.now(),
+          };
+          sharedState.appRelease = nextRelease;
+          saveSharedState();
+          broadcastSocial({ type: 'app:update', release: nextRelease });
+          return {
+            updated: true,
+            release: nextRelease,
+            statusText: `Detected GitHub push (${shortSha}) on ${repo}/${branch} — pushed update #${nextBuild} to all users.`,
+          };
+        }
+        return {
+          updated: false,
+          release: sharedState.appRelease,
+          statusText: `Already up to date with ${repo}/${branch} (${shortSha}).`,
+        };
+      }
+    } catch (err) {
+      return {
+        updated: false,
+        release: sharedState.appRelease,
+        statusText: `GitHub check failed: ${getErrorMessage(err)}`,
+      };
+    }
+
+    return {
+      updated: false,
+      release: sharedState.appRelease,
+      statusText: `No new GitHub commit found on ${repo}/${branch}.`,
+    };
+  }
+
+  app.get('/api/github/config', (_req: Request, res: Response) => {
+    res.json({
+      githubRepo: sharedState.appRelease.githubRepo ?? '',
+      githubBranch: sharedState.appRelease.githubBranch ?? 'main',
+      commitSha: sharedState.appRelease.commitSha ?? '',
+      otaManifestUrl: sharedState.appRelease.otaManifestUrl ?? '',
+    });
+  });
+
+  app.post('/api/github/config', async (req: Request, res: Response) => {
+    const rawRepo = typeof req.body?.githubRepo === 'string' ? req.body.githubRepo.trim() : '';
+    const cleanedRepo = rawRepo
+      .replace(/^https?:\/\/github\.com\//i, '')
+      .replace(/\.git$/i, '')
+      .replace(/^\/+|\/+$/g, '');
+    const branch =
+      typeof req.body?.githubBranch === 'string' && req.body.githubBranch.trim()
+        ? req.body.githubBranch.trim().slice(0, 60)
+        : 'main';
+    if (cleanedRepo && !/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(cleanedRepo)) {
+      res.status(400).json({ error: 'Enter GitHub repo as owner/repo (example: myname/cinepulse).' });
+      return;
+    }
+    sharedState.appRelease = {
+      ...sharedState.appRelease,
+      githubRepo: cleanedRepo || undefined,
+      githubBranch: branch,
+      otaManifestUrl: cleanedRepo
+        ? `https://raw.githubusercontent.com/${cleanedRepo}/ota-dist/ota-manifest.json`
+        : undefined,
+    };
+    saveSharedState();
+    const check = cleanedRepo
+      ? await checkGithubForUpdate(false)
+      : {
+          updated: false,
+          release: sharedState.appRelease,
+          statusText: 'GitHub repository cleared.',
+        };
+    res.json({
+      ok: true,
+      ...check,
+    });
+  });
+
+  app.post('/api/github/sync', async (req: Request, res: Response) => {
+    const result = await checkGithubForUpdate(Boolean(req.body?.force));
+    res.json({
+      ok: true,
+      ...result,
+      onlineUsersNotified: socialSocketsByUserId.size,
+    });
+  });
+
+  // Webhook endpoint for `.github/workflows/cinepulse-ota.yml` or GitHub Push Webhooks
+  app.post('/api/github/webhook', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const repoFromGh =
+        typeof body.repository === 'object' && body.repository !== null
+          ? String((body.repository as Record<string, unknown>).full_name ?? '')
+          : typeof body.repository === 'string'
+          ? body.repository
+          : sharedState.appRelease.githubRepo ?? '';
+      const cleanRepo = repoFromGh.trim().slice(0, 120);
+      const rawSha =
+        typeof body.commitSha === 'string'
+          ? body.commitSha
+          : typeof body.after === 'string'
+          ? body.after
+          : '';
+      const commitSha = rawSha.trim().slice(0, 12);
+      const headCommitMsg =
+        typeof body.head_commit === 'object' && body.head_commit !== null
+          ? String((body.head_commit as Record<string, unknown>).message ?? '')
+          : '';
+      const notes =
+        (typeof body.notes === 'string' && body.notes.trim()) ||
+        headCommitMsg.trim() ||
+        'Fresh code & features pushed via GitHub. Tap Update Now to apply.';
+      const otaManifestUrl =
+        typeof body.otaManifestUrl === 'string' && /^https:\/\//i.test(body.otaManifestUrl)
+          ? body.otaManifestUrl.trim().slice(0, 500)
+          : cleanRepo
+          ? `https://raw.githubusercontent.com/${cleanRepo}/ota-dist/ota-manifest.json`
+          : sharedState.appRelease.otaManifestUrl;
+      const nextBuild = Math.max(
+        sharedState.appRelease.buildNumber + 1,
+        Number(body.buildNumber) || 0
+      );
+      const nextRelease: SharedAppRelease = {
+        ...sharedState.appRelease,
+        version:
+          typeof body.version === 'string' && body.version.trim()
+            ? body.version.trim().slice(0, 24)
+            : `3.0.${nextBuild}`,
+        buildNumber: nextBuild,
+        title:
+          typeof body.title === 'string' && body.title.trim()
+            ? body.title.trim().slice(0, 120)
+            : 'GitHub Push Update Ready',
+        notes: notes.slice(0, 500),
+        otaManifestUrl,
+        githubRepo: cleanRepo || sharedState.appRelease.githubRepo,
+        commitSha: commitSha || sharedState.appRelease.commitSha,
+        forceUpdate: body.forceUpdate !== false,
+        updatedAt: Date.now(),
+      };
+      sharedState.appRelease = nextRelease;
+      saveSharedState();
+      broadcastSocial({ type: 'app:update', release: nextRelease });
+      res.json({
+        ok: true,
+        release: nextRelease,
+        onlineUsersNotified: socialSocketsByUserId.size,
+      });
+    } catch (err) {
+      res.status(400).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  // Periodic background GitHub sync when githubRepo is configured (every 3 minutes)
+  setInterval(() => {
+    if (sharedState.appRelease.githubRepo) {
+      void checkGithubForUpdate(false);
+    }
+  }, 180_000);
+
   // Push a New Feature / App Version Update Alert to ALL active users instantly
   app.post('/api/app-update', async (req: Request, res: Response) => {
     try {
@@ -5573,14 +6451,31 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
         webAppUrl = safeWeb.toString();
       }
 
+      let otaManifestUrl = sharedState.appRelease.otaManifestUrl;
+      if (typeof req.body?.otaManifestUrl === 'string') {
+        const trimmedOta = req.body.otaManifestUrl.trim();
+        if (!trimmedOta) {
+          otaManifestUrl = undefined;
+        } else {
+          const safeOta = await assertSafeExternalUrl(trimmedOta);
+          if (safeOta.protocol !== 'https:') {
+            res.status(400).json({ error: 'OTA Manifest URL must use HTTPS.' });
+            return;
+          }
+          otaManifestUrl = safeOta.toString();
+        }
+      }
+
       const nextRelease: SharedAppRelease = {
+        ...sharedState.appRelease,
         version,
         buildNumber: sharedState.appRelease.buildNumber + 1,
         title,
         notes,
         apkUrl,
         webAppUrl,
-        forceUpdate: Boolean(req.body?.forceUpdate),
+        otaManifestUrl,
+        forceUpdate: req.body?.forceUpdate !== false,
         updatedAt: Date.now(),
       };
 

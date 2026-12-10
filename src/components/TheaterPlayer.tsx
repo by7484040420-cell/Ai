@@ -42,7 +42,16 @@ import {
   WATCH_LANGUAGES,
   type SubtitleCue,
 } from '../utils/onDeviceDub.ts';
-import { apiUrl, resolveMediaUrl, setNativeImmersiveMode } from '../utils/appRuntime.ts';
+import {
+  apiUrl,
+  closeNativeYoutubePlayer,
+  hasNativeYoutubeEngine,
+  launchNativeYoutubeApp,
+  openNativeYoutubeBackup,
+  openNativeYoutubeLogin,
+  resolveMediaUrl,
+  setNativeImmersiveMode,
+} from '../utils/appRuntime.ts';
 import { getCleanServerLabel, sanitizeDisplayTitle } from '../utils/brandSanitizer.ts';
 import { parseEmbedInput } from '../utils/embedParser.ts';
 import {
@@ -70,6 +79,7 @@ interface TheaterPlayerProps {
   onPlayVideo?: (video: VideoItem) => void;
   onOfflineVaultChanged?: () => void;
   onFullDisplayChange?: (active: boolean) => void;
+  hideNativeOverlay?: boolean;
   onClose: () => void;
 }
 
@@ -95,6 +105,7 @@ const RELATED_STOP_WORDS = new Set([
 
 function getRelatedHeading(category: string): string {
   const lower = category.toLowerCase();
+  if (lower.includes('study')) return 'Up Next · Related Study & Live Classes';
   if (lower.includes('song')) return 'Up Next · Related Songs';
   if (lower.includes('tv')) return 'Up Next · More TV Shows & Live Comedy';
   if (lower === 'series') return 'Up Next · Similar Web Series & Episodes';
@@ -118,6 +129,7 @@ export function TheaterPlayer({
   onPlayVideo,
   onOfflineVaultChanged,
   onFullDisplayChange,
+  hideNativeOverlay = false,
   onClose,
 }: TheaterPlayerProps) {
   const [selectedServerId, setSelectedServerId] = useState<string>(video.servers[0]?.id ?? '');
@@ -384,19 +396,25 @@ export function TheaterPlayer({
           });
         }
 
-        const isNonYoutubeIframe =
-          server.kind === 'iframe' && !/youtube(?:-nocookie)?\.com|youtu\.be/i.test(server.embedUrl);
+        const isYoutubeServer = /youtube(?:-nocookie)?\.com|youtu\.be/i.test(server.embedUrl);
+        const isNativeYtHandled = isYoutubeServer && hasNativeYoutubeEngine();
+        const isNonYoutubeIframe = server.kind === 'iframe' && !isYoutubeServer;
+        const freshDirect = data.directServers?.find(
+          (d) => !autoBlockedIdsRef.current.has(d.id) && !autoBlockedIdsRef.current.has(d.embedUrl)
+        );
         if (
-          data.embedAllowed === false ||
+          (!isNativeYtHandled && data.embedAllowed === false) ||
           forceFindMirrors ||
-          (isNonYoutubeIframe && Boolean(data.directServers?.[0]))
+          (isNonYoutubeIframe && Boolean(freshDirect))
         ) {
-          const bestDirect = data.directServers?.[0];
+          const bestDirect = freshDirect;
           const bestNonYtBackup = data.backupServers?.find(
-            (b) => !/youtube(?:-nocookie)?\.com|youtu\.be/i.test(b.embedUrl)
+            (b) =>
+              !/youtube(?:-nocookie)?\.com|youtu\.be/i.test(b.embedUrl) &&
+              !autoBlockedIdsRef.current.has(b.id)
           );
           const bestBackup = bestNonYtBackup ?? data.backupServers?.[0];
-          const nextPick = bestDirect ?? bestBackup;
+          const nextPick = bestDirect ?? (isNativeYtHandled ? undefined : bestBackup);
 
           if (nextPick) {
             setSelectedServerId(nextPick.id);
@@ -406,7 +424,7 @@ export function TheaterPlayer({
                 ? 'Switched to Direct Video Stream (Zero Iframe · Ad-Free).'
                 : data.reason || 'Switched automatically to working Backup Server.'
             );
-          } else if (data.embedAllowed === false) {
+          } else if (!isNativeYtHandled && data.embedAllowed === false) {
             setEmbedBlocked(true);
             setFallbackNotice('Primary iframe was blocked; paste a Direct MP4 / M3U8 link below.');
           }
@@ -421,7 +439,16 @@ export function TheaterPlayer({
   );
 
   useEffect(() => {
-    if (!activeServer || activeServer.kind !== 'iframe') return;
+    if (!activeServer || activeServer.kind !== 'iframe') {
+      closeNativeYoutubePlayer();
+      return;
+    }
+    if (
+      hasNativeYoutubeEngine() &&
+      /youtube(?:-nocookie)?\.com|youtu\.be/i.test(activeServer.embedUrl)
+    ) {
+      return;
+    }
     if (checkedServerIdsRef.current.has(activeServer.id)) return;
     checkedServerIdsRef.current.add(activeServer.id);
     void runStreamResolver(activeServer, false);
@@ -536,24 +563,32 @@ export function TheaterPlayer({
       !proxyFallbackUrl &&
       /^https?:\/\//i.test(raw) &&
       !raw.includes('/api/stream/proxy') &&
-      !raw.includes('/api/stream/dm-hls/')
+      !raw.includes('/api/stream/dm-hls/') &&
+      !raw.startsWith('http://127.0.0.1:')
     ) {
       setProxyFallbackUrl(apiUrl(`/api/stream/proxy?url=${encodeURIComponent(raw)}`));
-      setFallbackNotice('Direct CDN blocked cross-origin access — streaming through OpenFrame Proxy.');
+      setFallbackNotice('Direct CDN blocked cross-origin access — streaming through CinePulse Proxy.');
       return;
     }
+    autoBlockedIdsRef.current.add(activeServer.id);
+    autoBlockedIdsRef.current.add(activeServer.embedUrl);
     // Step 2: Try next available server in allServers (prefer non-YouTube mirrors first)
     const currentIdx = allServers.findIndex((s) => s.id === activeServer.id);
     const nextServer =
       allServers.find(
-        (s, idx) => idx !== currentIdx && !/youtube(?:-nocookie)?\.com|youtu\.be/i.test(s.embedUrl)
-      ) ?? allServers.find((_, idx) => idx !== currentIdx);
+        (s, idx) =>
+          idx !== currentIdx &&
+          !autoBlockedIdsRef.current.has(s.id) &&
+          !/youtube(?:-nocookie)?\.com|youtu\.be/i.test(s.embedUrl)
+      ) ?? allServers.find((s, idx) => idx !== currentIdx && !autoBlockedIdsRef.current.has(s.id));
     if (nextServer) {
       setProxyFallbackUrl(null);
       setSelectedServerId(nextServer.id);
       setFallbackNotice('Switched automatically to next working mirror.');
+    } else {
+      void runStreamResolver(activeServer, true);
     }
-  }, [activeServer, proxyFallbackUrl, allServers]);
+  }, [activeServer, proxyFallbackUrl, allServers, runStreamResolver]);
 
   // Active cues for chosen dubbing language
   const activeCues: SubtitleCue[] | null = useMemo(() => {
@@ -877,6 +912,7 @@ export function TheaterPlayer({
             type="button"
             onClick={() => {
               stopSpeech();
+              closeNativeYoutubePlayer();
               exitFullDisplay();
               onClose();
             }}
@@ -899,6 +935,7 @@ export function TheaterPlayer({
                 type="button"
                 onClick={() => {
                   stopSpeech();
+                  closeNativeYoutubePlayer();
                   setProxyFallbackUrl(null);
                   setEmbedBlocked(false);
                   setSelectedServerId(srv.id);
@@ -935,6 +972,47 @@ export function TheaterPlayer({
             </button>
           )}
 
+          {hasNativeYoutubeEngine() && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const m = activeServer?.embedUrl.match(
+                    /(?:embed\/|watch\?v=|shorts\/|live\/)([a-zA-Z0-9_-]{11})/i
+                  );
+                  openNativeYoutubeBackup(m?.[1] || sanitizeDisplayTitle(video.title));
+                }}
+                title="Open Full YouTube Engine inside CinePulse APK as backup"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-950/35 px-2.5 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-600 hover:text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                <span>Full YT Backup</span>
+              </button>
+              {activeServer && /youtube(?:-nocookie)?\.com|youtu\.be/i.test(activeServer.embedUrl) && (
+                <button
+                  type="button"
+                  onClick={() => openNativeYoutubeLogin()}
+                  title="Sign into YouTube inside CinePulse APK to unlock age-restricted & channel videos"
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-950/35 px-2.5 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-900/60 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <span>YT Login</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const m = activeServer?.embedUrl.match(
+                    /(?:embed\/|watch\?v=|shorts\/|live\/)([a-zA-Z0-9_-]{11})/i
+                  );
+                  launchNativeYoutubeApp(m?.[1] || sanitizeDisplayTitle(video.title));
+                }}
+                title="Open in installed Android YouTube app as backup"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0"
+              >
+                <span>YT App</span>
+              </button>
+            </>
+          )}
+
           <button
             type="button"
             onClick={() => setShowDirectInput((v) => !v)}
@@ -963,6 +1041,7 @@ export function TheaterPlayer({
             type="button"
             onClick={() => {
               stopSpeech();
+              closeNativeYoutubePlayer();
               onStartWatchParty(video);
             }}
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-950/60 transition-colors whitespace-nowrap shrink-0"
@@ -975,6 +1054,7 @@ export function TheaterPlayer({
             type="button"
             onClick={() => {
               stopSpeech();
+              closeNativeYoutubePlayer();
               exitFullDisplay();
               onClose();
             }}
@@ -1239,6 +1319,7 @@ export function TheaterPlayer({
             isFullDisplay={isFullDisplay}
             controlsVisible={controlsVisible}
             fillCover={fillCover}
+            hideNativeOverlay={hideNativeOverlay}
             onRevealControls={scheduleHideControls}
             onToggleFullDisplay={toggleFullDisplay}
             onToggleFillCover={() => setFillCover((f) => !f)}
@@ -1261,7 +1342,7 @@ export function TheaterPlayer({
                 setEmbedBlocked(false);
                 setFallbackNotice(
                   readyDirect
-                    ? 'Primary player blocked in this region — switched to OpenFrame Direct Player.'
+                    ? 'Primary player blocked in this region — switched to CinePulse Direct Player.'
                     : 'Primary feed blocked — switched automatically to unblocked mirror.'
                 );
                 return;
@@ -1585,7 +1666,7 @@ export function TheaterPlayer({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
               {relatedItems.slice(0, 12).map((rel) => (
                 <VideoCard
                   key={`rel-${rel.id}`}

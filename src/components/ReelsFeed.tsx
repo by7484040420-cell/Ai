@@ -575,6 +575,7 @@ export function ReelsFeed({
                         compact
                         fillCover
                         autoStart
+                        disableNativeOverlay
                       />
                     </div>
                   ) : (

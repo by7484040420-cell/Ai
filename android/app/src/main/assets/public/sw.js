@@ -78,52 +78,52 @@ define(['./workbox-5ccb27be'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "pwa-maskable-512x512.png",
-    "revision": "367c4ada4fac249e2e1f7d6de7a393e2"
+    "revision": "868ecc6befdad475367f0141b19bea98"
   }, {
     "url": "pwa-512x512.png",
-    "revision": "158eaebb71322393543aa21363dfc5f9"
+    "revision": "9e2fb36f62bc4ae2e7f05d74376a99fd"
   }, {
     "url": "pwa-192x192.png",
-    "revision": "969267dc43b570989adf9572771ad7ea"
+    "revision": "365337cede6fc0e7cacd085c59d67e95"
   }, {
     "url": "index.html",
-    "revision": "5d7e9d5e88123b76470647e747733097"
+    "revision": "6e96efb0dcae29e28cc27bb1a30b5da3"
   }, {
     "url": "icon.svg",
-    "revision": "d28514691d2e05646f50d6c9f0b5411d"
+    "revision": "559cda68b5138776cc87071c38117aa5"
   }, {
     "url": "apple-touch-icon.png",
-    "revision": "c34a0e4b423cb98d576c5145e3ef417c"
+    "revision": "61096e40edfd398827b343b3dc397cf0"
   }, {
     "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
     "revision": null
   }, {
-    "url": "assets/index-CK-nEGUw.css",
+    "url": "assets/index-Iz5Qmu59.js",
     "revision": null
   }, {
-    "url": "assets/index-BlVpRoec.js",
+    "url": "assets/index-CQL3kP-H.css",
     "revision": null
   }, {
     "url": "assets/hls-3iQDLIyC.js",
     "revision": null
   }, {
     "url": "apple-touch-icon.png",
-    "revision": "c34a0e4b423cb98d576c5145e3ef417c"
+    "revision": "61096e40edfd398827b343b3dc397cf0"
   }, {
     "url": "icon.svg",
-    "revision": "d28514691d2e05646f50d6c9f0b5411d"
+    "revision": "559cda68b5138776cc87071c38117aa5"
   }, {
     "url": "pwa-192x192.png",
-    "revision": "969267dc43b570989adf9572771ad7ea"
+    "revision": "365337cede6fc0e7cacd085c59d67e95"
   }, {
     "url": "pwa-512x512.png",
-    "revision": "158eaebb71322393543aa21363dfc5f9"
+    "revision": "9e2fb36f62bc4ae2e7f05d74376a99fd"
   }, {
     "url": "pwa-maskable-512x512.png",
-    "revision": "367c4ada4fac249e2e1f7d6de7a393e2"
+    "revision": "868ecc6befdad475367f0141b19bea98"
   }, {
     "url": "manifest.webmanifest",
-    "revision": "c179c79b33b9f7b015506a354a0f714d"
+    "revision": "aff665732d5bbefb4f262b84723fc537"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html")));

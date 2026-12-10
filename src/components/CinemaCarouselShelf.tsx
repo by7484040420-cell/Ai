@@ -192,7 +192,7 @@ export function CinemaCarouselShelf({
         {items.map((video) => (
           <div
             key={`${title}-${video.id}`}
-            className="w-[180px] sm:w-[228px] md:w-[252px] shrink-0 snap-start"
+            className="w-[196px] sm:w-[calc(33.333%-11px)] lg:w-[calc(25%-12px)] shrink-0 snap-start"
           >
             <VideoCard
               video={video}
@@ -213,7 +213,7 @@ export function CinemaCarouselShelf({
             type="button"
             disabled={loadingMore}
             onClick={onLoadMore}
-            className="flex w-[190px] sm:w-[210px] shrink-0 snap-start flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-zinc-800 bg-zinc-900/40 p-5 text-center text-zinc-300 hover:border-rose-500/60 hover:bg-zinc-900/80 hover:text-white transition-colors disabled:opacity-50"
+            className="flex w-[196px] sm:w-[calc(33.333%-11px)] lg:w-[calc(25%-12px)] shrink-0 snap-start flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-zinc-800 bg-zinc-900/40 p-5 text-center text-zinc-300 hover:border-rose-500/60 hover:bg-zinc-900/80 hover:text-white transition-colors disabled:opacity-50"
           >
             {loadingMore ? (
               <>

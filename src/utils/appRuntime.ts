@@ -1,3 +1,5 @@
+import type { AppReleaseInfo } from '../types/video.ts';
+
 export const DEFAULT_CLOUD_API_ORIGIN =
   'https://ais-pre-hwc6s7nu7qdkx3y4rmbxcn-110169053172.asia-east1.run.app';
 
@@ -99,8 +101,19 @@ export function apiUrl(path: string): string {
 
 export function resolveMediaUrl(url: string): string {
   if (!url) return url;
-  if (url.startsWith('/api/') && isNativeCapacitorApp()) {
-    return `${getBackendOrigin()}${url}`;
+  if (isNativeCapacitorApp()) {
+    const localBase = getNativeLocalStreamBaseUrl();
+    if (localBase) {
+      if (url.startsWith('/api/stream/dm-hls/')) {
+        return `${localBase}/dm-hls/${url.slice('/api/stream/dm-hls/'.length)}`;
+      }
+      if (url.startsWith('/api/stream/proxy?')) {
+        return `${localBase}/proxy?${url.slice('/api/stream/proxy?'.length)}`;
+      }
+    }
+    if (url.startsWith('/api/')) {
+      return `${getBackendOrigin()}${url}`;
+    }
   }
   return url;
 }
@@ -221,11 +234,210 @@ const DESKTOP_MODE_STORAGE_KEY = 'openframe_desktop_mode_v1';
 interface OpenFrameNativeBridge {
   setImmersiveMode?: (enabled: boolean) => void;
   setDesktopMode?: (enabled: boolean) => void;
+  hasYoutubeEngine?: () => boolean;
+  supportsOtaBundle?: () => boolean;
+  getOtaBuildNumber?: () => number;
+  getOtaVersion?: () => string;
+  downloadAndApplyOta?: (manifestUrl: string, targetBuild: number, targetVersion: string) => void;
+  getLocalStreamBaseUrl?: () => string;
+  openYoutubePlayer?: (
+    videoId: string,
+    left: number,
+    top: number,
+    width: number,
+    height: number,
+    viewportWidth: number,
+    viewportHeight: number,
+    isFullDisplay: boolean,
+    fillCover: boolean
+  ) => void;
+  updateYoutubeBounds?: (
+    left: number,
+    top: number,
+    width: number,
+    height: number,
+    viewportWidth: number,
+    viewportHeight: number,
+    visible: boolean,
+    isFullDisplay: boolean,
+    fillCover: boolean
+  ) => void;
+  closeYoutubePlayer?: () => void;
+  openYoutubeLogin?: () => void;
+  openFullYoutubeBackup?: (queryOrVideoId: string) => void;
+  launchExternalYoutubeApp?: (videoId: string) => void;
 }
 
 function getNativeBridge(): OpenFrameNativeBridge | undefined {
   if (typeof window === 'undefined') return undefined;
   return (window as unknown as { OpenFrameNative?: OpenFrameNativeBridge }).OpenFrameNative;
+}
+
+export function getNativeLocalStreamBaseUrl(): string {
+  try {
+    return getNativeBridge()?.getLocalStreamBaseUrl?.()?.trim() || '';
+  } catch {
+    return '';
+  }
+}
+
+export function hasNativeYoutubeEngine(): boolean {
+  try {
+    return Boolean(getNativeBridge()?.hasYoutubeEngine?.());
+  } catch {
+    return false;
+  }
+}
+
+export function hasNativeOtaEngine(): boolean {
+  try {
+    return Boolean(getNativeBridge()?.supportsOtaBundle?.());
+  } catch {
+    return false;
+  }
+}
+
+export function getNativeOtaBuildNumber(): number {
+  try {
+    const raw = Number(getNativeBridge()?.getOtaBuildNumber?.() ?? 0);
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function getInstalledBuildNumber(): number {
+  return Math.max(OPENFRAME_BUILD_NUMBER, getNativeOtaBuildNumber());
+}
+
+export function triggerNativeOtaUpdate(
+  release: AppReleaseInfo,
+  onProgress?: (percent: number, status: string) => void
+): Promise<{ ok: boolean; message: string }> {
+  const bridge = getNativeBridge();
+  if (!bridge?.supportsOtaBundle?.() || !bridge.downloadAndApplyOta) {
+    return Promise.resolve({ ok: false, message: 'Native OTA engine unavailable' });
+  }
+  const manifestUrl = release.otaManifestUrl?.trim() || apiUrl('/api/ota/manifest');
+  return new Promise((resolve) => {
+    const win = window as unknown as {
+      __openframeOtaProgress?: (pct: number, status: string) => void;
+      __openframeOtaResult?: (ok: boolean, msg: string) => void;
+    };
+    const cleanup = () => {
+      delete win.__openframeOtaProgress;
+      delete win.__openframeOtaResult;
+    };
+    const timer = window.setTimeout(() => {
+      cleanup();
+      resolve({ ok: false, message: 'Update timed out. Check connection and try again.' });
+    }, 90000);
+
+    win.__openframeOtaProgress = (pct: number, status: string) => {
+      onProgress?.(pct, status);
+    };
+    win.__openframeOtaResult = (ok: boolean, msg: string) => {
+      window.clearTimeout(timer);
+      cleanup();
+      resolve({ ok, message: msg });
+    };
+    try {
+      bridge.downloadAndApplyOta?.(manifestUrl, release.buildNumber, release.version);
+    } catch (err) {
+      window.clearTimeout(timer);
+      cleanup();
+      resolve({ ok: false, message: err instanceof Error ? err.message : 'OTA failed' });
+    }
+  });
+}
+
+export function openNativeYoutubePlayer(params: {
+  videoId: string;
+  rect: DOMRect;
+  isFullDisplay: boolean;
+  fillCover: boolean;
+}): void {
+  try {
+    getNativeBridge()?.openYoutubePlayer?.(
+      params.videoId,
+      params.rect.left,
+      params.rect.top,
+      params.rect.width,
+      params.rect.height,
+      window.innerWidth || document.documentElement.clientWidth || 1080,
+      window.innerHeight || document.documentElement.clientHeight || 720,
+      params.isFullDisplay,
+      params.fillCover
+    );
+  } catch {
+    // Ignore when running outside native APK
+  }
+}
+
+export function updateNativeYoutubeBounds(params: {
+  rect: DOMRect;
+  visible: boolean;
+  isFullDisplay: boolean;
+  fillCover: boolean;
+}): void {
+  try {
+    getNativeBridge()?.updateYoutubeBounds?.(
+      params.rect.left,
+      params.rect.top,
+      params.rect.width,
+      params.rect.height,
+      window.innerWidth || document.documentElement.clientWidth || 1080,
+      window.innerHeight || document.documentElement.clientHeight || 720,
+      params.visible,
+      params.isFullDisplay,
+      params.fillCover
+    );
+  } catch {
+    // Ignore when running outside native APK
+  }
+}
+
+export function closeNativeYoutubePlayer(): void {
+  try {
+    getNativeBridge()?.closeYoutubePlayer?.();
+  } catch {
+    // Ignore when running outside native APK
+  }
+}
+
+export function openNativeYoutubeLogin(): void {
+  try {
+    getNativeBridge()?.openYoutubeLogin?.();
+  } catch {
+    // Ignore when running outside native APK
+  }
+}
+
+export function openNativeYoutubeBackup(queryOrVideoId = ''): void {
+  try {
+    const bridge = getNativeBridge();
+    if (bridge?.openFullYoutubeBackup) {
+      bridge.openFullYoutubeBackup(queryOrVideoId);
+      return;
+    }
+  } catch {
+    // Fall through
+  }
+  const clean = queryOrVideoId.trim();
+  const url = /^[a-zA-Z0-9_-]{11}$/.test(clean)
+    ? `https://m.youtube.com/watch?v=${encodeURIComponent(clean)}`
+    : clean
+    ? `https://m.youtube.com/results?search_query=${encodeURIComponent(clean)}`
+    : 'https://m.youtube.com/';
+  window.location.href = url;
+}
+
+export function launchNativeYoutubeApp(videoId: string): void {
+  try {
+    getNativeBridge()?.launchExternalYoutubeApp?.(videoId);
+  } catch {
+    // Ignore when running outside native APK
+  }
 }
 
 export function setNativeImmersiveMode(enabled: boolean): void {
@@ -278,8 +490,8 @@ export function applyViewportMode(options: { desktopMode: boolean; isFullDisplay
   }
 }
 
-export const OPENFRAME_APP_VERSION = '2.3.0';
-export const OPENFRAME_BUILD_NUMBER = 23;
+export const OPENFRAME_APP_VERSION = '3.0.0';
+export const OPENFRAME_BUILD_NUMBER = 28;
 const SEEN_BUILD_STORAGE_KEY = 'openframe_seen_build_v1';
 
 export function getSeenAppBuild(): number {

@@ -144,7 +144,7 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     'tv-bb-s18-today',
     'x9fzfl6',
     'Bigg Boss · Season 18 Special Full Episode · House Drama & Task',
-    '23:18',
+    '22:44',
     '2026',
     'Direct unblocked Bigg Boss full episode featuring heated house tasks, alliances, and nominations inside OpenFrame TV.',
     'from-rose-950/70 via-zinc-900 to-zinc-950'
@@ -153,27 +153,45 @@ export const TV_SHOWS_CATALOG: VideoItem[] = [
     'tv-bb-s18-nom',
     'x98ij52',
     'Bigg Boss · Nominations Special Full Episode · Salman Khan',
-    '22:10',
+    '22:00',
     '2026',
     'High-voltage nominations special full episode streaming directly via OpenFrame HLS without regional blocks.',
+    'from-rose-950/70 via-zinc-900 to-zinc-950'
+  ),
+  dmHlsTvShow(
+    'tv-bb-s14-salman',
+    'x7y05z0',
+    'Bigg Boss · Salman Khan Reality Show Full Episode Special',
+    '20:41',
+    'HD',
+    'Extended Salman Khan Bigg Boss special episode with direct unblocked HLS stream inside OpenFrame TV.',
     'from-rose-950/70 via-zinc-900 to-zinc-950'
   ),
   dmHlsTvShow(
     'tv-bb-s13-ep',
     'xbsg0di',
     'Bigg Boss · Season 13 Classic Full Episode · Task Showdown',
-    '18:25',
+    '18:18',
     'HD',
     'Fan-favourite Bigg Boss Season 13 drama episode streaming smoothly in Direct HD player.',
     'from-rose-950/70 via-zinc-900 to-zinc-950'
   ),
   dmHlsTvShow(
-    'tv-bb-sultan',
-    'x3bha5f',
-    'Bigg Boss · Sultan Salman Khan Weekend Special Full Episode',
-    '39:15',
+    'tv-bb-s14-ep8',
+    'x7wtrcy',
+    'Bigg Boss · Season 14 House Task Episode 8 Full',
+    '12:57',
     'HD',
-    'Extended Bigg Boss Weekend Ka Vaar episode with Salman Khan and special tasks.',
+    'Bigg Boss Season 14 high-voltage task showdown episode in Direct HLS playback.',
+    'from-rose-950/70 via-zinc-900 to-zinc-950'
+  ),
+  dmHlsTvShow(
+    'tv-bb-s13-ep1',
+    'xbsfyyi',
+    'Bigg Boss · Season 13 Episode 1 Premiere Drama',
+    '09:57',
+    'HD',
+    'Bigg Boss Season 13 Episode 1 inside OpenFrame Direct HLS Player.',
     'from-rose-950/70 via-zinc-900 to-zinc-950'
   ),
 

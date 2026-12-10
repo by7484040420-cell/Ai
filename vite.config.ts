@@ -12,10 +12,10 @@ export default defineConfig({
       includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
       manifest: {
         id: '/',
-        name: 'OpenFrame Cinema',
-        short_name: 'OpenFrame',
+        name: 'CinePulse — Cinema, Live TV & Watch Party',
+        short_name: 'CinePulse',
         description:
-          'Ad-free portable video hub, Hindi & Bhojpuri songs, lip-timed voice dubbing, and Watch Party.',
+          'CinePulse Cinema, Live TV Shows, Cricket, Watch Party & Instant OTA Updates.',
         theme_color: '#09090b',
         background_color: '#09090b',
         display: 'standalone',

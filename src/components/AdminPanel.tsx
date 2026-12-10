@@ -50,6 +50,7 @@ const CATEGORIES: VideoCategory[] = [
   'Cricket News',
   'Live News',
   'TV Shows',
+  'Study & Live',
   'Hindi Dub',
   'Hindi Songs',
   'Bhojpuri Songs',
@@ -148,9 +149,15 @@ export function AdminPanel({
     'New movies, live TV shows (Bigg Boss, Kapil Comedy, CID), and app enhancements are live!'
   );
   const [relApkUrl, setRelApkUrl] = useState(currentRelease?.apkUrl || '');
-  const [relForceUpdate, setRelForceUpdate] = useState(false);
+  const [relForceUpdate, setRelForceUpdate] = useState(true);
   const [relSubmitting, setRelSubmitting] = useState(false);
   const [relFeedback, setRelFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [githubRepoInput, setGithubRepoInput] = useState(currentRelease?.githubRepo || '');
+  const [githubBranchInput, setGithubBranchInput] = useState(
+    currentRelease?.githubBranch || 'main'
+  );
+  const [githubSyncing, setGithubSyncing] = useState(false);
+  const [githubFeedback, setGithubFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [backendOriginInput, setBackendOriginInput] = useState(
     () => getSavedBackendOrigin() || getBackendOrigin()
   );
@@ -315,6 +322,82 @@ export function AdminPanel({
     setSection('catalog');
   };
 
+  const handleSaveGithubConfig = async (e: FormEvent) => {
+    e.preventDefault();
+    setGithubSyncing(true);
+    setGithubFeedback(null);
+    try {
+      const res = await fetch(apiUrl('/api/github/config'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          githubRepo: githubRepoInput.trim(),
+          githubBranch: githubBranchInput.trim() || 'main',
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        updated?: boolean;
+        release?: AppReleaseInfo;
+        statusText?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Could not save GitHub configuration.');
+      }
+      if (data.updated && data.release) {
+        onReleasePublished?.(data.release);
+      }
+      setGithubFeedback({
+        ok: true,
+        text: data.statusText || 'GitHub Auto-OTA connected!',
+      });
+    } catch (err) {
+      setGithubFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'GitHub config failed.',
+      });
+    } finally {
+      setGithubSyncing(false);
+    }
+  };
+
+  const handleSyncGithubNow = async (forceBroadcast = false) => {
+    setGithubSyncing(true);
+    setGithubFeedback(null);
+    try {
+      const res = await fetch(apiUrl('/api/github/sync'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: forceBroadcast }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        updated?: boolean;
+        release?: AppReleaseInfo;
+        statusText?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'GitHub sync failed.');
+      }
+      if (data.updated && data.release) {
+        onReleasePublished?.(data.release);
+      }
+      setGithubFeedback({
+        ok: true,
+        text: data.statusText || 'Checked GitHub repository.',
+      });
+    } catch (err) {
+      setGithubFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'GitHub sync failed.',
+      });
+    } finally {
+      setGithubSyncing(false);
+    }
+  };
+
   const handlePublishAppUpdate = async (e: FormEvent) => {
     e.preventDefault();
     setRelSubmitting(true);
@@ -345,7 +428,7 @@ export function AdminPanel({
         ok: true,
         text: `Update v${data.release.version} (Build #${data.release.buildNumber}) pushed live! ${
           data.onlineUsersNotified ?? 0
-        } connected user sessions notified immediately, and offline users will see it on next open.`,
+        } connected users locked until they update, and APK users apply it inside the app with zero reinstall.`,
       });
     } catch (err) {
       setRelFeedback({
@@ -1148,7 +1231,7 @@ export function AdminPanel({
                   onChange={(e) => setRelForceUpdate(e.target.checked)}
                   className="accent-rose-600 h-4 w-4"
                 />
-                <span>Keep Update Banner pinned until user updates</span>
+                <span>Mandatory Update Lock (APK chalne ke liye user ko Update Now dabana hoga)</span>
               </label>
 
               <button
@@ -1161,7 +1244,7 @@ export function AdminPanel({
                 ) : (
                   <Rocket className="h-4 w-4" aria-hidden="true" />
                 )}
-                <span>{relSubmitting ? 'Broadcasting...' : 'Broadcast Update to All Users'}</span>
+                <span>{relSubmitting ? 'Broadcasting...' : 'Push Mandatory In-App Update'}</span>
               </button>
             </div>
 
@@ -1179,19 +1262,75 @@ export function AdminPanel({
             )}
           </form>
 
+          <div className="border-t border-zinc-800 pt-5 space-y-3">
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-white">
+                GitHub Auto-OTA Sync (Git Push = Auto Update Inside APK)
+              </h3>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Connect your GitHub repository below. Whenever you push code changes to GitHub, CinePulse builds the live web bundle on branch <span className="font-mono-tabular text-zinc-200">ota-dist</span> and pushes an automatic in-app update to every user&apos;s APK without reinstalling.
+              </p>
+            </div>
+
+            <form onSubmit={handleSaveGithubConfig} className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <input
+                type="text"
+                value={githubRepoInput}
+                onChange={(e) => setGithubRepoInput(e.target.value)}
+                placeholder="owner/repo (e.g. username/cinepulse)"
+                className="sm:col-span-6 min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+              />
+              <input
+                type="text"
+                value={githubBranchInput}
+                onChange={(e) => setGithubBranchInput(e.target.value)}
+                placeholder="main"
+                className="sm:col-span-2 min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={githubSyncing}
+                className="sm:col-span-2 min-h-[40px] rounded-xl bg-zinc-800 px-3 text-xs font-semibold text-white hover:bg-zinc-700 disabled:opacity-50 whitespace-nowrap"
+              >
+                Save Repo
+              </button>
+              <button
+                type="button"
+                disabled={githubSyncing}
+                onClick={() => void handleSyncGithubNow(true)}
+                className="sm:col-span-2 min-h-[40px] rounded-xl bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50 whitespace-nowrap"
+              >
+                {githubSyncing ? 'Syncing...' : 'Sync GitHub'}
+              </button>
+            </form>
+
+            {githubFeedback && (
+              <p
+                role="status"
+                className={`text-xs rounded-xl border px-3 py-2 ${
+                  githubFeedback.ok
+                    ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-200'
+                    : 'border-rose-500/40 bg-rose-950/40 text-rose-200'
+                }`}
+              >
+                {githubFeedback.text}
+              </p>
+            )}
+          </div>
+
           <div className="border-t border-zinc-800 pt-5 space-y-2.5">
             <h3 className="text-xs font-semibold text-white">
               APK Cloud Backend URL (For Native Android App Sync)
             </h3>
             <p className="text-[11px] text-zinc-400">
-              If your Android APK connects to an updated server URL, save it here to sync live streams, Bigg Boss Direct HLS, and Cloud Uploads without rebuilding.
+              Your installed Android APKs connect here for live streams, Watch Party, and instant OTA updates without rebuilding the APK.
             </p>
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="url"
                 value={backendOriginInput}
                 onChange={(e) => setBackendOriginInput(e.target.value)}
-                placeholder="https://your-openframe-server.run.app"
+                placeholder="https://your-cinepulse-server.run.app"
                 className="flex-1 min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
               />
               <button

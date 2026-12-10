@@ -3,6 +3,7 @@ export type VideoCategory =
   | 'Cricket News'
   | 'Live News'
   | 'TV Shows'
+  | 'Study & Live'
   | 'Hindi Dub'
   | 'Hindi Songs'
   | 'Bhojpuri Songs'
@@ -20,6 +21,10 @@ export interface AppReleaseInfo {
   notes: string;
   apkUrl?: string;
   webAppUrl?: string;
+  otaManifestUrl?: string;
+  githubRepo?: string;
+  githubBranch?: string;
+  commitSha?: string;
   forceUpdate: boolean;
   updatedAt: number;
 }

@@ -19,6 +19,7 @@ type CloudHostProvider = 'filebin' | 'cloudinary';
 
 const CATEGORIES: VideoCategory[] = [
   'Custom',
+  'Study & Live',
   'Hindi Dub',
   'TV Shows',
   'Series',

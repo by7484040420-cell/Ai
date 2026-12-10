@@ -43,7 +43,13 @@ export async function fetchClientDailymotionVideos(
           typeof d.id === 'string' &&
           typeof d.title === 'string' &&
           d.allow_embed !== false &&
-          (d.duration ?? 0) >= minSeconds
+          (d.duration ?? 0) >= minSeconds &&
+          !(
+            category === 'TV Shows' &&
+            /\b(samsung|galaxy|carryminati|ai\s*video|short\s*film|promo|teaser|reaction|gossip)\b/i.test(
+              d.title
+            )
+          )
       )
       .map((d) => {
         const id = d.id!;
@@ -163,9 +169,14 @@ export async function fetchResilientCatalogFallback(options: {
   starterFilter?: (v: VideoItem) => boolean;
 }): Promise<VideoItem[]> {
   const { query, category, minSeconds, page = 1, starterFilter } = options;
+  const skipPeerTube =
+    category === 'TV Shows' &&
+    /bigg?\s*boss|khatron|splitsvilla|roadies|kapil|cid/i.test(query);
   const [dmItems, ptItems] = await Promise.all([
     fetchClientDailymotionVideos(query, category, minSeconds, page, 18),
-    fetchClientPeerTubeVideos(query, category, minSeconds, page, 14),
+    skipPeerTube
+      ? Promise.resolve([])
+      : fetchClientPeerTubeVideos(query, category, minSeconds, page, 14),
   ]);
 
   const queryTokens = query

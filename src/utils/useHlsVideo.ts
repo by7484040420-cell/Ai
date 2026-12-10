@@ -1,5 +1,6 @@
 import { useEffect, type RefObject } from 'react';
 import Hls from 'hls.js';
+import { isNativeCapacitorApp } from './appRuntime.ts';
 
 export function isHlsStreamUrl(url: string): boolean {
   const clean = url.trim();
@@ -28,7 +29,7 @@ export function useHlsVideo(
       let networkRetries = 0;
       let mediaRetries = 0;
       const hls = new Hls({
-        enableWorker: true,
+        enableWorker: !isNativeCapacitorApp(),
         capLevelToPlayerSize: true,
       });
       hls.loadSource(streamUrl);

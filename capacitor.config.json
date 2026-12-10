@@ -1,6 +1,6 @@
 {
   "appId": "app.openframe.cinema",
-  "appName": "OpenFrame",
+  "appName": "CinePulse",
   "webDir": "dist",
   "server": {
     "androidScheme": "https",
