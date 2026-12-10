@@ -71,6 +71,15 @@ function isDirectDownloadFileUrl(url: string): boolean {
   if (!url) return false;
   if (url === '/api/dub/demo-video.mp4') return true;
   if (/^\/api\/party\/media\/[a-f0-9-]+\.(mp4|webm)$/i.test(url)) return true;
+  if (url.startsWith('/api/stream/proxy?')) {
+    try {
+      const parsed = new URL(url, 'http://local');
+      const inner = parsed.searchParams.get('url') ?? '';
+      return /\.(mp4|webm|m4v|mov)(\?.*)?$/i.test(inner);
+    } catch {
+      return false;
+    }
+  }
   return /\.(mp4|webm|m4v|mov)(\?.*)?$/i.test(url);
 }
 

@@ -373,26 +373,32 @@ export function ReelsFeed({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (file.size > 120 * 1024 * 1024) {
-      setUploadErr('Choose a short video up to 120 MB.');
+    if (file.size > 150 * 1024 * 1024) {
+      setUploadErr('Choose a short video up to 150 MB.');
       return;
     }
     setUploadErr(null);
     setUploadingPct(1);
 
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', apiUrl(`/api/party/upload?filename=${encodeURIComponent(file.name)}`));
+    xhr.open('POST', apiUrl(`/api/videos/external-upload?filename=${encodeURIComponent(file.name)}`));
     xhr.setRequestHeader('Content-Type', file.type || 'video/mp4');
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable && ev.total > 0) {
-        setUploadingPct(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+        setUploadingPct(Math.min(98, Math.round((ev.loaded / ev.total) * 100)));
       }
     };
     xhr.onload = async () => {
       try {
-        const up = JSON.parse(xhr.responseText) as { url?: string; title?: string; error?: string };
-        if (xhr.status >= 200 && xhr.status < 300 && up.url) {
-          await publishReelRecord(up.url, 'video', uploadTitle.trim() || up.title || 'My Short Reel');
+        const up = JSON.parse(xhr.responseText) as {
+          streamUrl?: string;
+          url?: string;
+          title?: string;
+          error?: string;
+        };
+        const resolvedUrl = up.streamUrl || up.url;
+        if (xhr.status >= 200 && xhr.status < 300 && resolvedUrl) {
+          await publishReelRecord(resolvedUrl, 'video', uploadTitle.trim() || up.title || 'My Short Reel');
         } else {
           setUploadErr(up.error || 'Upload failed.');
         }
@@ -955,12 +961,17 @@ export function ReelsFeed({
               </select>
             </div>
 
-            <label className="flex min-h-[48px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-rose-500/60 bg-rose-950/25 px-4 text-xs font-semibold text-rose-200 hover:bg-rose-950/45">
-              <Video className="h-4 w-4" aria-hidden="true" />
-              <span>
-                {uploadingPct !== null
-                  ? `Uploading ${uploadingPct}%...`
-                  : 'Choose Short Video from Phone / Gallery'}
+            <label className="flex min-h-[52px] cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-rose-500/60 bg-rose-950/25 px-4 py-3 text-center text-xs font-semibold text-rose-200 hover:bg-rose-950/45">
+              <span className="inline-flex items-center gap-2">
+                <Video className="h-4 w-4" aria-hidden="true" />
+                <span>
+                  {uploadingPct !== null
+                    ? `Uploading to Free Cloud Server ${uploadingPct}%...`
+                    : 'Choose Short Video (Uploads to Free Cloud CDN)'}
+                </span>
+              </span>
+              <span className="text-[11px] font-normal text-zinc-400">
+                Hosted fast externally &amp; plays directly in everyone&apos;s OpenFrame Reels
               </span>
               <input
                 type="file"

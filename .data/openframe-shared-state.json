@@ -1,0 +1,15 @@
+{
+  "catalogRevision": 3,
+  "sharedCatalog": [],
+  "deletedSharedIds": [
+    "test-cloud-1"
+  ],
+  "appRelease": {
+    "version": "2.3.0",
+    "buildNumber": 23,
+    "title": "Free Cloud Video Upload & Live Cricket Center",
+    "notes": "Upload videos straight to free external Cloud S3 CDN, fixed Bigg Boss Direct HLS playback, and live IPL & International Cricket Match Scorecards.",
+    "forceUpdate": false,
+    "updatedAt": 1796871911310
+  }
+}

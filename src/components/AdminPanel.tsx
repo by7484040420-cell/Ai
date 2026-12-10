@@ -23,7 +23,13 @@ import type {
   VideoItem,
 } from '../types/video.ts';
 import { isValidHttpsUrl, parseEmbedInput } from '../utils/embedParser.ts';
-import { OPENFRAME_APP_VERSION, apiUrl } from '../utils/appRuntime.ts';
+import {
+  OPENFRAME_APP_VERSION,
+  apiUrl,
+  getBackendOrigin,
+  getSavedBackendOrigin,
+  setSavedBackendOrigin,
+} from '../utils/appRuntime.ts';
 
 interface AdminPanelProps {
   videos: VideoItem[];
@@ -145,6 +151,10 @@ export function AdminPanel({
   const [relForceUpdate, setRelForceUpdate] = useState(false);
   const [relSubmitting, setRelSubmitting] = useState(false);
   const [relFeedback, setRelFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [backendOriginInput, setBackendOriginInput] = useState(
+    () => getSavedBackendOrigin() || getBackendOrigin()
+  );
+  const [backendSavedMsg, setBackendSavedMsg] = useState<string | null>(null);
 
   // Catalog filter
   const [adminSearch, setAdminSearch] = useState('');
@@ -1168,6 +1178,36 @@ export function AdminPanel({
               </p>
             )}
           </form>
+
+          <div className="border-t border-zinc-800 pt-5 space-y-2.5">
+            <h3 className="text-xs font-semibold text-white">
+              APK Cloud Backend URL (For Native Android App Sync)
+            </h3>
+            <p className="text-[11px] text-zinc-400">
+              If your Android APK connects to an updated server URL, save it here to sync live streams, Bigg Boss Direct HLS, and Cloud Uploads without rebuilding.
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="url"
+                value={backendOriginInput}
+                onChange={(e) => setBackendOriginInput(e.target.value)}
+                placeholder="https://your-openframe-server.run.app"
+                className="flex-1 min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setSavedBackendOrigin(backendOriginInput);
+                  setBackendSavedMsg('Backend server URL saved. Reloading catalog...');
+                  window.setTimeout(() => setBackendSavedMsg(null), 4000);
+                }}
+                className="min-h-[40px] rounded-xl border border-zinc-700 bg-zinc-800 px-4 text-xs font-semibold text-white hover:bg-zinc-700 whitespace-nowrap"
+              >
+                Save Server URL
+              </button>
+            </div>
+            {backendSavedMsg && <p className="text-xs text-emerald-400">{backendSavedMsg}</p>}
+          </div>
         </section>
       )}
     </div>

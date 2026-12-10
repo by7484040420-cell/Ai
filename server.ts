@@ -202,32 +202,97 @@ function rewriteM3u8Manifest(manifestText: string, baseUrl: string): string {
     .join('\n');
 }
 
-async function fetchDailymotionHlsUrl(dmId: string): Promise<string | null> {
+const DM_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+const dmHlsCache = new Map<string, { masterUrl: string; cookieHeader: string; expiresAt: number }>();
+
+async function fetchDailymotionHlsData(
+  dmId: string,
+  forceFresh = false
+): Promise<{ masterUrl: string; cookieHeader: string } | null> {
   if (!/^[a-zA-Z0-9]+$/.test(dmId)) return null;
+  if (!forceFresh) {
+    const cached = dmHlsCache.get(dmId);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { masterUrl: cached.masterUrl, cookieHeader: cached.cookieHeader };
+    }
+  } else {
+    dmHlsCache.delete(dmId);
+  }
   try {
     const metaRes = await fetch(`https://www.dailymotion.com/player/metadata/video/${dmId}`, {
       headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0 Safari/537.36',
+        'User-Agent': DM_UA,
+        Accept: 'application/json, text/plain, */*',
+        'Accept-Language': 'en-US,en;q=0.9',
         Referer: 'https://www.dailymotion.com/',
+        Origin: 'https://www.dailymotion.com',
+        Connection: 'close',
       },
       signal: AbortSignal.timeout(6500),
     });
     if (!metaRes.ok) return null;
+    const setCookies =
+      typeof (metaRes.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie === 'function'
+        ? (metaRes.headers as unknown as { getSetCookie: () => string[] }).getSetCookie()
+        : [];
+    const cookieHeader = setCookies
+      .map((c) => c.split(';')[0]?.trim())
+      .filter(Boolean)
+      .join('; ');
     const meta = (await metaRes.json()) as {
       error?: unknown;
       qualities?: Record<string, Array<{ type?: string; url?: string }>>;
     };
     if (meta.error) return null;
-    const autoUrl = meta.qualities?.auto?.[0]?.url;
-    if (autoUrl && /^https:\/\//i.test(autoUrl)) return autoUrl;
-    for (const q of Object.values(meta.qualities ?? {})) {
-      const candidate = q?.find((item) => item?.url && /^https:\/\//i.test(item.url));
-      if (candidate?.url) return candidate.url;
+    let masterUrl = meta.qualities?.auto?.[0]?.url ?? '';
+    if (!masterUrl || !/^https:\/\//i.test(masterUrl)) {
+      masterUrl = '';
+      for (const q of Object.values(meta.qualities ?? {})) {
+        const candidate = q?.find((item) => item?.url && /^https:\/\//i.test(item.url));
+        if (candidate?.url) {
+          masterUrl = candidate.url;
+          break;
+        }
+      }
     }
-    return null;
+    if (!masterUrl) return null;
+    dmHlsCache.set(dmId, { masterUrl, cookieHeader, expiresAt: Date.now() + 90 * 1000 });
+    return { masterUrl, cookieHeader };
   } catch {
     return null;
   }
+}
+
+async function fetchDailymotionHlsUrl(dmId: string): Promise<string | null> {
+  const data = await fetchDailymotionHlsData(dmId);
+  return data?.masterUrl ?? null;
+}
+
+async function fetchVerifiedDailymotionHlsManifest(
+  dmId: string,
+  forceFresh = false
+): Promise<{ text: string; finalUrl: string } | null> {
+  const hlsData = await fetchDailymotionHlsData(dmId, forceFresh);
+  if (!hlsData) return null;
+  const reqHeaders: Record<string, string> = {
+    'User-Agent': DM_UA,
+    Accept: 'application/x-mpegURL, application/vnd.apple.mpegurl, */*',
+    Referer: 'https://www.dailymotion.com/',
+    Origin: 'https://www.dailymotion.com',
+    Connection: 'close',
+  };
+  if (hlsData.cookieHeader) {
+    reqHeaders.Cookie = hlsData.cookieHeader;
+  }
+  const upstream = await safeExternalFetch(hlsData.masterUrl, {
+    headers: reqHeaders,
+    signal: AbortSignal.timeout(7000),
+  });
+  if (!upstream.ok) return null;
+  const text = await upstream.text();
+  if (!text.includes('#EXTM3U')) return null;
+  return { text, finalUrl: upstream.url || hlsData.masterUrl };
 }
 
 async function fetchDailymotionFallbackItems(
@@ -373,16 +438,31 @@ async function fetchMultiQueryDirectHlsItems(
       }
     }
 
-    const candidates = Array.from(dedup.values()).slice(0, Math.min(36, targetCount + 10));
-    const checked = await Promise.all(
-      candidates.map(async (d) => ({
-        d,
-        ok: Boolean(await fetchDailymotionHlsUrl(d.id)),
-      }))
-    );
+    const junkClipRe =
+      category === 'TV Shows'
+        ? /\b(review|promo|teaser|telugu|tamil|malayalam|kannada|marathi|reaction|eviction\s*interview|gossip)\b/i
+        : /$^/;
 
-    const verified = checked.filter((x) => x.ok).map((x) => x.d).slice(0, targetCount);
-    return verified.map((d) => {
+    const candidates = Array.from(dedup.values())
+      .filter((d) => !junkClipRe.test(d.title))
+      .slice(0, Math.min(28, targetCount + 6));
+
+    // Verify in gentle batches of 4 so upstream CDN never throttles burst metadata probes
+    const verified: Array<{ id: string; title: string; duration: number; thumbnail_360_url?: string }> = [];
+    for (let i = 0; i < candidates.length && verified.length < targetCount; i += 4) {
+      const slice = candidates.slice(i, i + 4);
+      const checked = await Promise.all(
+        slice.map(async (d) => ({
+          d,
+          ok: Boolean(await fetchDailymotionHlsData(d.id)),
+        }))
+      );
+      for (const entry of checked) {
+        if (entry.ok) verified.push(entry.d);
+      }
+    }
+
+    return verified.slice(0, targetCount).map((d) => {
       const cleanTitle = sanitizeExternalTitle(d.title);
       return {
         id: `dm-${d.id}`,
@@ -698,14 +778,26 @@ async function fetchOpenTubeDirectItems(
         account?: { host?: string };
       }>;
     };
-    const candidates = (data.data ?? []).filter(
-      (v) =>
-        v.uuid &&
-        v.name &&
-        v.account?.host &&
-        !BLOCKED_ADULT_RE.test(v.name) &&
-        /^[a-z0-9.-]+$/i.test(v.account.host)
-    );
+    const queryTokens = query
+      .toLowerCase()
+      .split(/\s+/)
+      .map((w) => w.trim())
+      .filter((w) => w.length >= 3 && !['hindi', 'full', 'show', 'video', 'movie', 'episode'].includes(w));
+
+    const candidates = (data.data ?? []).filter((v) => {
+      if (!v.uuid || !v.name || !v.account?.host) return false;
+      if (BLOCKED_ADULT_RE.test(v.name) || !/^[a-z0-9.-]+$/i.test(v.account.host)) return false;
+      if (queryTokens.length > 0) {
+        const hayTitle = v.name.toLowerCase();
+        const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const matchedCount = queryTokens.filter((tok) =>
+          new RegExp(`\\b${escapeRe(tok)}\\b`, 'i').test(hayTitle)
+        ).length;
+        if (queryTokens.length >= 2 && matchedCount < 2) return false;
+        if (queryTokens.length === 1 && matchedCount < 1) return false;
+      }
+      return true;
+    });
     const enriched = await Promise.all(
       candidates.slice(0, limit).map(async (v) => {
         const host = v.account!.host!;
@@ -1417,7 +1509,8 @@ async function startServer() {
   app.use('/api', (req: Request, res: Response, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, Authorization');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;
@@ -1734,6 +1827,357 @@ async function startServer() {
     fs.createReadStream(filePath).pipe(res);
   });
 
+  // Upload any video directly to External Free Fast S3 Cloud (Filebin.net S3 CDN) and play seamlessly in OpenFrame
+  const MAX_CLOUD_VIDEO_UPLOAD_BYTES = 200 * 1024 * 1024;
+  app.post('/api/videos/external-upload', async (req: Request, res: Response) => {
+    const contentType = String(req.headers['content-type'] ?? 'video/mp4').toLowerCase();
+    if (
+      !contentType.startsWith('video/') &&
+      !contentType.startsWith('application/octet-stream')
+    ) {
+      res.status(400).json({ error: 'Only MP4, WebM, or MOV video files are supported.' });
+      return;
+    }
+
+    const rawName = typeof req.query.filename === 'string' ? req.query.filename : 'video.mp4';
+    const ext = contentType.includes('webm') || /\.webm$/i.test(rawName) ? '.webm' : '.mp4';
+    const cleanSlug =
+      rawName
+        .replace(/\.[a-z0-9]{2,5}$/i, '')
+        .replace(/[^a-zA-Z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 48) || 'openframe-video';
+    const safeFilename = `${cleanSlug}${ext}`;
+    const tempPath = path.join(os.tmpdir(), `of-cloud-${crypto.randomUUID()}${ext}`);
+    const writeStream = fs.createWriteStream(tempPath);
+
+    let totalBytes = 0;
+    let aborted = false;
+
+    const cleanupTemp = () => {
+      try {
+        writeStream.destroy();
+        if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+
+    req.on('data', (chunk: Buffer) => {
+      if (aborted) return;
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_CLOUD_VIDEO_UPLOAD_BYTES) {
+        aborted = true;
+        cleanupTemp();
+        if (!res.headersSent) {
+          res.status(413).json({ error: 'Video exceeds 200 MB free cloud upload limit.' });
+        }
+        req.destroy();
+      }
+    });
+
+    req.on('aborted', cleanupTemp);
+
+    await new Promise<void>((resolve, reject) => {
+      writeStream.on('error', reject);
+      writeStream.on('finish', resolve);
+      req.pipe(writeStream);
+    }).catch(() => {
+      aborted = true;
+    });
+
+    if (aborted || totalBytes === 0) {
+      cleanupTemp();
+      if (!res.headersSent) {
+        res.status(400).json({ error: 'Empty or interrupted video upload.' });
+      }
+      return;
+    }
+
+    try {
+      const binId = `of-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+      const targetUrl = `https://filebin.net/${binId}/${encodeURIComponent(safeFilename)}`;
+      const streamNode = fs.createReadStream(tempPath);
+      const { Readable } = await import('node:stream');
+      const webBody = Readable.toWeb(streamNode) as unknown as BodyInit;
+
+      const upRes = await fetch(targetUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': ext === '.webm' ? 'video/webm' : 'video/mp4',
+          'Content-Length': String(totalBytes),
+          cid: 'openframe',
+        },
+        body: webBody,
+        // @ts-expect-error Node 22 fetch supports duplex streaming
+        duplex: 'half',
+        signal: AbortSignal.timeout(120000),
+      });
+
+      if (!upRes.ok) {
+        // Fallback cleanly to local relay cache if external CDN rejected upload
+        ensurePartyUploadDir();
+        pruneOldPartyUploads();
+        const localFileId = `${crypto.randomUUID()}${ext}`;
+        const localDest = path.join(PARTY_UPLOAD_DIR, localFileId);
+        fs.copyFileSync(tempPath, localDest);
+        cleanupTemp();
+        const fallbackTitle = cleanSlug.replace(/[-_]+/g, ' ').trim() || 'Uploaded Video';
+        res.json({
+          ok: true,
+          hostName: 'OpenFrame Media Relay',
+          streamUrl: `/api/party/media/${localFileId}`,
+          externalUrl: `/api/party/media/${localFileId}`,
+          title: fallbackTitle,
+          sizeBytes: totalBytes,
+        });
+        return;
+      }
+
+      cleanupTemp();
+      const proxiedStreamUrl = `/api/stream/proxy?url=${encodeURIComponent(targetUrl)}`;
+      const cleanTitle = cleanSlug.replace(/[-_]+/g, ' ').trim() || 'Uploaded Cloud Video';
+      res.json({
+        ok: true,
+        hostName: 'External Cloud S3 CDN',
+        streamUrl: proxiedStreamUrl,
+        externalUrl: targetUrl,
+        title: cleanTitle,
+        sizeBytes: totalBytes,
+      });
+    } catch {
+      cleanupTemp();
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'External cloud upload server timed out — please retry.' });
+      }
+    }
+  });
+
+  // Live Cricket & IPL Match Center (Real-time international, domestic & IPL live scores + scorecards)
+  const cricketCenterCache = new Map<string, { expiresAt: number; payload: unknown }>();
+  app.get('/api/cricket/live-center', async (_req: Request, res: Response) => {
+    const cached = cricketCenterCache.get('scoreboard');
+    res.setHeader('Cache-Control', 'public, max-age=25');
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({ ...(cached.payload as Record<string, unknown>), cached: true });
+      return;
+    }
+
+    try {
+      const [espnRes, rssRes] = await Promise.all([
+        fetch('https://site.web.api.espn.com/apis/v2/scoreboard/header?sport=cricket', {
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+          signal: AbortSignal.timeout(5500),
+        }).catch(() => null),
+        fetch('https://static.cricinfo.com/rss/livescores.xml', {
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+          signal: AbortSignal.timeout(4500),
+        }).catch(() => null),
+      ]);
+
+      interface LiveCricketMatchCard {
+        id: string;
+        leagueId: string;
+        leagueName: string;
+        shortName: string;
+        name: string;
+        status: 'live' | 'upcoming' | 'result';
+        statusDetail: string;
+        summary: string;
+        isIpl: boolean;
+        competitors: Array<{
+          name: string;
+          abbreviation: string;
+          score: string;
+          logo?: string;
+        }>;
+      }
+
+      const matches: LiveCricketMatchCard[] = [];
+      if (espnRes && espnRes.ok) {
+        const data = (await espnRes.json()) as {
+          sports?: Array<{
+            leagues?: Array<{
+              id?: string;
+              name?: string;
+              events?: Array<{
+                id?: string;
+                shortName?: string;
+                name?: string;
+                status?: string;
+                summary?: string;
+                fullStatus?: { type?: { state?: string; detail?: string; description?: string } };
+                competitors?: Array<{
+                  displayName?: string;
+                  abbreviation?: string;
+                  score?: string;
+                  logo?: string;
+                }>;
+              }>;
+            }>;
+          }>;
+        };
+
+        for (const league of data.sports?.[0]?.leagues ?? []) {
+          const leagueId = String(league.id ?? '');
+          const leagueName = String(league.name ?? 'International Cricket');
+          for (const ev of league.events ?? []) {
+            if (!ev.id) continue;
+            const stateRaw = String(ev.fullStatus?.type?.state ?? ev.status ?? '').toLowerCase();
+            const status: 'live' | 'upcoming' | 'result' =
+              stateRaw === 'in' ? 'live' : stateRaw === 'post' ? 'result' : 'upcoming';
+            const statusDetail =
+              ev.fullStatus?.type?.detail ||
+              ev.fullStatus?.type?.description ||
+              (status === 'live' ? 'Live Now' : 'Scheduled');
+            const summary = String(ev.summary ?? statusDetail);
+            const hay = `${leagueName} ${ev.name ?? ''} ${ev.shortName ?? ''}`.toLowerCase();
+            const isIpl = /\b(ipl|indian premier league|wpl|women's premier league)\b/i.test(hay);
+
+            matches.push({
+              id: String(ev.id),
+              leagueId,
+              leagueName,
+              shortName: String(ev.shortName || ev.name || 'Match'),
+              name: String(ev.name || ev.shortName || 'Cricket Match'),
+              status,
+              statusDetail,
+              summary,
+              isIpl,
+              competitors: (ev.competitors ?? []).slice(0, 2).map((c) => ({
+                name: String(c.displayName || c.abbreviation || 'Team'),
+                abbreviation: String(c.abbreviation || c.displayName || 'TM'),
+                score: String(c.score || '').trim(),
+                logo: typeof c.logo === 'string' && c.logo.startsWith('http') ? c.logo : undefined,
+              })),
+            });
+          }
+        }
+      }
+
+      // Sort IPL & India live matches to top
+      matches.sort((a, b) => {
+        const rank = (m: LiveCricketMatchCard) =>
+          (m.isIpl ? 100 : 0) +
+          (m.status === 'live' ? 50 : m.status === 'upcoming' ? 10 : 0) +
+          (/india|ind/i.test(`${m.leagueName} ${m.shortName}`) ? 25 : 0);
+        return rank(b) - rank(a);
+      });
+
+      const rssTicker: string[] = [];
+      if (rssRes && rssRes.ok) {
+        const xml = await rssRes.text();
+        const titleMatches = Array.from(xml.matchAll(/<item>[\s\S]*?<title>([^<]+)<\/title>/gi));
+        for (const m of titleMatches.slice(0, 12)) {
+          const clean = m[1].trim().replace(/\s+/g, ' ');
+          if (clean) rssTicker.push(clean);
+        }
+      }
+
+      const payload = {
+        matches: matches.slice(0, 18),
+        ticker: rssTicker,
+        updatedAt: Date.now(),
+      };
+      cricketCenterCache.set('scoreboard', { expiresAt: Date.now() + 25 * 1000, payload });
+      res.json({ ...payload, cached: false });
+    } catch (err) {
+      res.status(502).json({ error: getErrorMessage(err) });
+    }
+  });
+
+  app.get('/api/cricket/match', async (req: Request, res: Response) => {
+    const leagueId = typeof req.query.leagueId === 'string' ? req.query.leagueId.replace(/[^0-9]/g, '') : '';
+    const eventId = typeof req.query.eventId === 'string' ? req.query.eventId.replace(/[^0-9]/g, '') : '';
+    if (!leagueId || !eventId) {
+      res.status(400).json({ error: 'Missing leagueId or eventId.' });
+      return;
+    }
+
+    const cacheKey = `match:${leagueId}:${eventId}`;
+    const cached = cricketCenterCache.get(cacheKey);
+    res.setHeader('Cache-Control', 'public, max-age=20');
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json(cached.payload);
+      return;
+    }
+
+    try {
+      const sumRes = await fetch(
+        `https://site.web.api.espn.com/apis/site/v2/sports/cricket/${leagueId}/summary?event=${eventId}`,
+        { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(6000) }
+      );
+      if (!sumRes.ok) {
+        res.status(sumRes.status).json({ error: 'Unable to load match scorecard.' });
+        return;
+      }
+      const data = (await sumRes.json()) as {
+        header?: {
+          competitions?: Array<{
+            status?: { summary?: string; session?: string; type?: { detail?: string } };
+            competitors?: Array<{
+              team?: { displayName?: string; abbreviation?: string };
+              score?: string;
+              linescores?: Array<{ runs?: number; wickets?: number; overs?: number }>;
+            }>;
+          }>;
+        };
+        gameInfo?: { venue?: { fullName?: string; city?: string } };
+        notes?: Array<{ text?: string }>;
+        matchcards?: Array<{
+          headline?: string;
+          teamName?: string;
+          playerDetails?: Array<{
+            playerName?: string;
+            runsScored?: string;
+            ballsFaced?: string;
+            fours?: string;
+            sixes?: string;
+            strikeRate?: string;
+            dismissal?: string;
+            overs?: string;
+            wickets?: string;
+            conceded?: string;
+            economyRate?: string;
+          }>;
+        }>;
+      };
+
+      const comp = data.header?.competitions?.[0];
+      const payload = {
+        statusDetail: comp?.status?.type?.detail || comp?.status?.summary || '',
+        session: comp?.status?.session || '',
+        venue: data.gameInfo?.venue?.fullName || '',
+        note: data.notes?.[0]?.text || '',
+        competitors: (comp?.competitors ?? []).map((c) => ({
+          name: c.team?.displayName || c.team?.abbreviation || 'Team',
+          abbreviation: c.team?.abbreviation || '',
+          score: c.score || '',
+        })),
+        matchcards: (data.matchcards ?? []).slice(0, 6).map((card) => ({
+          headline: card.headline || card.teamName || 'Innings',
+          players: (card.playerDetails ?? []).slice(0, 11).map((p) => ({
+            name: p.playerName || 'Player',
+            runs: p.runsScored,
+            balls: p.ballsFaced,
+            fours: p.fours,
+            sixes: p.sixes,
+            sr: p.strikeRate,
+            dismissal: p.dismissal,
+            overs: p.overs,
+            wickets: p.wickets,
+            conceded: p.conceded,
+            econ: p.economyRate,
+          })),
+        })),
+      };
+      cricketCenterCache.set(cacheKey, { expiresAt: Date.now() + 20 * 1000, payload });
+      res.json(payload);
+    } catch (err) {
+      res.status(502).json({ error: getErrorMessage(err) });
+    }
+  });
+
   // Live YouTube Hindi Dubbed Full Movies discovery & embed verification (paginated)
   app.get('/api/youtube/hindi-movies', async (req: Request, res: Response) => {
     const userQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
@@ -2017,16 +2461,16 @@ async function startServer() {
       },
       biggboss: {
         excludeYoutube: true,
-        minSec: 300,
+        minSec: 600,
         dmQueries: [
           'bigg boss 18 full episode',
+          'bigg boss 18 weekend ka vaar full episode',
           'bigg boss 17 full episode',
           'bigg boss 16 full episode',
           'bigg boss 13 full episode',
-          'bigg boss weekend ka vaar',
-          'bigg boss hindi episode',
-          'bigg boss 11 episode',
-          'bigg boss 10 episode',
+          'bigg boss hindi full episode',
+          'bigg boss ott full episode',
+          'bigg boss salman khan episode',
         ],
         queries: [],
       },
@@ -2072,7 +2516,7 @@ async function startServer() {
       },
       reality: {
         excludeYoutube: true,
-        minSec: 300,
+        minSec: 600,
         dmQueries: [
           'khatron ke khiladi full episode',
           'bigg boss 18 full episode',
@@ -2106,7 +2550,7 @@ async function startServer() {
       ? [`${userQuery} Hindi TV Show Full Episode`]
       : spec.queries[(page - 1) % Math.max(1, spec.queries.length)] ?? [];
 
-    const cacheKey = `tvshows3:${cat}:${page}:${userQuery.toLowerCase()}`;
+    const cacheKey = `tvshows4:${cat}:${page}:${userQuery.toLowerCase()}`;
     const cached = ytSearchCache.get(cacheKey);
     res.setHeader('Cache-Control', 'public, max-age=240');
     if (cached && cached.expiresAt > Date.now()) {
@@ -2144,17 +2588,19 @@ async function startServer() {
           dmQueryList,
           'TV Shows',
           'OpenFrame TV',
-          spec.liveOnly ? 180 : 300,
+          isColorsGeoBlockedQuery ? 600 : spec.liveOnly ? 180 : 300,
           page,
           isColorsGeoBlockedQuery ? 24 : 18
         ),
-        fetchOpenTubeDirectItems(
-          userQuery || (cat === 'biggboss' ? 'bigg boss hindi' : 'indian comedy tv show'),
-          'TV Shows',
-          'OpenFrame TV',
-          300,
-          4
-        ),
+        cat === 'biggboss'
+          ? Promise.resolve([])
+          : fetchOpenTubeDirectItems(
+              userQuery || 'indian comedy tv show',
+              'TV Shows',
+              'OpenFrame TV',
+              300,
+              4
+            ),
       ]);
 
       const dedup = new Map<string, YoutubeCandidate>();
@@ -2260,7 +2706,7 @@ async function startServer() {
 
   // Curated OTT Genre Shelves (Web Series, TV Shows, Crime Thrillers, Hollywood Sci-Fi, Anime & Family)
   app.get('/api/ott-shelves', async (_req: Request, res: Response) => {
-    const cacheKey = 'ott:shelves:v5';
+    const cacheKey = 'ott:shelves:v6';
     const cached = ottShelvesCache.get(cacheKey);
     res.setHeader('Cache-Control', 'public, max-age=300');
     if (cached && cached.expiresAt > Date.now()) {
@@ -2402,10 +2848,10 @@ async function startServer() {
         ),
         fetchVerifiedWorldTvItems('all', '', 1, 10).catch(() => ({ items: [] })),
         fetchMultiQueryDirectHlsItems(
-          ['bigg boss 18 full episode', 'bigg boss weekend ka vaar', 'bigg boss 17 full episode'],
+          ['bigg boss 18 full episode', 'bigg boss 18 weekend ka vaar full episode', 'bigg boss 17 full episode'],
           'TV Shows',
           'OpenFrame TV',
-          300,
+          600,
           1,
           6
         ),
@@ -3092,23 +3538,15 @@ async function startServer() {
     }
 
     try {
-      const masterUrl = await fetchDailymotionHlsUrl(rawId);
-      if (!masterUrl) {
+      let manifest = await fetchVerifiedDailymotionHlsManifest(rawId, false);
+      if (!manifest) {
+        manifest = await fetchVerifiedDailymotionHlsManifest(rawId, true);
+      }
+      if (!manifest) {
         res.status(404).json({ error: 'Direct HLS manifest unavailable for this stream.' });
         return;
       }
-      const upstream = await safeExternalFetch(masterUrl, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0 Safari/537.36',
-          Referer: 'https://www.dailymotion.com/',
-        },
-      });
-      if (!upstream.ok) {
-        res.status(upstream.status).json({ error: 'Could not load master HLS playlist.' });
-        return;
-      }
-      const text = await upstream.text();
-      const rewritten = rewriteM3u8Manifest(text, upstream.url || masterUrl);
+      const rewritten = rewriteM3u8Manifest(manifest.text, manifest.finalUrl);
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
       res.send(rewritten);
@@ -3127,8 +3565,14 @@ async function startServer() {
 
     try {
       const headers: Record<string, string> = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0 Safari/537.36',
+        'User-Agent': DM_UA,
       };
+      if (/dailymotion\.com|dmcdn\.net/i.test(rawUrl)) {
+        headers.Referer = 'https://www.dailymotion.com/';
+        headers.Origin = 'https://www.dailymotion.com';
+      } else if (/filebin\.net/i.test(rawUrl)) {
+        headers.Cookie = 'verified=2024-05-24';
+      }
       if (typeof req.headers.range === 'string') {
         headers.Range = req.headers.range;
       }
@@ -3241,10 +3685,29 @@ async function startServer() {
         return;
       }
 
+      // Case 2B: Proxied external cloud MP4/WebM URL (/api/stream/proxy?url=...)
+      let remoteTargetUrl = rawUrl;
+      if (rawUrl.startsWith('/api/stream/proxy?')) {
+        const parsedProxy = new URL(rawUrl, 'http://local');
+        const innerUrl = parsedProxy.searchParams.get('url')?.trim() ?? '';
+        if (!innerUrl) {
+          res.status(400).json({ error: 'Missing external target URL.' });
+          return;
+        }
+        remoteTargetUrl = innerUrl;
+      }
+
       // Case 3: Remote public MP4/WebM/audio URL verified against SSRF/private IPs
-      const safeUrl = await assertSafeExternalUrl(rawUrl);
+      const safeUrl = await assertSafeExternalUrl(remoteTargetUrl);
+      const dlHeaders: Record<string, string> = { 'User-Agent': DM_UA };
+      if (/filebin\.net/i.test(safeUrl.hostname)) {
+        dlHeaders.Cookie = 'verified=2024-05-24';
+      } else if (/dailymotion\.com|dmcdn\.net/i.test(safeUrl.hostname)) {
+        dlHeaders.Referer = 'https://www.dailymotion.com/';
+        dlHeaders.Origin = 'https://www.dailymotion.com';
+      }
       const upstream = await safeExternalFetch(safeUrl.toString(), {
-        headers: { 'User-Agent': 'Mozilla/5.0' },
+        headers: dlHeaders,
       });
       if (!upstream.ok || !upstream.body) {
         res.status(502).json({ error: 'Remote media source refused download request.' });
@@ -3311,6 +3774,25 @@ async function startServer() {
         const ext = rawUrl.toLowerCase().endsWith('.webm') ? 'webm' : 'mp4';
         res.json(buildResult(rawUrl, 'Direct Mobile Save (MP4)', 'HD', ext));
         return;
+      }
+
+      // 1B. External Cloud S3 CDN Upload (/api/stream/proxy?url=...)
+      if (rawUrl.startsWith('/api/stream/proxy?')) {
+        const parsedProxy = new URL(rawUrl, 'http://local');
+        const innerUrl = parsedProxy.searchParams.get('url')?.trim() ?? '';
+        if (innerUrl) {
+          const verifiedInner = await assertSafeExternalUrl(innerUrl);
+          const ext = verifiedInner.pathname.toLowerCase().endsWith('.webm') ? 'webm' : 'mp4';
+          res.json(
+            buildResult(
+              `/api/stream/proxy?url=${encodeURIComponent(verifiedInner.toString())}`,
+              'External Cloud MP4 Download',
+              'HD',
+              ext
+            )
+          );
+          return;
+        }
       }
 
       // 2. Direct external MP4/WebM file link
@@ -4679,11 +5161,11 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
   const SHARED_STATE_PATH = resolveSharedStatePath();
 
   const DEFAULT_APP_RELEASE: SharedAppRelease = {
-    version: '2.2.0',
-    buildNumber: 22,
-    title: 'Zero-Iframe Bigg Boss & World Live TV',
+    version: '2.3.0',
+    buildNumber: 23,
+    title: 'Free Cloud Video Upload & Live Cricket Center',
     notes:
-      'Bigg Boss & Reality shows now stream 100% in Direct HLS with zero YouTube blocks, plus World Live TV (Movies, Music, News, Sports) & Direct MP4 Archive.',
+      'Upload videos straight to free external Cloud S3 CDN, fixed Bigg Boss Direct HLS playback, and live IPL & International Cricket Match Scorecards.',
     forceUpdate: false,
     updatedAt: Date.now(),
   };
@@ -4702,7 +5184,7 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
             raw.appRelease && typeof raw.appRelease.version === 'string'
               ? {
                   version: raw.appRelease.version.slice(0, 24),
-                  buildNumber: Math.max(22, Number(raw.appRelease.buildNumber) || 22),
+                  buildNumber: Math.max(23, Number(raw.appRelease.buildNumber) || 23),
                   title: String(raw.appRelease.title || DEFAULT_APP_RELEASE.title).slice(0, 120),
                   notes: String(raw.appRelease.notes || DEFAULT_APP_RELEASE.notes).slice(0, 500),
                   apkUrl:
@@ -4744,8 +5226,26 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
   function isSafeInternalMediaPath(url: string): boolean {
     return (
       url === '/api/dub/demo-video.mp4' ||
-      /^\/api\/party\/media\/[a-f0-9-]+\.(mp4|webm)$/i.test(url)
+      /^\/api\/party\/media\/[a-f0-9-]+\.(mp4|webm)$/i.test(url) ||
+      /^\/api\/stream\/dm-hls\/[a-zA-Z0-9]{4,24}(\.m3u8)?$/i.test(url)
     );
+  }
+
+  async function verifySafeInternalOrProxyPath(rawUrl: string): Promise<string | null> {
+    const clean = rawUrl.trim();
+    if (isSafeInternalMediaPath(clean)) return clean;
+    if (clean.startsWith('/api/stream/proxy?')) {
+      try {
+        const parsed = new URL(clean, 'http://local');
+        const inner = parsed.searchParams.get('url')?.trim() ?? '';
+        if (!inner) return null;
+        const safeInner = await assertSafeExternalUrl(inner);
+        return `/api/stream/proxy?url=${encodeURIComponent(safeInner.toString())}`;
+      } catch {
+        return null;
+      }
+    }
+    return null;
   }
 
   async function sanitizeSharedVideoItem(raw: unknown): Promise<SharedVideoRecord | null> {
@@ -4777,9 +5277,12 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
 
       let verifiedEmbedUrl = '';
       let verifiedSourceHost = 'stream-hd';
-      if (isSafeInternalMediaPath(embedUrlRaw)) {
-        verifiedEmbedUrl = embedUrlRaw;
-        verifiedSourceHost = 'local-stream';
+      const internalOrProxyEmbed = await verifySafeInternalOrProxyPath(embedUrlRaw);
+      if (internalOrProxyEmbed) {
+        verifiedEmbedUrl = internalOrProxyEmbed;
+        verifiedSourceHost = internalOrProxyEmbed.startsWith('/api/stream/proxy')
+          ? 'cloud-cdn'
+          : 'local-stream';
       } else {
         try {
           const safe = await assertSafeExternalUrl(embedUrlRaw);
@@ -4796,8 +5299,9 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
 
       let verifiedSourceUrl = verifiedEmbedUrl;
       if (typeof s.sourceUrl === 'string' && s.sourceUrl.trim()) {
-        if (isSafeInternalMediaPath(s.sourceUrl.trim())) {
-          verifiedSourceUrl = s.sourceUrl.trim();
+        const internalOrProxySource = await verifySafeInternalOrProxyPath(s.sourceUrl.trim());
+        if (internalOrProxySource) {
+          verifiedSourceUrl = internalOrProxySource;
         } else {
           try {
             verifiedSourceUrl = (await assertSafeExternalUrl(s.sourceUrl.trim())).toString();
@@ -4833,8 +5337,9 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
         if (!d || typeof d.url !== 'string') continue;
         const dlRaw = d.url.trim();
         let verifiedDl = '';
-        if (isSafeInternalMediaPath(dlRaw)) {
-          verifiedDl = dlRaw;
+        const internalOrProxyDl = await verifySafeInternalOrProxyPath(dlRaw);
+        if (internalOrProxyDl) {
+          verifiedDl = internalOrProxyDl;
         } else {
           try {
             const safe = await assertSafeExternalUrl(dlRaw);
@@ -5332,8 +5837,9 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     }
 
     let safeVideoUrl = '';
-    if (/^\/api\/party\/media\/[a-f0-9-]+\.(mp4|webm)$/i.test(rawVideoUrl)) {
-      safeVideoUrl = rawVideoUrl;
+    const internalOrProxyReel = await verifySafeInternalOrProxyPath(rawVideoUrl);
+    if (internalOrProxyReel) {
+      safeVideoUrl = internalOrProxyReel;
     } else {
       try {
         const verified = await assertSafeExternalUrl(rawVideoUrl);

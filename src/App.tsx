@@ -19,6 +19,7 @@ import {
   Newspaper,
   Plus,
   Radio,
+  RefreshCw,
   Rocket,
   Search,
   Settings,
@@ -147,6 +148,48 @@ interface OttShelvesPayload {
   crimeThriller?: VideoItem[];
   hollywoodSciFi?: VideoItem[];
   animeFamily?: VideoItem[];
+}
+
+interface LiveCricketMatchCard {
+  id: string;
+  leagueId: string;
+  leagueName: string;
+  shortName: string;
+  name: string;
+  status: 'live' | 'upcoming' | 'result';
+  statusDetail: string;
+  summary: string;
+  isIpl: boolean;
+  competitors: Array<{
+    name: string;
+    abbreviation: string;
+    score: string;
+    logo?: string;
+  }>;
+}
+
+interface CricketMatchDetailPayload {
+  statusDetail: string;
+  session: string;
+  venue: string;
+  note: string;
+  competitors: Array<{ name: string; abbreviation: string; score: string }>;
+  matchcards: Array<{
+    headline: string;
+    players: Array<{
+      name: string;
+      runs?: string;
+      balls?: string;
+      fours?: string;
+      sixes?: string;
+      sr?: string;
+      dismissal?: string;
+      overs?: string;
+      wickets?: string;
+      conceded?: string;
+      econ?: string;
+    }>;
+  }>;
 }
 
 const STORAGE_VIDEOS_KEY = 'openframe_catalog_v2';
@@ -598,20 +641,29 @@ export default function App() {
   const [cricketSearch, setCricketSearch] = useState('');
   const [cricketStreams, setCricketStreams] = useState<VideoItem[]>(
     () =>
-      readApiCache<VideoItem[]>('live2:cricket_live:') ??
+      readApiCache<VideoItem[]>('live3:cricket_live:') ??
       STARTER_CATALOG.filter((v) => v.category === 'Live Cricket' || v.category === 'Cricket News')
   );
   const [cricketPage, setCricketPage] = useState(1);
   const [cricketHasMore, setCricketHasMore] = useState(true);
   const [cricketLoading, setCricketLoading] = useState(false);
   const [cricketError, setCricketError] = useState<string | null>(null);
+  const [cricketLiveCenter, setCricketLiveCenter] = useState<{
+    matches: LiveCricketMatchCard[];
+    ticker: string[];
+    updatedAt?: number;
+  } | null>(() => readApiCache('cricket-center-v1'));
+  const [cricketCenterLoading, setCricketCenterLoading] = useState(false);
+  const [selectedCricketMatch, setSelectedCricketMatch] = useState<LiveCricketMatchCard | null>(null);
+  const [cricketMatchDetail, setCricketMatchDetail] = useState<CricketMatchDetailPayload | null>(null);
+  const [cricketMatchDetailLoading, setCricketMatchDetailLoading] = useState(false);
 
   // Live 24x7 News state
   const [newsSection, setNewsSection] = useState<NewsSection>('news_hindi');
   const [newsSearch, setNewsSearch] = useState('');
   const [newsStreams, setNewsStreams] = useState<VideoItem[]>(
     () =>
-      readApiCache<VideoItem[]>('live2:news_hindi:') ??
+      readApiCache<VideoItem[]>('live3:news_hindi:') ??
       STARTER_CATALOG.filter((v) => v.category === 'Live News')
   );
   const [newsPage, setNewsPage] = useState(1);
@@ -624,7 +676,7 @@ export default function App() {
   const [tvShowSearch, setTvShowSearch] = useState('');
   const [tvShowStreams, setTvShowStreams] = useState<VideoItem[]>(
     () =>
-      readApiCache<VideoItem[]>('tv-shows-v4:all:') ??
+      readApiCache<VideoItem[]>('tv-shows-v5:all:') ??
       STARTER_CATALOG.filter((v) => v.category === 'TV Shows')
   );
   const [tvShowPage, setTvShowPage] = useState(1);
@@ -714,7 +766,7 @@ export default function App() {
   // Curated OTT Multi-Genre Shelves + Live Online Search State
   const [ottShelves, setOttShelves] = useState<OttShelvesPayload>(
     () =>
-      readApiCache<OttShelvesPayload>('ott-shelves:v5') ?? {
+      readApiCache<OttShelvesPayload>('ott-shelves:v7') ?? {
         worldLiveTv: [],
         webSeries: STARTER_CATALOG.filter((v) => v.category === 'Series'),
         tvShows: STARTER_CATALOG.filter((v) => v.category === 'TV Shows'),
@@ -739,6 +791,61 @@ export default function App() {
     return Array.from(map.values());
   };
 
+  const loadCricketMatchCenter = async () => {
+    setCricketCenterLoading(true);
+    try {
+      const res = await fetch(apiUrl('/api/cricket/live-center'), {
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        matches?: LiveCricketMatchCard[];
+        ticker?: string[];
+        updatedAt?: number;
+      };
+      if (Array.isArray(data.matches)) {
+        const nextPayload = {
+          matches: data.matches,
+          ticker: Array.isArray(data.ticker) ? data.ticker : [],
+          updatedAt: data.updatedAt ?? Date.now(),
+        };
+        setCricketLiveCenter(nextPayload);
+        writeApiCache('cricket-center-v1', nextPayload);
+      }
+    } catch {
+      // Retain cached live cricket matches cleanly when offline
+    } finally {
+      setCricketCenterLoading(false);
+    }
+  };
+
+  const loadCricketMatchDetail = async (match: LiveCricketMatchCard) => {
+    if (selectedCricketMatch?.id === match.id) {
+      setSelectedCricketMatch(null);
+      setCricketMatchDetail(null);
+      return;
+    }
+    setSelectedCricketMatch(match);
+    setCricketMatchDetail(null);
+    setCricketMatchDetailLoading(true);
+    try {
+      const res = await fetch(
+        apiUrl(
+          `/api/cricket/match?leagueId=${encodeURIComponent(match.leagueId)}&eventId=${encodeURIComponent(match.id)}`
+        ),
+        { signal: AbortSignal.timeout(8000) }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as CricketMatchDetailPayload;
+        setCricketMatchDetail(data);
+      }
+    } catch {
+      // Keep card open cleanly if detail fails
+    } finally {
+      setCricketMatchDetailLoading(false);
+    }
+  };
+
   const loadLiveHub = async (
     section: CricketSection | NewsSection,
     queryText: string,
@@ -746,7 +853,7 @@ export default function App() {
     append = false
   ) => {
     const isNews = section.startsWith('news_');
-    const cacheKey = `live2:${section}:${queryText.trim().toLowerCase()}`;
+    const cacheKey = `live3:${section}:${queryText.trim().toLowerCase()}`;
     if (page === 1 && !append) {
       const cached = readApiCache<VideoItem[]>(cacheKey);
       if (cached && cached.length > 0) {
@@ -859,7 +966,7 @@ export default function App() {
     page = 1,
     append = false
   ) => {
-    const cacheKey = `tv-shows-v4:${cat}:${queryText.trim().toLowerCase()}`;
+    const cacheKey = `tv-shows-v5:${cat}:${queryText.trim().toLowerCase()}`;
     if (page === 1 && !append) {
       const cached = readApiCache<VideoItem[]>(cacheKey);
       if (cached && cached.length > 0) setTvShowStreams(cached);
@@ -1414,7 +1521,7 @@ export default function App() {
             prev.animeFamily ?? []
           ),
         };
-        writeApiCache('ott-shelves:v5', payload);
+        writeApiCache('ott-shelves:v7', payload);
         return payload;
       });
     } catch {
@@ -1470,6 +1577,7 @@ export default function App() {
   };
 
   useEffect(() => {
+    void loadCricketMatchCenter();
     void loadLiveHub('cricket_live', '', 1, false);
     void loadLiveHub('news_hindi', '', 1, false);
     void loadTvShows('all', '', 1, false);
@@ -1481,6 +1589,14 @@ export default function App() {
     void syncSharedFromServer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'browse' || explorerMode !== 'cricket') return;
+    const id = window.setInterval(() => {
+      void loadCricketMatchCenter();
+    }, 45000);
+    return () => window.clearInterval(id);
+  }, [activeTab, explorerMode]);
 
   const handleSelectCategoryDock = (cat: CategoryFilter, targetExplorer?: ExplorerMode) => {
     setCategoryFilter(cat);
@@ -3118,11 +3234,220 @@ export default function App() {
                 {/* EXPLORER 1: LIVE CRICKET & CRICKET NEWS */}
                 {explorerMode === 'cricket' && (
                   <div className="space-y-4">
+                    {/* Live Cricket & IPL Match Center Scoreboard */}
+                    <div className="rounded-2xl border border-emerald-500/30 bg-gradient-to-br from-emerald-950/35 via-zinc-950 to-zinc-950 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
+                            <span>Live Cricket &amp; IPL Match Center</span>
+                          </h3>
+                          <p className="text-[11px] text-zinc-400">
+                            Real-time live scores, scorecards &amp; free Sports TV. Paid JioHotstar/Star Sports IPL telecasts require official rights &amp; subscription.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void loadCricketMatchCenter()}
+                          disabled={cricketCenterLoading}
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 text-xs font-semibold text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${cricketCenterLoading ? 'animate-spin' : ''}`}
+                            aria-hidden="true"
+                          />
+                          <span>{cricketCenterLoading ? 'Updating...' : 'Refresh Scores'}</span>
+                        </button>
+                      </div>
+
+                      {cricketLiveCenter && cricketLiveCenter.matches.length > 0 ? (
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                          {cricketLiveCenter.matches.slice(0, 9).map((m) => {
+                            const isSelected = selectedCricketMatch?.id === m.id;
+                            return (
+                              <div
+                                key={`${m.leagueId}-${m.id}`}
+                                className={`rounded-xl border p-3 transition-colors space-y-2 ${
+                                  isSelected
+                                    ? 'border-emerald-500 bg-emerald-950/30'
+                                    : 'border-zinc-800/90 bg-zinc-900/75 hover:border-zinc-700'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="truncate font-semibold text-zinc-300">
+                                    {m.isIpl ? `IPL / WPL · ${m.leagueName}` : m.leagueName}
+                                  </span>
+                                  <span
+                                    className={`shrink-0 rounded px-1.5 py-0.5 font-semibold uppercase ${
+                                      m.status === 'live'
+                                        ? 'bg-rose-600/25 text-rose-300'
+                                        : m.status === 'upcoming'
+                                        ? 'bg-sky-600/20 text-sky-300'
+                                        : 'bg-zinc-800 text-zinc-400'
+                                    }`}
+                                  >
+                                    {m.status === 'live' ? 'LIVE' : m.status}
+                                  </span>
+                                </div>
+
+                                <div className="space-y-1.5">
+                                  {m.competitors.map((team, tIdx) => (
+                                    <div
+                                      key={`${m.id}-t-${tIdx}`}
+                                      className="flex items-center justify-between gap-2 text-xs"
+                                    >
+                                      <span className="inline-flex items-center gap-1.5 font-semibold text-white truncate">
+                                        {team.logo && (
+                                          <img
+                                            src={team.logo}
+                                            alt={team.abbreviation}
+                                            className="h-4 w-4 rounded-full object-contain bg-zinc-800"
+                                            referrerPolicy="no-referrer"
+                                          />
+                                        )}
+                                        <span className="truncate">{team.name}</span>
+                                      </span>
+                                      <span className="font-mono-tabular font-bold text-emerald-300 shrink-0">
+                                        {team.score || '—'}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+
+                                <p className="text-[11px] text-zinc-400 line-clamp-1">
+                                  {m.summary || m.statusDetail}
+                                </p>
+
+                                <div className="flex items-center gap-2 pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => void loadCricketMatchDetail(m)}
+                                    className="flex-1 min-h-[32px] rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 text-[11px] font-semibold text-zinc-200 hover:bg-zinc-800"
+                                  >
+                                    {isSelected ? 'Hide Scorecard' : 'Live Scorecard'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCricketSection('cricket_highlights');
+                                      setCricketSearch(m.shortName);
+                                      void loadLiveHub('cricket_highlights', m.shortName, 1, false);
+                                    }}
+                                    className="flex-1 min-h-[32px] rounded-lg bg-rose-600/90 px-2.5 text-[11px] font-semibold text-white hover:bg-rose-500"
+                                  >
+                                    Watch Clips
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-zinc-400">
+                          {cricketCenterLoading
+                            ? 'Fetching live IPL & international cricket scores...'
+                            : 'Tap Refresh Scores to load latest live matches.'}
+                        </p>
+                      )}
+
+                      {selectedCricketMatch && (
+                        <div className="rounded-xl border border-zinc-800 bg-zinc-950/95 p-3.5 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-2">
+                            <div>
+                              <p className="text-xs font-bold text-white">
+                                {selectedCricketMatch.name}
+                              </p>
+                              <p className="text-[11px] text-zinc-400">
+                                {cricketMatchDetail?.venue || selectedCricketMatch.leagueName}
+                                {cricketMatchDetail?.statusDetail ? ` · ${cricketMatchDetail.statusDetail}` : ''}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedCricketMatch(null);
+                                setCricketMatchDetail(null);
+                              }}
+                              className="text-xs text-zinc-400 hover:text-white"
+                            >
+                              Close
+                            </button>
+                          </div>
+
+                          {cricketMatchDetailLoading ? (
+                            <div className="flex items-center gap-2 py-4 text-xs text-zinc-400">
+                              <Loader2 className="h-4 w-4 animate-spin text-emerald-400" aria-hidden="true" />
+                              <span>Loading full live scorecard...</span>
+                            </div>
+                          ) : cricketMatchDetail && cricketMatchDetail.matchcards.length > 0 ? (
+                            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                              {cricketMatchDetail.matchcards.slice(0, 4).map((card, idx) => (
+                                <div key={`mc-${idx}`} className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-2.5 space-y-1.5">
+                                  <p className="text-[11px] font-semibold text-emerald-300">
+                                    {card.headline}
+                                  </p>
+                                  <div className="overflow-x-auto">
+                                    <table className="w-full text-left text-[11px] font-mono-tabular">
+                                      <tbody className="divide-y divide-zinc-800/70">
+                                        {card.players.slice(0, 8).map((p, pIdx) => (
+                                          <tr key={`pl-${pIdx}`}>
+                                            <td className="py-1 pr-2 font-sans text-zinc-200 truncate max-w-[130px]">
+                                              {p.name}
+                                              {p.dismissal && (
+                                                <span className="block text-[10px] text-zinc-500 truncate">
+                                                  {p.dismissal}
+                                                </span>
+                                              )}
+                                            </td>
+                                            {p.runs !== undefined ? (
+                                              <>
+                                                <td className="py-1 px-1.5 font-semibold text-white">
+                                                  {p.runs}({p.balls ?? '-'})
+                                                </td>
+                                                <td className="py-1 px-1.5 text-zinc-400">
+                                                  4s:{p.fours ?? 0} 6s:{p.sixes ?? 0}
+                                                </td>
+                                                <td className="py-1 pl-1.5 text-right text-zinc-400">
+                                                  SR {p.sr ?? '-'}
+                                                </td>
+                                              </>
+                                            ) : (
+                                              <>
+                                                <td className="py-1 px-1.5 text-zinc-300">
+                                                  {p.overs ?? '-'} ov
+                                                </td>
+                                                <td className="py-1 px-1.5 font-semibold text-emerald-300">
+                                                  {p.wickets ?? 0}/{p.conceded ?? 0}
+                                                </td>
+                                                <td className="py-1 pl-1.5 text-right text-zinc-400">
+                                                  Econ {p.econ ?? '-'}
+                                                </td>
+                                              </>
+                                            )}
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="text-xs text-zinc-400">
+                              {cricketMatchDetail?.note ||
+                                cricketMatchDetail?.statusDetail ||
+                                'Detailed batting/bowling scorecard opens once innings begins.'}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
                     <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {(
                           [
-                            ['cricket_live', 'Live Cricket Matches'],
+                            ['cricket_live', 'Live Sports TV & Matches'],
                             ['cricket_highlights', 'Match Highlights'],
                             ['cricket_news', 'Cricket News Desk'],
                           ] as const

@@ -2,10 +2,67 @@ export const DEFAULT_CLOUD_API_ORIGIN =
   'https://ais-pre-hwc6s7nu7qdkx3y4rmbxcn-110169053172.asia-east1.run.app';
 
 const BACKEND_ORIGIN_STORAGE_KEY = 'openframe_backend_url_v1';
+const CLOUDINARY_CFG_STORAGE_KEY = 'openframe_cloudinary_v1';
 const DATA_SAVER_STORAGE_KEY = 'openframe_data_saver_v1';
 const API_CACHE_PREFIX = 'openframe_api_cache_v1:';
 
 export type DataSaverMode = 'auto' | 'on' | 'off';
+
+export interface CloudinaryUnsignedConfig {
+  cloudName: string;
+  uploadPreset: string;
+}
+
+export function getSavedCloudinaryConfig(): CloudinaryUnsignedConfig {
+  try {
+    const raw = localStorage.getItem(CLOUDINARY_CFG_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<CloudinaryUnsignedConfig>;
+      return {
+        cloudName: typeof parsed.cloudName === 'string' ? parsed.cloudName.trim() : '',
+        uploadPreset: typeof parsed.uploadPreset === 'string' ? parsed.uploadPreset.trim() : '',
+      };
+    }
+  } catch {
+    // Ignore storage read failure
+  }
+  return { cloudName: '', uploadPreset: '' };
+}
+
+export function setSavedCloudinaryConfig(cfg: CloudinaryUnsignedConfig): void {
+  try {
+    localStorage.setItem(
+      CLOUDINARY_CFG_STORAGE_KEY,
+      JSON.stringify({
+        cloudName: cfg.cloudName.trim(),
+        uploadPreset: cfg.uploadPreset.trim(),
+      })
+    );
+  } catch {
+    // Ignore storage write failure
+  }
+}
+
+export function getSavedBackendOrigin(): string {
+  try {
+    return localStorage.getItem(BACKEND_ORIGIN_STORAGE_KEY)?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function setSavedBackendOrigin(url: string): void {
+  try {
+    const clean = url.trim().replace(/\/+$/, '');
+    if (clean && /^https?:\/\//i.test(clean)) {
+      localStorage.setItem(BACKEND_ORIGIN_STORAGE_KEY, clean);
+    } else {
+      localStorage.removeItem(BACKEND_ORIGIN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage write failure
+  }
+}
 
 export function isNativeCapacitorApp(): boolean {
   if (typeof window === 'undefined') return false;
@@ -221,8 +278,8 @@ export function applyViewportMode(options: { desktopMode: boolean; isFullDisplay
   }
 }
 
-export const OPENFRAME_APP_VERSION = '2.1.0';
-export const OPENFRAME_BUILD_NUMBER = 21;
+export const OPENFRAME_APP_VERSION = '2.3.0';
+export const OPENFRAME_BUILD_NUMBER = 23;
 const SEEN_BUILD_STORAGE_KEY = 'openframe_seen_build_v1';
 
 export function getSeenAppBuild(): number {
