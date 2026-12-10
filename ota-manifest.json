@@ -1,0 +1,153 @@
+{
+  "version": "3.1.2",
+  "buildNumber": 31,
+  "commitSha": "88ee5ac",
+  "generatedAt": 1796920405703,
+  "files": [
+    {
+      "path": "apple-touch-icon.png",
+      "url": "apple-touch-icon.png",
+      "size": 34916
+    },
+    {
+      "path": "assets/aistudio/Screenshot_2026-12-07-00-00-55-56_40deb401b9ffe8e1df2f1cc5ba480b12_f4bbc715.jpg",
+      "url": "assets/aistudio/Screenshot_2026-12-07-00-00-55-56_40deb401b9ffe8e1df2f1cc5ba480b12_f4bbc715.jpg",
+      "size": 447961
+    },
+    {
+      "path": "assets/aistudio/Screenshot_2026-12-07-00-07-16-59_40deb401b9ffe8e1df2f1cc5ba480b12_e63214dc.jpg",
+      "url": "assets/aistudio/Screenshot_2026-12-07-00-07-16-59_40deb401b9ffe8e1df2f1cc5ba480b12_e63214dc.jpg",
+      "size": 393774
+    },
+    {
+      "path": "assets/aistudio/Screenshot_2026-12-07-01-07-05-60_40deb401b9ffe8e1df2f1cc5ba480b12_d5949423.jpg",
+      "url": "assets/aistudio/Screenshot_2026-12-07-01-07-05-60_40deb401b9ffe8e1df2f1cc5ba480b12_d5949423.jpg",
+      "size": 330568
+    },
+    {
+      "path": "assets/aistudio/Screenshot_2026-12-07-22-56-48-23_40deb401b9ffe8e1df2f1cc5ba480b12_28d191d5.jpg",
+      "url": "assets/aistudio/Screenshot_2026-12-07-22-56-48-23_40deb401b9ffe8e1df2f1cc5ba480b12_28d191d5.jpg",
+      "size": 565029
+    },
+    {
+      "path": "assets/aistudio/Screenshot_2026-12-08-20-16-53-53_e32da878483a88eede2a096f2706203c_89577b18.jpg",
+      "url": "assets/aistudio/Screenshot_2026-12-08-20-16-53-53_e32da878483a88eede2a096f2706203c_89577b18.jpg",
+      "size": 433751
+    },
+    {
+      "path": "assets/aistudio/Screenshot_2026-12-08-20-17-08-11_e32da878483a88eede2a096f2706203c_4bb622f4.jpg",
+      "url": "assets/aistudio/Screenshot_2026-12-08-20-17-08-11_e32da878483a88eede2a096f2706203c_4bb622f4.jpg",
+      "size": 207501
+    },
+    {
+      "path": "assets/aistudio/Screenshot_2026-12-08-20-17-58-76_e32da878483a88eede2a096f2706203c_da291452.jpg",
+      "url": "assets/aistudio/Screenshot_2026-12-08-20-17-58-76_e32da878483a88eede2a096f2706203c_da291452.jpg",
+      "size": 203592
+    },
+    {
+      "path": "assets/aistudio/Screenshot_2026-12-09-01-24-45-94_e32da878483a88eede2a096f2706203c_c1714be7.jpg",
+      "url": "assets/aistudio/Screenshot_2026-12-09-01-24-45-94_e32da878483a88eede2a096f2706203c_c1714be7.jpg",
+      "size": 300360
+    },
+    {
+      "path": "assets/aistudio/Screenshot_2026-12-09-16-33-59-94_e32da878483a88eede2a096f2706203c_c164796c.jpg",
+      "url": "assets/aistudio/Screenshot_2026-12-09-16-33-59-94_e32da878483a88eede2a096f2706203c_c164796c.jpg",
+      "size": 399151
+    },
+    {
+      "path": "assets/cinema_animation_workshop_1796580941785-bGBfQ2cP.jpg",
+      "url": "assets/cinema_animation_workshop_1796580941785-bGBfQ2cP.jpg",
+      "size": 840692
+    },
+    {
+      "path": "assets/cinema_cosmos_nebula_1796580939645-BD3BEKGX.jpg",
+      "url": "assets/cinema_cosmos_nebula_1796580939645-BD3BEKGX.jpg",
+      "size": 941421
+    },
+    {
+      "path": "assets/cinema_hero_scifi_1796580939279-I4_uc-yr.jpg",
+      "url": "assets/cinema_hero_scifi_1796580939279-I4_uc-yr.jpg",
+      "size": 820317
+    },
+    {
+      "path": "assets/cinema_nature_forest_1796580940005-BrFnHiBo.jpg",
+      "url": "assets/cinema_nature_forest_1796580940005-BrFnHiBo.jpg",
+      "size": 985460
+    },
+    {
+      "path": "assets/cinema_ocean_expedition_1796580941330-o29gHaBq.jpg",
+      "url": "assets/cinema_ocean_expedition_1796580941330-o29gHaBq.jpg",
+      "size": 717388
+    },
+    {
+      "path": "assets/cricket_stadium_hero_1796662536401-Kz0WI8d1.jpg",
+      "url": "assets/cricket_stadium_hero_1796662536401-Kz0WI8d1.jpg",
+      "size": 1009935
+    },
+    {
+      "path": "assets/hls-DjuXTrWY.js",
+      "url": "assets/hls-DjuXTrWY.js",
+      "size": 578784
+    },
+    {
+      "path": "assets/index-CE_x1vbj.js",
+      "url": "assets/index-CE_x1vbj.js",
+      "size": 1535366
+    },
+    {
+      "path": "assets/index-LRDEUNS6.css",
+      "url": "assets/index-LRDEUNS6.css",
+      "size": 96757
+    },
+    {
+      "path": "assets/live_news_desk_1796662538667-zdM8GpeQ.jpg",
+      "url": "assets/live_news_desk_1796662538667-zdM8GpeQ.jpg",
+      "size": 793007
+    },
+    {
+      "path": "assets/workbox-window.prod.es5-Bd17z0YL.js",
+      "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
+      "size": 5653
+    },
+    {
+      "path": "icon.svg",
+      "url": "icon.svg",
+      "size": 1304
+    },
+    {
+      "path": "index.html",
+      "url": "index.html",
+      "size": 2077
+    },
+    {
+      "path": "manifest.webmanifest",
+      "url": "manifest.webmanifest",
+      "size": 562
+    },
+    {
+      "path": "pwa-192x192.png",
+      "url": "pwa-192x192.png",
+      "size": 38800
+    },
+    {
+      "path": "pwa-512x512.png",
+      "url": "pwa-512x512.png",
+      "size": 229489
+    },
+    {
+      "path": "pwa-maskable-512x512.png",
+      "url": "pwa-maskable-512x512.png",
+      "size": 229489
+    },
+    {
+      "path": "sw.js",
+      "url": "sw.js",
+      "size": 2862
+    },
+    {
+      "path": "workbox-5a76e2bc.js",
+      "url": "workbox-5a76e2bc.js",
+      "size": 22311
+    }
+  ]
+}
