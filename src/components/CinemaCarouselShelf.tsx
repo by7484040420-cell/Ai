@@ -116,7 +116,7 @@ export function CinemaCarouselShelf({
 
   return (
     <section
-      className="space-y-3"
+      className="space-y-3.5"
       onMouseEnter={pauseTemporarily}
       onMouseLeave={() => scheduleResume(1200)}
       onTouchStart={pauseTemporarily}
@@ -125,8 +125,12 @@ export function CinemaCarouselShelf({
       onBlurCapture={() => scheduleResume(2000)}
     >
       <div className="flex items-center justify-between gap-3">
-        <div className="flex items-baseline gap-2.5 min-w-0">
-          <h2 className="font-display text-lg font-semibold tracking-tight text-white truncate">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span
+            className="h-5 w-1 rounded-full bg-gradient-to-b from-rose-500 to-amber-500 shrink-0"
+            aria-hidden="true"
+          />
+          <h2 className="font-display text-base sm:text-lg font-bold tracking-tight text-white truncate">
             {title}
           </h2>
           <span className="font-mono-tabular text-xs text-zinc-500 shrink-0">
@@ -140,10 +144,10 @@ export function CinemaCarouselShelf({
             onClick={() => setAutoSlide((prev) => !prev)}
             aria-pressed={autoSlide}
             title={autoSlide ? 'Pause auto slide' : 'Start smooth auto slide'}
-            className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3 text-[11px] font-semibold transition-all whitespace-nowrap ${
               autoSlide
-                ? 'border-rose-500/40 bg-rose-950/35 text-rose-300 hover:bg-rose-950/60'
-                : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                ? 'cp-btn-primary'
+                : 'cp-btn-glass text-zinc-300'
             }`}
           >
             {autoSlide ? (
@@ -158,7 +162,7 @@ export function CinemaCarouselShelf({
             type="button"
             onClick={() => slideByDirection(-1)}
             aria-label={`Slide ${title} left`}
-            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:border-zinc-700 hover:bg-zinc-800 hover:text-white transition-colors"
+            className="cp-btn-glass inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl text-zinc-200"
           >
             <ChevronLeft className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -167,7 +171,7 @@ export function CinemaCarouselShelf({
             type="button"
             onClick={() => slideByDirection(1)}
             aria-label={`Slide ${title} right`}
-            className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900/90 text-zinc-300 hover:border-zinc-700 hover:bg-zinc-800 hover:text-white transition-colors"
+            className="cp-btn-glass inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl text-zinc-200"
           >
             <ChevronRight className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -176,10 +180,10 @@ export function CinemaCarouselShelf({
             <button
               type="button"
               onClick={onViewAll}
-              className="inline-flex min-h-[36px] items-center gap-0.5 rounded-lg px-2 text-xs font-medium text-zinc-400 hover:text-white transition-colors whitespace-nowrap"
+              className="cp-btn-glass inline-flex min-h-[36px] items-center gap-1 rounded-xl px-3 text-xs font-semibold text-zinc-200 hover:text-white whitespace-nowrap"
             >
-              <span className="hidden sm:inline">View All</span>
-              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Explore</span>
+              <ChevronRight className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -192,7 +196,7 @@ export function CinemaCarouselShelf({
         {items.map((video) => (
           <div
             key={`${title}-${video.id}`}
-            className="w-[196px] sm:w-[calc(33.333%-11px)] lg:w-[calc(25%-12px)] shrink-0 snap-start"
+            className="w-[210px] sm:w-[calc(33.333%-11px)] lg:w-[calc(25%-12px)] shrink-0 snap-start"
           >
             <VideoCard
               video={video}
@@ -213,18 +217,20 @@ export function CinemaCarouselShelf({
             type="button"
             disabled={loadingMore}
             onClick={onLoadMore}
-            className="flex w-[196px] sm:w-[calc(33.333%-11px)] lg:w-[calc(25%-12px)] shrink-0 snap-start flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-zinc-800 bg-zinc-900/40 p-5 text-center text-zinc-300 hover:border-rose-500/60 hover:bg-zinc-900/80 hover:text-white transition-colors disabled:opacity-50"
+            className="flex w-[210px] sm:w-[calc(33.333%-11px)] lg:w-[calc(25%-12px)] shrink-0 snap-start flex-col items-center justify-center gap-2.5 rounded-2xl border border-dashed border-zinc-700/80 cp-card-surface p-5 text-center text-zinc-300 hover:border-rose-500/60 hover:text-white transition-all disabled:opacity-50"
           >
             {loadingMore ? (
               <>
                 <Loader2 className="h-6 w-6 animate-spin text-rose-500" aria-hidden="true" />
-                <span className="text-xs font-medium">Loading more...</span>
+                <span className="text-xs font-semibold">Loading more...</span>
               </>
             ) : (
               <>
-                <Plus className="h-6 w-6 text-rose-400" aria-hidden="true" />
-                <span className="text-xs font-semibold">Load More Videos</span>
-                <span className="text-[11px] text-zinc-500">Fetch next batch</span>
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl cp-btn-primary">
+                  <Plus className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <span className="text-xs font-bold">Load More Videos</span>
+                <span className="text-[11px] text-zinc-400">Fetch next batch</span>
               </>
             )}
           </button>

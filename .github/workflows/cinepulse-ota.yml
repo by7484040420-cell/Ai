@@ -8,6 +8,7 @@ on:
     paths-ignore:
       - '.github/workflows/cinepulse-ota.yml'
       - 'ota-dist/**'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -25,11 +26,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: 'npm'
 
       - name: Install dependencies & build web bundle
         run: |
-          npm ci
+          npm install --no-audit --no-fund
           npm run build
 
       - name: Generate ota-manifest.json inside dist
@@ -53,10 +53,10 @@ jobs:
               }
             }
             walk(distDir, "");
-            const runNum = Number(process.env.BUILD_NUM || 1) + 27;
+            const runNum = Number(process.env.BUILD_NUM || 1) + 29;
             const sha = String(process.env.SHORT_SHA || "").slice(0, 7);
             const manifest = {
-              version: "3.0." + (process.env.BUILD_NUM || "0"),
+              version: "3.1." + (process.env.BUILD_NUM || "0"),
               buildNumber: runNum,
               commitSha: sha,
               generatedAt: Date.now(),
@@ -96,7 +96,7 @@ jobs:
           node -e '
             const url = process.env.SERVER_URL.replace(/\/+$/, "") + "/api/github/webhook";
             const repo = process.env.REPO_NAME;
-            const buildNum = Number(process.env.BUILD_NUM || 1) + 27;
+            const buildNum = Number(process.env.BUILD_NUM || 1) + 29;
             fetch(url, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -105,9 +105,9 @@ jobs:
                 branch: "ota-dist",
                 commitSha: String(process.env.COMMIT_SHA || "").slice(0, 7),
                 buildNumber: buildNum,
-                version: "3.0." + (process.env.BUILD_NUM || "0"),
-                title: "New GitHub Update Ready",
-                notes: (process.env.COMMIT_MSG || "Updated features, UI, and live channels.").slice(0, 280),
+                version: "3.1." + (process.env.BUILD_NUM || "0"),
+                title: "New CinePulse Update Ready",
+                notes: (process.env.COMMIT_MSG || "Updated CinePulse UI, live channels, and features.").slice(0, 280),
                 otaManifestUrl: "https://raw.githubusercontent.com/" + repo + "/ota-dist/ota-manifest.json",
                 forceUpdate: true
               })

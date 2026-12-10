@@ -318,36 +318,47 @@ export function triggerNativeOtaUpdate(
   if (!bridge?.supportsOtaBundle?.() || !bridge.downloadAndApplyOta) {
     return Promise.resolve({ ok: false, message: 'Native OTA engine unavailable' });
   }
-  const manifestUrl = release.otaManifestUrl?.trim() || apiUrl('/api/ota/manifest');
-  return new Promise((resolve) => {
-    const win = window as unknown as {
-      __openframeOtaProgress?: (pct: number, status: string) => void;
-      __openframeOtaResult?: (ok: boolean, msg: string) => void;
-    };
-    const cleanup = () => {
-      delete win.__openframeOtaProgress;
-      delete win.__openframeOtaResult;
-    };
-    const timer = window.setTimeout(() => {
-      cleanup();
-      resolve({ ok: false, message: 'Update timed out. Check connection and try again.' });
-    }, 90000);
+  const primaryManifestUrl = release.otaManifestUrl?.trim() || apiUrl('/api/ota/manifest');
+  const cloudFallbackManifestUrl = apiUrl('/api/ota/manifest');
 
-    win.__openframeOtaProgress = (pct: number, status: string) => {
-      onProgress?.(pct, status);
-    };
-    win.__openframeOtaResult = (ok: boolean, msg: string) => {
-      window.clearTimeout(timer);
-      cleanup();
-      resolve({ ok, message: msg });
-    };
-    try {
-      bridge.downloadAndApplyOta?.(manifestUrl, release.buildNumber, release.version);
-    } catch (err) {
-      window.clearTimeout(timer);
-      cleanup();
-      resolve({ ok: false, message: err instanceof Error ? err.message : 'OTA failed' });
+  const runOnce = (manifestUrl: string): Promise<{ ok: boolean; message: string }> =>
+    new Promise((resolve) => {
+      const win = window as unknown as {
+        __openframeOtaProgress?: (pct: number, status: string) => void;
+        __openframeOtaResult?: (ok: boolean, msg: string) => void;
+      };
+      const cleanup = () => {
+        delete win.__openframeOtaProgress;
+        delete win.__openframeOtaResult;
+      };
+      const timer = window.setTimeout(() => {
+        cleanup();
+        resolve({ ok: false, message: 'Update timed out. Check connection and try again.' });
+      }, 90000);
+
+      win.__openframeOtaProgress = (pct: number, status: string) => {
+        onProgress?.(pct, status);
+      };
+      win.__openframeOtaResult = (ok: boolean, msg: string) => {
+        window.clearTimeout(timer);
+        cleanup();
+        resolve({ ok, message: msg });
+      };
+      try {
+        bridge.downloadAndApplyOta?.(manifestUrl, release.buildNumber, release.version);
+      } catch (err) {
+        window.clearTimeout(timer);
+        cleanup();
+        resolve({ ok: false, message: err instanceof Error ? err.message : 'OTA failed' });
+      }
+    });
+
+  return runOnce(primaryManifestUrl).then((res) => {
+    if (!res.ok && primaryManifestUrl !== cloudFallbackManifestUrl) {
+      onProgress?.(12, 'Switching to CinePulse Cloud update mirror...');
+      return runOnce(cloudFallbackManifestUrl);
     }
+    return res;
   });
 }
 
@@ -490,8 +501,8 @@ export function applyViewportMode(options: { desktopMode: boolean; isFullDisplay
   }
 }
 
-export const OPENFRAME_APP_VERSION = '3.0.0';
-export const OPENFRAME_BUILD_NUMBER = 28;
+export const OPENFRAME_APP_VERSION = '3.1.0';
+export const OPENFRAME_BUILD_NUMBER = 29;
 const SEEN_BUILD_STORAGE_KEY = 'openframe_seen_build_v1';
 
 export function getSeenAppBuild(): number {

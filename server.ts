@@ -5670,11 +5670,13 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
   const SHARED_STATE_PATH = resolveSharedStatePath();
 
   const DEFAULT_APP_RELEASE: SharedAppRelease = {
-    version: '3.0.0',
-    buildNumber: 28,
-    title: 'CinePulse Cinema Upgrade & Auto In-App Updates',
+    version: '3.1.0',
+    buildNumber: 29,
+    title: 'CinePulse Cinema UI Redesign & Auto-OTA',
     notes:
-      'New CinePulse branding & app icon, GitHub auto-sync, mandatory version lock, and instant in-app updates without reinstalling the APK.',
+      'Signature CinePulse studio buttons, upgraded Home spotlight stage, GitHub Actions build fix, and zero-reinstall updates.',
+    githubRepo: 'by7484040420-cell/Ai',
+    githubBranch: 'main',
     forceUpdate: true,
     updatedAt: Date.now(),
   };
@@ -5747,13 +5749,13 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
                       ? raw.appRelease.otaManifestUrl.slice(0, 500)
                       : undefined,
                   githubRepo:
-                    typeof raw.appRelease?.githubRepo === 'string'
+                    typeof raw.appRelease?.githubRepo === 'string' && raw.appRelease.githubRepo.trim()
                       ? raw.appRelease.githubRepo.slice(0, 120)
-                      : undefined,
+                      : DEFAULT_APP_RELEASE.githubRepo,
                   githubBranch:
-                    typeof raw.appRelease?.githubBranch === 'string'
+                    typeof raw.appRelease?.githubBranch === 'string' && raw.appRelease.githubBranch.trim()
                       ? raw.appRelease.githubBranch.slice(0, 60)
-                      : undefined,
+                      : DEFAULT_APP_RELEASE.githubBranch,
                   commitSha:
                     typeof raw.appRelease?.commitSha === 'string'
                       ? raw.appRelease.commitSha.slice(0, 40)
@@ -6314,9 +6316,7 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
       ...sharedState.appRelease,
       githubRepo: cleanedRepo || undefined,
       githubBranch: branch,
-      otaManifestUrl: cleanedRepo
-        ? `https://raw.githubusercontent.com/${cleanedRepo}/ota-dist/ota-manifest.json`
-        : undefined,
+      otaManifestUrl: cleanedRepo ? sharedState.appRelease.otaManifestUrl : undefined,
     };
     saveSharedState();
     const check = cleanedRepo

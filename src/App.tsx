@@ -409,6 +409,8 @@ export default function App() {
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
   const [activeSeekSec, setActiveSeekSec] = useState<number | undefined>(undefined);
   const [heroIndex, setHeroIndex] = useState(0);
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [heroPaused, setHeroPaused] = useState(false);
   const [dubTargetVideo, setDubTargetVideo] = useState<VideoItem | null>(null);
   const [partyTargetVideo, setPartyTargetVideo] = useState<VideoItem | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -1896,6 +1898,18 @@ export default function App() {
   }, [activeTab, activeVideoId]);
 
   useEffect(() => {
+    if (activeTab !== 'browse' || activeVideoId !== null || heroPaused) return;
+    const id = window.setInterval(() => {
+      setHeroIndex((prev) => prev + 1);
+    }, 7000);
+    return () => window.clearInterval(id);
+  }, [activeTab, activeVideoId, heroPaused]);
+
+  useEffect(() => {
+    setHeroImgFailed(false);
+  }, [heroIndex]);
+
+  useEffect(() => {
     if (activeTab !== 'browse' || explorerMode !== 'cricket') return;
     const id = window.setInterval(() => {
       void loadCricketMatchCenter();
@@ -2545,11 +2559,11 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#070709] text-zinc-100 pb-20 md:pb-12">
+    <div className="min-h-screen cp-cinema-canvas text-zinc-100 pb-20 md:pb-12">
       {/* Top Bar Contract: Zone 1 Brand wordmark — Zone 2 5 single-line nav links — Zone 3 1 primary action */}
-      <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-[#070709]/92 backdrop-blur-xl">
+      <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#060609]/90 backdrop-blur-xl">
         <div className="mx-auto flex h-14 md:h-16 max-w-7xl items-center justify-between gap-4 md:gap-8 px-4 md:px-8">
-          <div className="flex items-center gap-2 min-w-0 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0 shrink-0">
             {canStepBack && (
               <button
                 type="button"
@@ -2558,7 +2572,7 @@ export default function App() {
                 }}
                 aria-label="Go back one step"
                 title="Back"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900 text-white hover:border-rose-500 hover:bg-rose-600 transition-colors shrink-0"
+                className="cp-btn-glass inline-flex h-9 w-9 items-center justify-center rounded-xl text-white shrink-0"
               >
                 <ArrowLeft className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -2569,6 +2583,7 @@ export default function App() {
               onClick={() => {
                 setActiveTab('browse');
                 setCategoryFilter('All');
+                setSearchQuery('');
                 setActiveVideoId(null);
               }}
               className="inline-flex items-center gap-2.5 font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded"
@@ -2580,11 +2595,11 @@ export default function App() {
             </button>
           </div>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+          <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
             <button
               type="button"
               onClick={() => setActiveTab('browse')}
-              className={`whitespace-nowrap shrink-0 transition-colors ${
+              className={`whitespace-nowrap shrink-0 py-1 transition-colors ${
                 activeTab === 'browse'
                   ? 'text-white underline underline-offset-8 decoration-rose-500 decoration-2'
                   : 'text-zinc-400 hover:text-zinc-100'
@@ -2595,7 +2610,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('reels')}
-              className={`whitespace-nowrap shrink-0 transition-colors ${
+              className={`whitespace-nowrap shrink-0 py-1 transition-colors ${
                 activeTab === 'reels'
                   ? 'text-white underline underline-offset-8 decoration-rose-500 decoration-2'
                   : 'text-zinc-400 hover:text-zinc-100'
@@ -2606,7 +2621,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('social')}
-              className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 py-1 transition-colors ${
                 activeTab === 'social'
                   ? 'text-white underline underline-offset-8 decoration-rose-500 decoration-2'
                   : 'text-zinc-400 hover:text-zinc-100'
@@ -2614,7 +2629,7 @@ export default function App() {
             >
               <span>Chat &amp; Call</span>
               {social.totalUnreadSms > 0 && (
-                <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                <span className="font-mono-tabular rounded-md bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
                   {social.totalUnreadSms}
                 </span>
               )}
@@ -2622,7 +2637,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('party')}
-              className={`whitespace-nowrap shrink-0 transition-colors ${
+              className={`whitespace-nowrap shrink-0 py-1 transition-colors ${
                 activeTab === 'party'
                   ? 'text-white underline underline-offset-8 decoration-rose-500 decoration-2'
                   : 'text-zinc-400 hover:text-zinc-100'
@@ -2633,7 +2648,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('library')}
-              className={`whitespace-nowrap shrink-0 transition-colors ${
+              className={`whitespace-nowrap shrink-0 py-1 transition-colors ${
                 activeTab === 'library'
                   ? 'text-white underline underline-offset-8 decoration-rose-500 decoration-2'
                   : 'text-zinc-400 hover:text-zinc-100'
@@ -2646,7 +2661,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setAddModalOpen(true)}
-            className="inline-flex min-h-[38px] md:min-h-[40px] items-center gap-2 rounded-lg bg-rose-600 px-3.5 md:px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 transition-colors whitespace-nowrap shrink-0"
+            className="cp-btn-primary inline-flex min-h-[38px] md:min-h-[40px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
             <span>Add Stream</span>
@@ -2687,7 +2702,7 @@ export default function App() {
                   href={latestRelease.apkUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-950/60 px-3.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-900/70"
+                  className="cp-btn-emerald inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold"
                 >
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Download APK</span>
@@ -2697,7 +2712,7 @@ export default function App() {
                 type="button"
                 disabled={otaUpdating}
                 onClick={() => void handleApplyAppUpdate()}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-60"
+                className="cp-btn-primary inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-4 text-xs font-semibold disabled:opacity-60"
               >
                 <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{otaUpdating ? `Updating ${otaProgressPct}%` : 'Update Now'}</span>
@@ -3019,32 +3034,36 @@ export default function App() {
               />
             )}
 
-            {/* Spotlight Showcase Hero with 3-Channel Queue Switcher */}
+            {/* Redesigned 12-Column Editorial Cinema Stage + Tonight's Lineup Switcher */}
             {!activeVideo && activeTab === 'browse' && heroVideo && (
               <section
                 aria-label="Featured spotlight"
-                className="relative overflow-hidden rounded-3xl border border-zinc-800/85 bg-zinc-950 shadow-[0_24px_80px_-24px_rgba(225,29,72,0.28)]"
+                onMouseEnter={() => setHeroPaused(true)}
+                onMouseLeave={() => setHeroPaused(false)}
+                className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-stretch"
               >
-                <div className="relative aspect-[16/10] sm:aspect-[16/7] w-full">
-                  {heroVideo.posterUrl ? (
+                {/* Primary Hero Cinema Frame */}
+                <div className="lg:col-span-8 relative overflow-hidden rounded-3xl border border-white/[0.1] bg-zinc-950 shadow-[0_28px_80px_-26px_rgba(225,29,72,0.34)] min-h-[320px] sm:min-h-[400px]">
+                  {heroVideo.posterUrl && !heroImgFailed ? (
                     <img
                       src={optimizePosterUrl(heroVideo.posterUrl, effectiveDataSaver)}
                       alt={sanitizeDisplayTitle(heroVideo.title)}
                       loading="eager"
                       decoding="async"
                       referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover"
+                      onError={() => setHeroImgFailed(true)}
+                      className="absolute inset-0 h-full w-full object-cover transition-transform duration-700"
                     />
                   ) : (
                     <div
-                      className={`h-full w-full bg-gradient-to-br ${heroVideo.fallbackGradient}`}
+                      className={`absolute inset-0 h-full w-full bg-gradient-to-br ${heroVideo.fallbackGradient}`}
                     />
                   )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#070709] via-[#070709]/60 to-transparent" />
-                  <div className="absolute inset-0 bg-gradient-to-r from-[#070709]/95 via-[#070709]/45 to-transparent" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#060609] via-[#060609]/60 to-black/15" />
+                  <div className="absolute inset-0 bg-gradient-to-r from-[#060609]/95 via-[#060609]/50 to-transparent" />
 
-                  <div className="absolute inset-x-0 bottom-0 flex flex-col lg:flex-row lg:items-end justify-between gap-6 p-5 sm:p-8 md:p-10">
-                    <div className="max-w-2xl space-y-3">
+                  <div className="relative z-10 flex h-full flex-col justify-end p-5 sm:p-8 md:p-9">
+                    <div className="max-w-xl space-y-3">
                       <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-300">
                         {isLiveStreamItem(heroVideo.duration, heroVideo.category) && (
                           <>
@@ -3058,7 +3077,7 @@ export default function App() {
                             <span aria-hidden="true">·</span>
                           </>
                         )}
-                        <span>{heroVideo.category}</span>
+                        <span className="font-medium text-zinc-200">{heroVideo.category}</span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono-tabular">{heroVideo.year}</span>
                         {heroVideo.rating && (
@@ -3077,19 +3096,19 @@ export default function App() {
                         </span>
                       </div>
 
-                      <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-white leading-tight [text-wrap:balance]">
+                      <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-white leading-[1.12] [text-wrap:balance]">
                         {sanitizeDisplayTitle(heroVideo.title)}
                       </h1>
 
-                      <p className="text-sm text-zinc-300 line-clamp-2 max-w-xl leading-relaxed">
+                      <p className="text-xs sm:text-sm text-zinc-300/95 line-clamp-2 leading-relaxed">
                         {heroVideo.description}
                       </p>
 
-                      <div className="flex flex-wrap items-center gap-3 pt-1">
+                      <div className="flex flex-wrap items-center gap-2.5 pt-2">
                         <button
                           type="button"
                           onClick={() => handleSelectVideo(heroVideo)}
-                          className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-rose-500 transition-colors whitespace-nowrap shrink-0"
+                          className="cp-btn-primary inline-flex min-h-[46px] items-center gap-2 rounded-2xl px-6 py-2.5 text-sm font-semibold whitespace-nowrap shrink-0"
                         >
                           <Eye className="h-4 w-4" aria-hidden="true" />
                           <span>
@@ -3102,7 +3121,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => handleStartWatchParty(heroVideo)}
-                          className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/45 px-4 py-2.5 text-sm font-medium text-emerald-200 hover:bg-emerald-950/70 transition-colors whitespace-nowrap shrink-0"
+                          className="cp-btn-emerald inline-flex min-h-[46px] items-center gap-2 rounded-2xl px-4.5 py-2.5 text-sm font-semibold whitespace-nowrap shrink-0"
                         >
                           <Users className="h-4 w-4" aria-hidden="true" />
                           <span>Watch Party</span>
@@ -3111,7 +3130,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => handleToggleSave(heroVideo.id)}
-                          className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900/80 px-4 py-2.5 text-sm font-medium text-zinc-100 hover:bg-zinc-800 transition-colors whitespace-nowrap shrink-0"
+                          className="cp-btn-glass inline-flex min-h-[46px] items-center gap-2 rounded-2xl px-4.5 py-2.5 text-sm font-semibold whitespace-nowrap shrink-0"
                         >
                           <Bookmark
                             className={`h-4 w-4 ${
@@ -3123,56 +3142,88 @@ export default function App() {
                         </button>
                       </div>
                     </div>
-
-                    {/* Up Next / Spotlight Selector Rail */}
-                    {heroSpotlights.length > 1 && (
-                      <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar pb-1 lg:pb-0">
-                        {heroSpotlights.map((spot, idx) => {
-                          const isSelected = heroIndex % heroSpotlights.length === idx;
-                          return (
-                            <button
-                              key={`hero-spot-${spot.id}`}
-                              type="button"
-                              onClick={() => setHeroIndex(idx)}
-                              className={`group/spot relative w-36 sm:w-40 shrink-0 overflow-hidden rounded-xl border text-left transition-colors ${
-                                isSelected
-                                  ? 'border-rose-500 bg-zinc-900'
-                                  : 'border-zinc-800 bg-zinc-950/80 opacity-75 hover:opacity-100'
-                              }`}
-                            >
-                              <div className="aspect-video w-full overflow-hidden">
-                                {spot.posterUrl && (
-                                  <img
-                                    src={optimizePosterUrl(spot.posterUrl, effectiveDataSaver)}
-                                    alt={sanitizeDisplayTitle(spot.title)}
-                                    referrerPolicy="no-referrer"
-                                    className="h-full w-full object-cover"
-                                  />
-                                )}
-                              </div>
-                              <div className="px-2.5 py-2 bg-zinc-950/90">
-                                <p className="text-[10px] font-medium text-zinc-400 truncate">
-                                  {spot.category}
-                                </p>
-                                <p className="text-xs font-semibold text-zinc-100 truncate">
-                                  {sanitizeDisplayTitle(spot.title)}
-                                </p>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
                   </div>
                 </div>
+
+                {/* Right Lineup Switcher Rail (Zero Collision on Artwork) */}
+                {heroSpotlights.length > 1 && (
+                  <aside className="lg:col-span-4 flex flex-col justify-between rounded-3xl border border-white/[0.08] cp-card-surface p-3.5 sm:p-4">
+                    <div className="flex items-center justify-between px-1 pb-2.5">
+                      <div className="flex items-center gap-2">
+                        <span className="h-4 w-1 rounded-full bg-rose-500" aria-hidden="true" />
+                        <h2 className="font-display text-sm font-bold tracking-tight text-white">
+                          Tonight&apos;s Spotlight
+                        </h2>
+                      </div>
+                      <span className="font-mono-tabular text-[11px] text-zinc-400">
+                        {(heroIndex % heroSpotlights.length) + 1}/{heroSpotlights.length}
+                      </span>
+                    </div>
+
+                    <div className="flex lg:flex-col gap-2.5 overflow-x-auto lg:overflow-visible no-scrollbar">
+                      {heroSpotlights.map((spot, idx) => {
+                        const isSelected = heroIndex % heroSpotlights.length === idx;
+                        const spotLive = isLiveStreamItem(spot.duration, spot.category);
+                        return (
+                          <button
+                            key={`hero-spot-${spot.id}`}
+                            type="button"
+                            onClick={() => setHeroIndex(idx)}
+                            className={`group/spot flex items-center gap-3 w-64 sm:w-72 lg:w-full shrink-0 rounded-2xl border p-2 text-left transition-all ${
+                              isSelected
+                                ? 'border-rose-500/80 bg-gradient-to-r from-rose-950/60 to-zinc-900/95 shadow-[0_8px_22px_-10px_rgba(225,29,72,0.5)]'
+                                : 'border-white/[0.06] bg-zinc-950/60 hover:border-white/20 hover:bg-zinc-900/80'
+                            }`}
+                          >
+                            <div className="relative h-14 w-24 shrink-0 overflow-hidden rounded-xl bg-zinc-900">
+                              {spot.posterUrl ? (
+                                <img
+                                  src={optimizePosterUrl(spot.posterUrl, effectiveDataSaver)}
+                                  alt={sanitizeDisplayTitle(spot.title)}
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-full object-cover transition-transform duration-300 group-hover/spot:scale-105"
+                                />
+                              ) : (
+                                <div
+                                  className={`h-full w-full bg-gradient-to-br ${spot.fallbackGradient}`}
+                                />
+                              )}
+                            </div>
+
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex items-center gap-1.5 text-[11px]">
+                                <span
+                                  className={`font-semibold truncate ${
+                                    isSelected ? 'text-rose-300' : 'text-zinc-400'
+                                  }`}
+                                >
+                                  {spot.category}
+                                </span>
+                                <span aria-hidden="true" className="text-zinc-600">
+                                  ·
+                                </span>
+                                <span className="font-mono-tabular text-zinc-500">
+                                  {spotLive ? '24x7' : spot.duration}
+                                </span>
+                              </div>
+                              <p className="text-xs sm:text-[13px] font-semibold text-white line-clamp-2 leading-snug">
+                                {sanitizeDisplayTitle(spot.title)}
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </aside>
+                )}
               </section>
             )}
 
-            {/* Category Dock + Workspace Search & Network Utility Bar */}
-            <section aria-label="Categories and search" className="space-y-4">
+            {/* Category Dock + Workspace Search & Quick Utility Bar */}
+            <section aria-label="Categories and search" className="space-y-3.5">
               {activeTab === 'browse' && (
                 <div
-                  className="flex items-center gap-2.5 overflow-x-auto no-scrollbar pb-1"
+                  className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1"
                   role="tablist"
                   aria-label="Browse categories"
                 >
@@ -3186,55 +3237,62 @@ export default function App() {
                         role="tab"
                         aria-selected={isSelected}
                         onClick={() => handleSelectCategoryDock(cat.id, cat.explorer)}
-                        className={`flex min-h-[48px] items-center gap-2.5 rounded-xl border px-3.5 py-2 text-left transition-colors whitespace-nowrap shrink-0 ${
+                        className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
                           isSelected
-                            ? 'border-rose-500 bg-rose-600/15 text-white'
-                            : 'border-zinc-800/90 bg-zinc-900/70 text-zinc-300 hover:border-zinc-700 hover:text-white'
+                            ? 'cp-btn-primary'
+                            : 'cp-btn-glass text-zinc-300'
                         }`}
                       >
                         <Icon
-                          className={`h-4 w-4 shrink-0 ${
-                            isSelected ? 'text-rose-400' : 'text-zinc-400'
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            isSelected ? 'text-white' : 'text-rose-400'
                           }`}
                           aria-hidden="true"
                         />
-                        <div className="leading-tight">
-                          <span className="block text-xs font-semibold">{cat.label}</span>
-                          <span className="block text-[10px] text-zinc-400">{cat.sub}</span>
-                        </div>
+                        <span>{cat.label}</span>
                       </button>
                     );
                   })}
                 </div>
               )}
 
-              <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+              <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between rounded-2xl border border-white/[0.07] cp-card-surface p-2.5 sm:p-3">
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
                     void handleOnlineCatalogSearch(searchQuery);
                   }}
-                  className="flex flex-1 max-w-xl items-center gap-2"
+                  className="flex flex-1 items-center gap-2"
                 >
                   <div className="relative flex-1">
                     <Search
-                      className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500"
+                      className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400"
                       aria-hidden="true"
                     />
                     <input
                       type="search"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search any movie, web series, serial, match, or song..."
+                      placeholder="Search any movie, Bigg Boss, cricket, study class, or song..."
                       aria-label="Search streams"
-                      className="w-full min-h-[44px] rounded-xl border border-zinc-800 bg-zinc-900/80 pl-10 pr-4 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+                      className="w-full min-h-[44px] rounded-xl border border-white/[0.08] bg-zinc-950/80 pl-10 pr-4 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
                     />
                   </div>
+                  {searchQuery.trim().length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear search"
+                      className="cp-btn-glass inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-zinc-300"
+                    >
+                      <X className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  )}
                   {searchQuery.trim().length >= 2 && (
                     <button
                       type="submit"
                       disabled={onlineSearchLoading}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50 whitespace-nowrap shrink-0"
+                      className="cp-btn-primary inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-4 text-xs font-semibold disabled:opacity-50 whitespace-nowrap shrink-0"
                     >
                       {onlineSearchLoading ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -3251,24 +3309,24 @@ export default function App() {
                     type="button"
                     onClick={() => setDesktopMode((v) => !v)}
                     title="Switch between Laptop Widescreen Desktop View and Mobile Touch View"
-                    className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 ${
                       desktopMode
-                        ? 'border-rose-500/50 bg-rose-950/45 text-rose-200'
-                        : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                        ? 'cp-btn-primary'
+                        : 'cp-btn-glass text-zinc-300'
                     }`}
                   >
                     <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{desktopMode ? 'Laptop View ON' : 'Mobile View'}</span>
+                    <span>{desktopMode ? 'Laptop View' : 'Mobile View'}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={cycleDataSaverMode}
                     title="Toggle Low-Data / Slow Network Mode"
-                    className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 ${
                       effectiveDataSaver
-                        ? 'border-emerald-500/50 bg-emerald-950/50 text-emerald-300'
-                        : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                        ? 'cp-btn-emerald'
+                        : 'cp-btn-glass text-zinc-300'
                     }`}
                   >
                     <Zap className="h-3.5 w-3.5" aria-hidden="true" />
@@ -3288,7 +3346,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setFeedModalOpen(true)}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white transition-colors whitespace-nowrap shrink-0"
+                    className="cp-btn-glass inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-zinc-200 whitespace-nowrap shrink-0"
                   >
                     <span>Import Feed</span>
                   </button>
@@ -3296,19 +3354,19 @@ export default function App() {
               </div>
 
               {!showHotstarShelves && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800/90 bg-zinc-900/60 px-3.5 py-2.5 text-xs text-zinc-400">
-                  <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/[0.08] cp-card-surface px-4 py-3 text-xs text-zinc-400">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     {categoryFilter !== 'All' && !isWatchlistView && (
                       <button
                         type="button"
                         onClick={() => setCategoryFilter('All')}
-                        className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 text-[11px] font-medium text-zinc-200 hover:border-rose-500 hover:text-white"
+                        className="cp-btn-glass inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-zinc-100"
                       >
-                        <ArrowLeft className="h-3 w-3" aria-hidden="true" />
+                        <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>All Categories</span>
                       </button>
                     )}
-                    <h2 className="font-display text-sm sm:text-base font-semibold text-zinc-100">
+                    <h2 className="font-display text-sm sm:text-base font-bold text-white">
                       {isWatchlistView ? 'Saved Watchlist' : `${categoryFilter} Category`}
                     </h2>
                   </div>
@@ -3448,22 +3506,32 @@ export default function App() {
               </section>
             )}
 
-            {/* Unified Live Broadcast & On-Demand Explorer (Zero Third-Party Branding) */}
+            {/* Unified Live Broadcast & On-Demand Explorer */}
             {activeTab === 'browse' && (
               <section
                 ref={explorerSectionRef}
                 aria-label="Live Cricket, News, Movies and Music Explorer"
-                className="rounded-2xl border border-zinc-800/90 bg-zinc-900/50 p-4 sm:p-6 space-y-5"
+                className="rounded-3xl border border-white/[0.08] cp-card-surface p-4 sm:p-6 space-y-5"
               >
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-4">
-                  <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-col gap-3 border-b border-white/[0.07] pb-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <span className="h-5 w-1 rounded-full bg-gradient-to-b from-rose-500 to-amber-500" aria-hidden="true" />
+                      <h2 className="font-display text-base sm:text-lg font-bold text-white">
+                        Broadcast &amp; On-Demand Studio
+                      </h2>
+                    </div>
+                    <span className="text-[11px] text-zinc-400">
+                      {effectiveDataSaver ? 'Kam Net Mode active' : 'Direct Clean Player'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                     <button
                       type="button"
                       onClick={() => setExplorerMode('cricket')}
-                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        explorerMode === 'cricket'
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-zinc-950 border border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                        explorerMode === 'cricket' ? 'cp-btn-primary' : 'cp-btn-glass text-zinc-300'
                       }`}
                     >
                       <Trophy className="h-4 w-4" aria-hidden="true" />
@@ -3476,10 +3544,8 @@ export default function App() {
                         setExplorerMode('news');
                         if (newsStreams.length === 0) void loadLiveHub(newsSection, '', 1, false);
                       }}
-                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        explorerMode === 'news'
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-zinc-950 border border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                        explorerMode === 'news' ? 'cp-btn-primary' : 'cp-btn-glass text-zinc-300'
                       }`}
                     >
                       <Radio className="h-4 w-4" aria-hidden="true" />
@@ -3492,10 +3558,8 @@ export default function App() {
                         setExplorerMode('tvshows');
                         if (tvShowStreams.length === 0) void loadTvShows(tvShowCat, '', 1, false);
                       }}
-                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        explorerMode === 'tvshows'
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-zinc-950 border border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                        explorerMode === 'tvshows' ? 'cp-btn-primary' : 'cp-btn-glass text-zinc-300'
                       }`}
                     >
                       <Tv className="h-4 w-4" aria-hidden="true" />
@@ -3508,10 +3572,8 @@ export default function App() {
                         setExplorerMode('study');
                         if (studyStreams.length === 0) void loadStudyStreams(studyCat, '', 1, false);
                       }}
-                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        explorerMode === 'study'
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-zinc-950 border border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                        explorerMode === 'study' ? 'cp-btn-primary' : 'cp-btn-glass text-zinc-300'
                       }`}
                     >
                       <GraduationCap className="h-4 w-4" aria-hidden="true" />
@@ -3524,10 +3586,8 @@ export default function App() {
                         setExplorerMode('youtube');
                         if (youtubeAllStreams.length === 0) void loadYoutubeAll(ytAllCat, '', 1, false);
                       }}
-                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        explorerMode === 'youtube'
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-zinc-950 border border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                        explorerMode === 'youtube' ? 'cp-btn-primary' : 'cp-btn-glass text-zinc-300'
                       }`}
                     >
                       <PlaySquare className="h-4 w-4" aria-hidden="true" />
@@ -3540,10 +3600,8 @@ export default function App() {
                         setExplorerMode('worldtv');
                         if (worldTvStreams.length === 0) void loadWorldTv(worldTvCat, '', 1, false);
                       }}
-                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        explorerMode === 'worldtv'
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-zinc-950 border border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                        explorerMode === 'worldtv' ? 'cp-btn-primary' : 'cp-btn-glass text-zinc-300'
                       }`}
                     >
                       <Globe className="h-4 w-4" aria-hidden="true" />
@@ -3553,10 +3611,8 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setExplorerMode('movies')}
-                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        explorerMode === 'movies'
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-zinc-950 border border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                        explorerMode === 'movies' ? 'cp-btn-primary' : 'cp-btn-glass text-zinc-300'
                       }`}
                     >
                       <Film className="h-4 w-4" aria-hidden="true" />
@@ -3566,10 +3622,8 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setExplorerMode('songs')}
-                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        explorerMode === 'songs'
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-zinc-950 border border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                        explorerMode === 'songs' ? 'cp-btn-primary' : 'cp-btn-glass text-zinc-300'
                       }`}
                     >
                       <Music className="h-4 w-4" aria-hidden="true" />
@@ -3582,10 +3636,8 @@ export default function App() {
                         setExplorerMode('freemovies');
                         if (dmMovies.length === 0) void loadFreeMovies('hindi', '', 1, false);
                       }}
-                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        explorerMode === 'freemovies'
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-zinc-950 border border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                        explorerMode === 'freemovies' ? 'cp-btn-primary' : 'cp-btn-glass text-zinc-300'
                       }`}
                     >
                       <Tv className="h-4 w-4" aria-hidden="true" />
@@ -3598,10 +3650,8 @@ export default function App() {
                         setExplorerMode('peertube');
                         if (peertubeVideos.length === 0) void loadPeerTubeVideos('all', '', 1, false);
                       }}
-                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        explorerMode === 'peertube'
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-zinc-950 border border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                        explorerMode === 'peertube' ? 'cp-btn-primary' : 'cp-btn-glass text-zinc-300'
                       }`}
                     >
                       <Clapperboard className="h-4 w-4" aria-hidden="true" />
@@ -3614,10 +3664,8 @@ export default function App() {
                         setExplorerMode('archive');
                         if (iaMovies.length === 0) void loadArchiveMovies('', 1, false, iaCollection);
                       }}
-                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                        explorerMode === 'archive'
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-zinc-950 border border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                      className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                        explorerMode === 'archive' ? 'cp-btn-primary' : 'cp-btn-glass text-zinc-300'
                       }`}
                     >
                       <Globe className="h-4 w-4" aria-hidden="true" />
@@ -3628,12 +3676,6 @@ export default function App() {
                       </span>
                     </button>
                   </div>
-
-                  <p className="text-[11px] text-zinc-400">
-                    {effectiveDataSaver
-                      ? 'Kam Net Mode active · Low-data playback'
-                      : 'Ad-free clean player · Zero external channel logos'}
-                  </p>
                 </div>
 
                 {/* EXPLORER 1: LIVE CRICKET & CRICKET NEWS */}
@@ -5231,41 +5273,50 @@ export default function App() {
       {/* Mobile Thumb Navigation Bar (5 Tabs) */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed bottom-0 left-0 right-0 z-40 grid h-14 grid-cols-5 border-t border-zinc-800 bg-[#070709]/95 backdrop-blur-md md:hidden"
+        className="fixed bottom-0 left-0 right-0 z-40 grid h-15 grid-cols-5 border-t border-white/[0.08] bg-[#060609]/92 backdrop-blur-xl md:hidden"
       >
         <button
           type="button"
           onClick={() => setActiveTab('browse')}
-          className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] ${
-            activeTab === 'browse' ? 'text-rose-500' : 'text-zinc-400'
+          className={`relative flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors ${
+            activeTab === 'browse' ? 'text-rose-400' : 'text-zinc-400'
           }`}
         >
-          <Home className="h-4 w-4" aria-hidden="true" />
-          <span className="text-[10px] font-medium">Discover</span>
+          {activeTab === 'browse' && (
+            <span className="absolute top-0 h-0.5 w-8 rounded-full bg-rose-500" aria-hidden="true" />
+          )}
+          <Home className="h-4.5 w-4.5" aria-hidden="true" />
+          <span className="text-[10px] font-semibold">Discover</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('reels')}
-          className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] ${
-            activeTab === 'reels' ? 'text-rose-500' : 'text-zinc-400'
+          className={`relative flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors ${
+            activeTab === 'reels' ? 'text-rose-400' : 'text-zinc-400'
           }`}
         >
-          <Clapperboard className="h-4 w-4" aria-hidden="true" />
-          <span className="text-[10px] font-medium">Reels</span>
+          {activeTab === 'reels' && (
+            <span className="absolute top-0 h-0.5 w-8 rounded-full bg-rose-500" aria-hidden="true" />
+          )}
+          <Clapperboard className="h-4.5 w-4.5" aria-hidden="true" />
+          <span className="text-[10px] font-semibold">Reels</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('social')}
-          className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] ${
-            activeTab === 'social' ? 'text-rose-500' : 'text-zinc-400'
+          className={`relative flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors ${
+            activeTab === 'social' ? 'text-rose-400' : 'text-zinc-400'
           }`}
         >
-          <MessageCircle className="h-4 w-4" aria-hidden="true" />
-          <span className="text-[10px] font-medium">Chat</span>
+          {activeTab === 'social' && (
+            <span className="absolute top-0 h-0.5 w-8 rounded-full bg-rose-500" aria-hidden="true" />
+          )}
+          <MessageCircle className="h-4.5 w-4.5" aria-hidden="true" />
+          <span className="text-[10px] font-semibold">Chat</span>
           {social.totalUnreadSms > 0 && (
-            <span className="absolute right-3 top-1 rounded-full bg-rose-600 px-1 text-[9px] font-bold leading-tight text-white">
+            <span className="font-mono-tabular absolute right-3 top-1.5 rounded-md bg-rose-600 px-1 text-[9px] font-bold leading-tight text-white">
               {social.totalUnreadSms}
             </span>
           )}
@@ -5274,23 +5325,29 @@ export default function App() {
         <button
           type="button"
           onClick={() => setActiveTab('party')}
-          className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] ${
-            activeTab === 'party' ? 'text-rose-500' : 'text-zinc-400'
+          className={`relative flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors ${
+            activeTab === 'party' ? 'text-rose-400' : 'text-zinc-400'
           }`}
         >
-          <Users className="h-4 w-4" aria-hidden="true" />
-          <span className="text-[10px] font-medium">Party</span>
+          {activeTab === 'party' && (
+            <span className="absolute top-0 h-0.5 w-8 rounded-full bg-rose-500" aria-hidden="true" />
+          )}
+          <Users className="h-4.5 w-4.5" aria-hidden="true" />
+          <span className="text-[10px] font-semibold">Party</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('library')}
-          className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] ${
-            activeTab === 'library' ? 'text-rose-500' : 'text-zinc-400'
+          className={`relative flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors ${
+            activeTab === 'library' ? 'text-rose-400' : 'text-zinc-400'
           }`}
         >
-          <Bookmark className="h-4 w-4" aria-hidden="true" />
-          <span className="text-[10px] font-medium">Library</span>
+          {activeTab === 'library' && (
+            <span className="absolute top-0 h-0.5 w-8 rounded-full bg-rose-500" aria-hidden="true" />
+          )}
+          <Bookmark className="h-4.5 w-4.5" aria-hidden="true" />
+          <span className="text-[10px] font-semibold">Library</span>
         </button>
       </nav>
 
@@ -5385,7 +5442,7 @@ export default function App() {
                   type="button"
                   disabled={otaUpdating}
                   onClick={() => void handleApplyAppUpdate()}
-                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-rose-600 px-6 py-3 text-sm font-semibold text-white shadow-lg shadow-rose-600/30 hover:bg-rose-500 disabled:opacity-60 transition-colors"
+                  className="cp-btn-primary inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl px-6 py-3 text-sm font-semibold disabled:opacity-60"
                 >
                   {otaUpdating ? (
                     <Loader2 className="h-4.5 w-4.5 animate-spin" aria-hidden="true" />

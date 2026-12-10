@@ -152,7 +152,9 @@ export function AdminPanel({
   const [relForceUpdate, setRelForceUpdate] = useState(true);
   const [relSubmitting, setRelSubmitting] = useState(false);
   const [relFeedback, setRelFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-  const [githubRepoInput, setGithubRepoInput] = useState(currentRelease?.githubRepo || '');
+  const [githubRepoInput, setGithubRepoInput] = useState(
+    currentRelease?.githubRepo || 'by7484040420-cell/Ai'
+  );
   const [githubBranchInput, setGithubBranchInput] = useState(
     currentRelease?.githubBranch || 'main'
   );
@@ -1290,7 +1292,7 @@ export function AdminPanel({
               <button
                 type="submit"
                 disabled={githubSyncing}
-                className="sm:col-span-2 min-h-[40px] rounded-xl bg-zinc-800 px-3 text-xs font-semibold text-white hover:bg-zinc-700 disabled:opacity-50 whitespace-nowrap"
+                className="sm:col-span-2 min-h-[40px] rounded-xl cp-btn-glass px-3 text-xs font-semibold text-white disabled:opacity-50 whitespace-nowrap"
               >
                 Save Repo
               </button>
@@ -1298,7 +1300,7 @@ export function AdminPanel({
                 type="button"
                 disabled={githubSyncing}
                 onClick={() => void handleSyncGithubNow(true)}
-                className="sm:col-span-2 min-h-[40px] rounded-xl bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50 whitespace-nowrap"
+                className="sm:col-span-2 min-h-[40px] rounded-xl cp-btn-emerald px-3 text-xs font-semibold disabled:opacity-50 whitespace-nowrap"
               >
                 {githubSyncing ? 'Syncing...' : 'Sync GitHub'}
               </button>
