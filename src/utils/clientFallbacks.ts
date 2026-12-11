@@ -123,8 +123,14 @@ export async function fetchClientPeerTubeVideos(
         account?: { host?: string };
       }>;
     };
+    const seenUuids = new Set<string>();
     return (data.data ?? [])
-      .filter((v) => v.uuid && v.name && v.embedPath && v.account?.host)
+      .filter((v) => {
+        if (!v.uuid || !v.name || !v.embedPath || !v.account?.host) return false;
+        if (seenUuids.has(v.uuid)) return false;
+        seenUuids.add(v.uuid);
+        return true;
+      })
       .map((v) => {
         const host = v.account!.host!;
         const uuid = v.uuid!;

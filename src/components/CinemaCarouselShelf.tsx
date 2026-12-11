@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, ChevronLeft, ChevronRight, Loader2, Plus } from 'lucide-react';
 import type { VideoItem } from '../types/video.ts';
 import { VideoCard } from './VideoCard.tsx';
@@ -116,7 +116,19 @@ export function CinemaCarouselShelf({
     rail.scrollBy({ left: direction * step, behavior: 'smooth' });
   };
 
-  if (items.length === 0) return null;
+  const uniqueItems = useMemo(() => {
+    const seen = new Set<string>();
+    const out: VideoItem[] = [];
+    for (const item of items) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        out.push(item);
+      }
+    }
+    return out;
+  }, [items]);
+
+  if (uniqueItems.length === 0) return null;
 
   const cardWidthClass =
     variant === 'poster'
@@ -180,7 +192,7 @@ export function CinemaCarouselShelf({
         ref={railRef}
         className="flex gap-3 sm:gap-4 overflow-x-auto pb-1.5 snap-x snap-proximity no-scrollbar"
       >
-        {items.map((video) => (
+        {uniqueItems.map((video) => (
           <div key={`${title}-${video.id}`} className={`${cardWidthClass} shrink-0 snap-start`}>
             <VideoCard
               video={video}

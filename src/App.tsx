@@ -930,11 +930,17 @@ export default function App() {
   // OpenTube / PeerTube Federated Platform state (Ad-Free Iframe + Direct HLS/MP4)
   const [peertubeCat, setPeertubeCat] = useState<PeerTubeCat>('all');
   const [peertubeSearch, setPeertubeSearch] = useState('');
-  const [peertubeVideos, setPeertubeVideos] = useState<VideoItem[]>(
-    () =>
+  const [peertubeVideos, setPeertubeVideos] = useState<VideoItem[]>(() => {
+    const raw =
       readApiCache<VideoItem[]>('pt-videos-v2:all:') ??
-      STARTER_CATALOG.filter((v) => v.id.startsWith('pt-') || v.servers.some((s) => s.kind === 'video'))
-  );
+      STARTER_CATALOG.filter((v) => v.id.startsWith('pt-') || v.servers.some((s) => s.kind === 'video'));
+    const seen = new Set<string>();
+    return raw.filter((item) => {
+      if (seen.has(item.id)) return false;
+      seen.add(item.id);
+      return true;
+    });
+  });
   const [peertubePage, setPeertubePage] = useState(1);
   const [peertubeHasMore, setPeertubeHasMore] = useState(true);
   const [peertubeLoading, setPeertubeLoading] = useState(false);
@@ -1114,7 +1120,7 @@ export default function App() {
     if (fetched.length > 0) {
       if (isNews) {
         setNewsStreams((prev) => {
-          const next = append ? mergeUniqueItems(prev, fetched) : fetched;
+          const next = mergeUniqueItems(append ? prev : [], fetched);
           writeApiCache(cacheKey, next.slice(0, 48));
           return next;
         });
@@ -1122,7 +1128,7 @@ export default function App() {
         setNewsHasMore(hasMore);
       } else {
         setCricketStreams((prev) => {
-          const next = append ? mergeUniqueItems(prev, fetched) : fetched;
+          const next = mergeUniqueItems(append ? prev : [], fetched);
           writeApiCache(cacheKey, next.slice(0, 48));
           return next;
         });
@@ -1232,7 +1238,7 @@ export default function App() {
 
     if (fetched.length > 0) {
       setTvShowStreams((prev) => {
-        const next = append ? mergeUniqueItems(prev, fetched) : fetched;
+        const next = mergeUniqueItems(append ? prev : [], fetched);
         writeApiCache(cacheKey, next.slice(0, 60));
         return next;
       });
@@ -1288,7 +1294,7 @@ export default function App() {
 
     if (fetched.length > 0) {
       setWorldTvStreams((prev) => {
-        const next = append ? mergeUniqueItems(prev, fetched) : fetched;
+        const next = mergeUniqueItems(append ? prev : [], fetched);
         writeApiCache(cacheKey, next.slice(0, 60));
         return next;
       });
@@ -1385,7 +1391,7 @@ export default function App() {
 
     if (fetched.length > 0) {
       setLiveMovies((prev) => {
-        const next = append ? mergeUniqueItems(prev, fetched) : fetched;
+        const next = mergeUniqueItems(append ? prev : [], fetched);
         writeApiCache(cacheKey, next.slice(0, 60));
         return next;
       });
@@ -1465,7 +1471,7 @@ export default function App() {
 
     if (fetched.length > 0) {
       setLiveSongs((prev) => {
-        const next = append ? mergeUniqueItems(prev, fetched) : fetched;
+        const next = mergeUniqueItems(append ? prev : [], fetched);
         writeApiCache(cacheKey, next.slice(0, 60));
         return next;
       });
@@ -1536,7 +1542,7 @@ export default function App() {
 
     if (fetched.length > 0) {
       setDmMovies((prev) => {
-        const next = append ? mergeUniqueItems(prev, fetched) : fetched;
+        const next = mergeUniqueItems(append ? prev : [], fetched);
         writeApiCache(cacheKey, next.slice(0, 60));
         return next;
       });
@@ -1603,7 +1609,7 @@ export default function App() {
 
     if (fetched.length > 0) {
       setIaMovies((prev) => {
-        const next = append ? mergeUniqueItems(prev, fetched) : fetched;
+        const next = mergeUniqueItems(append ? prev : [], fetched);
         writeApiCache(cacheKey, next.slice(0, 60));
         return next;
       });
@@ -1625,7 +1631,7 @@ export default function App() {
     const cacheKey = `pt-videos-v2:${cat}:${queryText.trim().toLowerCase()}`;
     if (page === 1 && !append) {
       const cached = readApiCache<VideoItem[]>(cacheKey);
-      if (cached && cached.length > 0) setPeertubeVideos(cached);
+      if (cached && cached.length > 0) setPeertubeVideos(mergeUniqueItems([], cached));
     }
     setPeertubeLoading(true);
     setPeertubeError(null);
@@ -1672,7 +1678,7 @@ export default function App() {
 
     if (fetched.length > 0) {
       setPeertubeVideos((prev) => {
-        const next = append ? mergeUniqueItems(prev, fetched) : fetched;
+        const next = mergeUniqueItems(append ? prev : [], fetched);
         writeApiCache(cacheKey, next.slice(0, 60));
         return next;
       });
@@ -1753,7 +1759,7 @@ export default function App() {
 
     if (fetched.length > 0) {
       setStudyStreams((prev) => {
-        const next = append ? mergeUniqueItems(prev, fetched) : fetched;
+        const next = mergeUniqueItems(append ? prev : [], fetched);
         writeApiCache(cacheKey, next.slice(0, 60));
         return next;
       });
@@ -1827,7 +1833,7 @@ export default function App() {
 
     if (fetched.length > 0) {
       setYoutubeAllStreams((prev) => {
-        const next = append ? mergeUniqueItems(prev, fetched) : fetched;
+        const next = mergeUniqueItems(append ? prev : [], fetched);
         writeApiCache(cacheKey, next.slice(0, 60));
         return next;
       });

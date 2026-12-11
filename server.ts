@@ -5217,11 +5217,17 @@ async function startServer() {
       };
 
       const rawList = Array.isArray(data.data) ? data.data : [];
+      const seenUuids = new Set<string>();
       const filteredList = rawList.filter((v) => {
         if (!v.uuid || !v.name || !v.embedPath || !v.account?.host) return false;
+        if (seenUuids.has(v.uuid)) return false;
         if (BLOCKED_ADULT_RE.test(v.name)) return false;
         const h = v.account.host.toLowerCase();
-        return /^[a-z0-9.-]+$/.test(h) && !h.endsWith('.local') && !h.endsWith('.internal');
+        if (!(/^[a-z0-9.-]+$/.test(h) && !h.endsWith('.local') && !h.endsWith('.internal'))) {
+          return false;
+        }
+        seenUuids.add(v.uuid);
+        return true;
       });
 
       const items = await Promise.all(
