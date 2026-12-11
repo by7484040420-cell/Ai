@@ -90,15 +90,24 @@ export function WhatsAppCallOverlay({
   useEffect(() => {
     if (remoteAudioRef.current) {
       remoteAudioRef.current.srcObject = remoteStream;
+      if (remoteStream) {
+        void remoteAudioRef.current.play().catch(() => {});
+      }
     }
     if (remoteVideoRef.current) {
       remoteVideoRef.current.srcObject = remoteStream;
+      if (remoteStream) {
+        void remoteVideoRef.current.play().catch(() => {});
+      }
     }
   }, [remoteStream, minimized, callState.mode, callState.status]);
 
   useEffect(() => {
     if (localVideoRef.current) {
       localVideoRef.current.srcObject = localStream;
+      if (localStream) {
+        void localVideoRef.current.play().catch(() => {});
+      }
     }
   }, [localStream, minimized, callState.mode, callState.status]);
 

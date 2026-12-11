@@ -1,7 +1,6 @@
 import type { AppReleaseInfo } from '../types/video.ts';
 
-export const DEFAULT_CLOUD_API_ORIGIN =
-  'https://ais-pre-hwc6s7nu7qdkx3y4rmbxcn-110169053172.asia-east1.run.app';
+export const DEFAULT_CLOUD_API_ORIGIN = '';
 
 const BACKEND_ORIGIN_STORAGE_KEY = 'openframe_backend_url_v1';
 const CLOUDINARY_CFG_STORAGE_KEY = 'openframe_cloudinary_v1';
@@ -88,6 +87,9 @@ export function getBackendOrigin(): string {
   if (envOrigin && /^https?:\/\//i.test(envOrigin)) {
     return envOrigin.replace(/\/+$/, '');
   }
+  if (typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol)) {
+    return window.location.origin;
+  }
   return DEFAULT_CLOUD_API_ORIGIN;
 }
 
@@ -122,10 +124,95 @@ export function wsUrl(path: string): string {
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   if (isNativeCapacitorApp()) {
     const origin = getBackendOrigin();
-    return `${origin.replace(/^http/i, 'ws')}${cleanPath}`;
+    if (origin) {
+      return `${origin.replace(/^http/i, 'ws')}${cleanPath}`;
+    }
   }
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${protocol}//${window.location.host}${cleanPath}`;
+}
+
+export function getInviteBaseOrigin(): string {
+  if (typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol)) {
+    return window.location.origin;
+  }
+  return getBackendOrigin() || 'https://localhost:3000';
+}
+
+export function buildInviteUrl(params: Record<string, string | undefined>): string {
+  const base = getInviteBaseOrigin();
+  const url = new URL('/', base);
+  for (const [k, v] of Object.entries(params)) {
+    if (typeof v === 'string' && v.trim()) {
+      url.searchParams.set(k, v.trim());
+    }
+  }
+  return url.toString();
+}
+
+export function parseAppInviteLink(rawInput: string): {
+  partyCode?: string;
+  connectUserId?: string;
+  connectName?: string;
+} | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(
+      trimmed.startsWith('?') ? `${getInviteBaseOrigin()}/${trimmed}` : trimmed,
+      getInviteBaseOrigin()
+    );
+    const party = parsed.searchParams.get('party')?.trim();
+    const connect = parsed.searchParams.get('connect')?.trim();
+    const connectName = parsed.searchParams.get('name')?.trim();
+    if (party && party.length >= 4) {
+      const cleanParty = party.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+      if (cleanParty.length >= 4) return { partyCode: cleanParty };
+    }
+    if (connect && connect.length >= 3 && connect.length <= 64) {
+      return {
+        connectUserId: connect,
+        connectName: connectName ? connectName.slice(0, 28) : undefined,
+      };
+    }
+  } catch {
+    // Allow direct room code or friend ID entry too
+  }
+  if (/^[A-Z0-9]{4,12}$/i.test(trimmed) && !trimmed.startsWith('of-')) {
+    return { partyCode: trimmed.toUpperCase() };
+  }
+  if (/^of-[a-z0-9-]+$/i.test(trimmed)) {
+    return { connectUserId: trimmed };
+  }
+  return null;
+}
+
+export async function copyTextSafe(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback for restricted iframes / WebViews
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
+    document.body.appendChild(textarea);
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 export function getSavedDataSaverMode(): DataSaverMode {
@@ -229,7 +316,7 @@ export function writeApiCache<T>(key: string, data: T): void {
   }
 }
 
-const DESKTOP_MODE_STORAGE_KEY = 'openframe_desktop_mode_v1';
+const DESKTOP_MODE_STORAGE_KEY = 'openframe_desktop_mode_v2';
 
 interface OpenFrameNativeBridge {
   setImmersiveMode?: (enabled: boolean) => void;
@@ -462,13 +549,12 @@ export function setNativeImmersiveMode(enabled: boolean): void {
 export function getSavedDesktopMode(): boolean {
   try {
     const saved = localStorage.getItem(DESKTOP_MODE_STORAGE_KEY);
-    if (saved === '0' || saved === 'false') return false;
     if (saved === '1' || saved === 'true') return true;
   } catch {
     // Ignore storage read failure
   }
-  // Default to Laptop / Desktop widescreen view per user preference
-  return true;
+  // Responsive mobile-first viewport by default so buttons/touch targets work fast on phones
+  return false;
 }
 
 export function setSavedDesktopMode(enabled: boolean): void {
@@ -485,12 +571,13 @@ export function applyViewportMode(options: { desktopMode: boolean; isFullDisplay
 
   const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
   if (meta) {
-    if (isFullDisplay) {
-      meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover';
-    } else if (desktopMode) {
-      meta.content = 'width=1080, viewport-fit=cover';
-    } else {
-      meta.content = 'width=device-width, initial-scale=1.0, viewport-fit=cover';
+    // Keep viewport width consistent during Full Display to prevent synchronous mobile reflow/hangs
+    const nextContent =
+      desktopMode && !isFullDisplay
+        ? 'width=1080, viewport-fit=cover'
+        : 'width=device-width, initial-scale=1.0, viewport-fit=cover';
+    if (meta.content !== nextContent) {
+      meta.content = nextContent;
     }
   }
 

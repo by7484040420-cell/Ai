@@ -1,23 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bell,
   Bookmark,
+  Check,
+  ChevronDown,
   Clapperboard,
-  Disc3,
+  Crown,
   Download,
   Eye,
   Film,
   Globe,
   GraduationCap,
   HardDrive,
-  History,
   Home,
   Languages,
+  LayoutGrid,
   Loader2,
   MessageCircle,
   Monitor,
   Music,
-  Newspaper,
+  Play,
   PlaySquare,
   Plus,
   Radio,
@@ -214,59 +217,71 @@ interface CricketMatchDetailPayload {
   }>;
 }
 
-const STORAGE_VIDEOS_KEY = 'openframe_catalog_v2';
+const STORAGE_VIDEOS_KEY = 'openframe_custom_videos_v3';
 const STORAGE_WATCHLIST_KEY = 'openframe_watchlist_v1';
+const STARTER_ID_SET = new Set(STARTER_CATALOG.map((item) => item.id));
 
-const CATEGORY_DOCK: Array<{
-  id: CategoryFilter;
+const GLOWING_CATEGORIES: Array<{
+  id: string;
   label: string;
-  sub: string;
+  filter: CategoryFilter;
   explorer?: ExplorerMode;
+  movieCat?: MovieCat;
+  songCat?: SongCat;
+  gradientClass: string;
 }> = [
-  { id: 'All', label: 'All Spotlight', sub: 'OTT & Live' },
-  { id: 'Live Cricket', label: 'Live Cricket', sub: 'Matches & T20', explorer: 'cricket' },
-  { id: 'Live News', label: 'Live News', sub: '24x7 TV Desk', explorer: 'news' },
-  { id: 'TV Shows', label: 'TV Shows & Live', sub: 'Bigg Boss · Kapil · CID', explorer: 'tvshows' },
-  { id: 'Study & Live', label: 'Live Study', sub: 'UPSC · JEE · Coding', explorer: 'study' },
-  { id: 'Series', label: 'Web Series', sub: 'Full Seasons', explorer: 'movies' },
-  { id: 'Hindi Dub', label: 'Hindi Movies', sub: 'South & Thrillers', explorer: 'movies' },
-  { id: 'Sci-Fi', label: 'Hollywood & Sci-Fi', sub: 'Hindi Dubbed', explorer: 'movies' },
-  { id: 'Animation', label: 'Anime & Cartoons', sub: 'Hindi Dubbed', explorer: 'movies' },
-  { id: 'Hindi Songs', label: 'Hindi Songs', sub: 'Hits & Jukebox', explorer: 'songs' },
-  { id: 'Bhojpuri Songs', label: 'Bhojpuri Hits', sub: 'DJ & Video', explorer: 'songs' },
-  { id: 'Cricket News', label: 'Cricket News', sub: 'Squad & Updates', explorer: 'cricket' },
-  { id: 'Classic', label: 'World Archive', sub: '22,000+ Films', explorer: 'archive' },
+  {
+    id: 'trending_movies',
+    label: 'Movies',
+    filter: 'Hindi Dub',
+    explorer: 'movies',
+    movieCat: 'all',
+    gradientClass:
+      'from-rose-600/85 via-rose-800/75 to-rose-950/90 border-rose-400/50 shadow-[0_8px_22px_-8px_rgba(244,63,94,0.65)]',
+  },
+  {
+    id: 'webseries',
+    label: 'Web Series',
+    filter: 'Series',
+    explorer: 'movies',
+    movieCat: 'webseries',
+    gradientClass:
+      'from-sky-500/80 via-blue-700/75 to-slate-950/90 border-sky-400/50 shadow-[0_8px_22px_-8px_rgba(56,189,248,0.55)]',
+  },
+  {
+    id: 'songs',
+    label: 'Songs',
+    filter: 'Hindi Songs',
+    explorer: 'songs',
+    songCat: 'all',
+    gradientClass:
+      'from-fuchsia-600/80 via-purple-700/75 to-zinc-950/90 border-fuchsia-400/50 shadow-[0_8px_22px_-8px_rgba(217,70,239,0.5)]',
+  },
+  {
+    id: 'tvshows',
+    label: 'Shows',
+    filter: 'TV Shows',
+    explorer: 'tvshows',
+    gradientClass:
+      'from-amber-500/85 via-orange-700/75 to-zinc-950/90 border-amber-400/50 shadow-[0_8px_22px_-8px_rgba(245,158,11,0.55)]',
+  },
+  {
+    id: 'cricket',
+    label: 'Cricket',
+    filter: 'Live Cricket',
+    explorer: 'cricket',
+    gradientClass:
+      'from-emerald-500/85 via-teal-700/75 to-zinc-950/90 border-emerald-400/50 shadow-[0_8px_22px_-8px_rgba(16,185,129,0.55)]',
+  },
+  {
+    id: 'news',
+    label: 'Live News',
+    filter: 'Live News',
+    explorer: 'news',
+    gradientClass:
+      'from-violet-600/85 via-indigo-800/75 to-zinc-950/90 border-violet-400/50 shadow-[0_8px_22px_-8px_rgba(139,92,246,0.55)]',
+  },
 ];
-
-function getCategoryIcon(id: CategoryFilter) {
-  switch (id) {
-    case 'Live Cricket':
-      return Trophy;
-    case 'Live News':
-      return Radio;
-    case 'Cricket News':
-      return Newspaper;
-    case 'TV Shows':
-      return Tv;
-    case 'Study & Live':
-      return GraduationCap;
-    case 'Series':
-      return Clapperboard;
-    case 'Hindi Dub':
-    case 'Sci-Fi':
-      return Film;
-    case 'Hindi Songs':
-      return Music;
-    case 'Bhojpuri Songs':
-      return Disc3;
-    case 'Animation':
-      return Tv;
-    case 'Classic':
-      return Globe;
-    default:
-      return Eye;
-  }
-}
 
 function getInitialPartyCode(): string | null {
   try {
@@ -277,12 +292,17 @@ function getInitialPartyCode(): string | null {
   }
 }
 
-function getInitialConnectUserId(): string | null {
+function getInitialConnectParams(): { userId: string | null; name?: string } {
   try {
-    const id = new URLSearchParams(window.location.search).get('connect')?.trim();
-    return id && id.length >= 3 && id.length <= 64 ? id : null;
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get('connect')?.trim();
+    const name = params.get('name')?.trim();
+    if (id && id.length >= 3 && id.length <= 64) {
+      return { userId: id, name: name ? name.slice(0, 28) : undefined };
+    }
+    return { userId: null };
   } catch {
-    return null;
+    return { userId: null };
   }
 }
 
@@ -344,39 +364,38 @@ export default function App() {
   const [videos, setVideos] = useState<VideoItem[]>(() => {
     const starterMap = new Map(STARTER_CATALOG.map((item) => [item.id, item]));
     try {
-      const saved =
-        localStorage.getItem(STORAGE_VIDEOS_KEY) ?? localStorage.getItem('openframe_catalog_v1');
-      if (saved) {
-        const parsed = JSON.parse(saved) as Array<Partial<VideoItem>>;
+      const savedCustom = localStorage.getItem(STORAGE_VIDEOS_KEY);
+      if (savedCustom) {
+        const parsed = JSON.parse(savedCustom) as Array<Partial<VideoItem>>;
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const normalized = parsed
+          const customNormalized = parsed
             .map((item) => normalizeCatalogItem(item, starterMap))
             .filter((item): item is VideoItem => item !== null && item.servers.length > 0);
-          if (normalized.length > 0) {
-            const staleGeoBlockedIds = new Set([
-              'tv-bb-ep93',
-              'tv-bb-ep92',
-              'tv-bb-ep91',
-              'tv-bb-ep89',
-              'tv-bb-ep28',
-              'tv-bb-ep21',
-              'tv-bb-rewind',
-              'tv-kkk-s15-10',
-              'tv-kkk-s15-18',
-              'dm-x9s9i84',
-              'dm-xbn0gga',
-              'ia-slow-motion-templae',
-              'ia-hindi-songs-capcut-templates',
-            ]);
-            const cleaned = normalized.filter((n) => !staleGeoBlockedIds.has(n.id));
-            const existingIds = new Set(cleaned.map((v) => v.id));
-            const newStarterItems = STARTER_CATALOG.filter((s) => !existingIds.has(s.id));
-            return [
-              ...newStarterItems,
-              ...cleaned.filter((n) => !starterMap.has(n.id)),
-              ...cleaned.filter((n) => starterMap.has(n.id)),
-            ];
-          }
+          const customIds = new Set(customNormalized.map((v) => v.id));
+          return [
+            ...customNormalized,
+            ...STARTER_CATALOG.filter((s) => !customIds.has(s.id)),
+          ];
+        }
+      }
+
+      // One-time lightweight migration from legacy bloated catalog key
+      const legacy =
+        localStorage.getItem('openframe_catalog_v2') ??
+        localStorage.getItem('openframe_catalog_v1');
+      if (legacy) {
+        const parsed = JSON.parse(legacy) as Array<Partial<VideoItem>>;
+        if (Array.isArray(parsed)) {
+          const customOnly = parsed
+            .filter((item) => item && item.id && (item.isCustom || !STARTER_ID_SET.has(item.id)))
+            .slice(0, 120)
+            .map((item) => normalizeCatalogItem(item, starterMap))
+            .filter((item): item is VideoItem => item !== null && item.servers.length > 0);
+          localStorage.setItem(STORAGE_VIDEOS_KEY, JSON.stringify(customOnly));
+          localStorage.removeItem('openframe_catalog_v2');
+          localStorage.removeItem('openframe_catalog_v1');
+          const customIds = new Set(customOnly.map((v) => v.id));
+          return [...customOnly, ...STARTER_CATALOG.filter((s) => !customIds.has(s.id))];
         }
       }
     } catch {
@@ -398,14 +417,16 @@ export default function App() {
     return [];
   });
 
-  const [initialPartyCode] = useState<string | null>(getInitialPartyCode);
-  const [initialConnectUserId] = useState<string | null>(getInitialConnectUserId);
-  const [activeTab, setActiveTab] = useState<ActiveTab>(
-    initialPartyCode ? 'party' : initialConnectUserId ? 'social' : 'browse'
+  const [initialConnectParams] = useState(getInitialConnectParams);
+  const [activePartyCode, setActivePartyCode] = useState<string | null>(getInitialPartyCode);
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
+    getInitialPartyCode() ? 'party' : initialConnectParams.userId ? 'social' : 'browse'
   );
   const [librarySubTab, setLibrarySubTab] = useState<LibrarySubTab>('watchlist');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('All');
   const [searchQuery, setSearchQuery] = useState('');
+  const [moreCategoriesOpen, setMoreCategoriesOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
   const [activeSeekSec, setActiveSeekSec] = useState<number | undefined>(undefined);
   const [heroIndex, setHeroIndex] = useState(0);
@@ -597,11 +618,53 @@ export default function App() {
   }, [desktopMode, playerFullDisplay]);
 
   useEffect(() => {
-    if (initialConnectUserId && !initialPartyCode) {
-      social.clearUnreadFor(initialConnectUserId);
+    if (initialConnectParams.userId) {
+      if (initialConnectParams.name) {
+        social.registerKnownPeer(initialConnectParams.userId, initialConnectParams.name);
+      }
+      if (!activePartyCode) {
+        social.clearUnreadFor(initialConnectParams.userId);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialConnectUserId, initialPartyCode]);
+  }, []);
+
+  const handleOpenAppInvite = useCallback(
+    (parsed: { partyCode?: string; connectUserId?: string; connectName?: string }) => {
+      if (parsed.partyCode) {
+        setActivePartyCode(parsed.partyCode);
+        setActiveVideoId(null);
+        setActiveTab('party');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      if (parsed.connectUserId) {
+        if (parsed.connectName) {
+          social.registerKnownPeer(parsed.connectUserId, parsed.connectName);
+        }
+        social.clearUnreadFor(parsed.connectUserId);
+        setActiveTab('social');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    },
+    [social]
+  );
+
+  useEffect(() => {
+    if (activeTab !== 'party') {
+      try {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('party') || url.searchParams.has('connect')) {
+          url.searchParams.delete('party');
+          url.searchParams.delete('connect');
+          url.searchParams.delete('name');
+          window.history.replaceState({}, '', url.toString());
+        }
+      } catch {
+        // Ignore URL cleanup errors
+      }
+    }
+  }, [activeTab]);
 
   const explorerSectionRef = useRef<HTMLElement | null>(null);
 
@@ -1876,18 +1939,12 @@ export default function App() {
   };
 
   useEffect(() => {
-    void loadCricketMatchCenter();
-    void loadLiveHub('cricket_live', '', 1, false);
-    void loadLiveHub('news_hindi', '', 1, false);
-    void loadTvShows('all', '', 1, false);
-    void loadStudyStreams('all', '', 1, false);
-    void loadYoutubeAll('all', '', 1, false);
-    void loadWorldTv('all', '', 1, false);
-    void loadHindiMovies('all', '', 1, false);
-    void loadSongs('all', '', 1, false);
-    void loadPeerTubeVideos('all', '', 1, false);
-    void loadOttShelves();
+    // Fast boot: sync shared live updates first, defer OTT shelf hydration, lazy-load explorers on demand
     void syncSharedFromServer();
+    const ottTimer = window.setTimeout(() => {
+      void loadOttShelves();
+    }, 150);
+    return () => window.clearTimeout(ottTimer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1911,18 +1968,27 @@ export default function App() {
 
   useEffect(() => {
     if (activeTab !== 'browse' || explorerMode !== 'cricket') return;
+    if (!cricketLiveCenter) {
+      void loadCricketMatchCenter();
+    }
     const id = window.setInterval(() => {
       void loadCricketMatchCenter();
     }, 45000);
     return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, explorerMode]);
 
-  const handleSelectCategoryDock = (cat: CategoryFilter, targetExplorer?: ExplorerMode) => {
+  const handleSelectCategoryDock = (
+    cat: CategoryFilter,
+    targetExplorer?: ExplorerMode,
+    options?: { movieCat?: MovieCat; songCat?: SongCat }
+  ) => {
     setCategoryFilter(cat);
     if (targetExplorer === 'cricket') {
       setExplorerMode('cricket');
       const sec: CricketSection = cat === 'Cricket News' ? 'cricket_news' : 'cricket_live';
       setCricketSection(sec);
+      void loadCricketMatchCenter();
       void loadLiveHub(sec, '', 1, false);
     } else if (targetExplorer === 'news') {
       setExplorerMode('news');
@@ -1936,21 +2002,26 @@ export default function App() {
     } else if (targetExplorer === 'youtube') {
       setExplorerMode('youtube');
       void loadYoutubeAll(ytAllCat, '', 1, false);
+    } else if (targetExplorer === 'worldtv') {
+      setExplorerMode('worldtv');
+      void loadWorldTv(worldTvCat, '', 1, false);
     } else if (targetExplorer === 'movies') {
       setExplorerMode('movies');
       const mc: MovieCat =
-        cat === 'Series'
+        options?.movieCat ??
+        (cat === 'Series'
           ? 'webseries'
           : cat === 'Sci-Fi'
           ? 'hollywood'
           : cat === 'Animation'
           ? 'anime'
-          : 'all';
+          : 'all');
       setMovieCategory(mc);
       void loadHindiMovies(mc, '', 1, false);
     } else if (targetExplorer === 'songs') {
       setExplorerMode('songs');
-      const sc: SongCat = cat === 'Bhojpuri Songs' ? 'bhojpuri' : 'hindi';
+      const sc: SongCat =
+        options?.songCat ?? (cat === 'Bhojpuri Songs' ? 'bhojpuri' : 'all');
       setSongCategory(sc);
       void loadSongs(sc, '', 1, false);
     } else if (targetExplorer === 'archive') {
@@ -1963,7 +2034,11 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_VIDEOS_KEY, JSON.stringify(videos));
+      // Only persist custom/shared user items (<30KB) instead of dumping the full starter catalog
+      const customOnly = videos
+        .filter((v) => v.isCustom || !STARTER_ID_SET.has(v.id))
+        .slice(0, 120);
+      localStorage.setItem(STORAGE_VIDEOS_KEY, JSON.stringify(customOnly));
     } catch {
       // Ignore storage quota failure
     }
@@ -2069,35 +2144,37 @@ export default function App() {
     [videos]
   );
 
-  // Interactive 4-Spotlight Hero Queue: Live Cricket, 24x7 Live News, Web Series, Cinema
+  // Hero Spotlights: Trending Movies first (replaces Cricket), Web Series second (replaces News), then Hit Songs & TV Shows
   const heroSpotlights = useMemo(() => {
     const picks: VideoItem[] = [];
-    const cricket =
-      publishedVideos.find((v) => v.id === 'live-cricket-match-1') ??
-      cricketStreams[0] ??
-      publishedVideos.find((v) => v.category === 'Live Cricket');
-    const news =
-      publishedVideos.find((v) => v.id === 'live-news-hindi-24x7') ??
-      newsStreams[0] ??
-      publishedVideos.find((v) => v.category === 'Live News');
-    const series =
+    const trendingMovie =
+      publishedVideos.find((v) => v.id === 'open-tears-of-steel') ??
+      publishedVideos.find((v) => v.category === 'Hindi Dub') ??
+      liveMovies[0] ??
+      publishedVideos[0];
+    const webSeries =
       publishedVideos.find((v) => v.id === 'yt-series-asur-s1') ??
       ottShelves.webSeries?.[0] ??
       publishedVideos.find((v) => v.category === 'Series');
-    const cinema =
-      publishedVideos.find((v) => v.id === 'open-tears-of-steel') ??
-      publishedVideos.find((v) => v.category === 'Hindi Dub') ??
-      publishedVideos[0];
+    const hitSong =
+      publishedVideos.find((v) => v.category === 'Hindi Songs') ??
+      liveSongs[0] ??
+      publishedVideos.find((v) => v.category === 'Bhojpuri Songs');
+    const tvShow =
+      publishedVideos.find((v) => v.category === 'TV Shows') ??
+      ottShelves.tvShows?.[0] ??
+      tvShowStreams[0];
 
-    for (const candidate of [cricket, news, series, cinema]) {
+    for (const candidate of [trendingMovie, webSeries, hitSong, tvShow]) {
       if (candidate && !picks.some((p) => p.id === candidate.id)) {
         picks.push(candidate);
       }
     }
     return picks;
-  }, [publishedVideos, cricketStreams, newsStreams, ottShelves]);
+  }, [publishedVideos, liveMovies, ottShelves, liveSongs, tvShowStreams]);
 
-  const heroVideo = heroSpotlights[heroIndex % Math.max(1, heroSpotlights.length)] ?? publishedVideos[0] ?? null;
+  const heroVideo =
+    heroSpotlights[heroIndex % Math.max(1, heroSpotlights.length)] ?? publishedVideos[0] ?? null;
 
   const filteredVideos = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -2138,15 +2215,30 @@ export default function App() {
     );
   };
 
-  // Build 11 Smooth Auto-Sliding OTT, TV Show & Live Category Shelves
+  // Ordered Home Shelves per user specification:
+  // 1. Trending Movies (replaces Live Cricket)
+  // 2. Web Series (replaces Live News)
+  // 3. Hit Songs (upper shelf as requested)
+  // 4. Bigg Boss, Kapil Sharma, CID & All TV Shows
+  // 5. Live Cricket
+  // 6. 24x7 Live News
+  // 7. South Hindi Dubbed
+  // 8. Bollywood Blockbusters
+  // 9. Bhojpuri Movies & Hits
+  // + Sci-Fi, Crime/Thrillers, Anime, Study, World TV, OpenTube, Classic Archive
   const slidingShelves = useMemo(() => {
-    const cricketItems = mergeUniqueItems(
-      publishedVideos.filter((v) => v.category === 'Live Cricket'),
-      cricketStreams
+    const allMoviePool = mergeUniqueItems(
+      publishedVideos.filter((v) => v.category === 'Hindi Dub' || v.category === 'Sci-Fi'),
+      mergeUniqueItems(liveMovies, dmMovies)
     );
-    const newsItems = mergeUniqueItems(
-      publishedVideos.filter((v) => v.category === 'Live News' || v.category === 'Cricket News'),
-      newsStreams
+    const trendingMoviesItems = allMoviePool.slice(0, 24);
+    const seriesItems = mergeUniqueItems(
+      publishedVideos.filter((v) => v.category === 'Series'),
+      ottShelves.webSeries ?? []
+    );
+    const musicItems = mergeUniqueItems(
+      publishedVideos.filter((v) => v.category === 'Hindi Songs' || v.category === 'Bhojpuri Songs'),
+      liveSongs
     );
     const tvShowItems = mergeUniqueItems(
       mergeUniqueItems(
@@ -2155,14 +2247,34 @@ export default function App() {
       ),
       ottShelves.tvShows ?? []
     );
-    const seriesItems = mergeUniqueItems(
-      publishedVideos.filter((v) => v.category === 'Series'),
-      ottShelves.webSeries ?? []
+    const cricketItems = mergeUniqueItems(
+      publishedVideos.filter((v) => v.category === 'Live Cricket'),
+      cricketStreams
     );
-    const southHindiItems = mergeUniqueItems(
-      publishedVideos.filter((v) => v.category === 'Hindi Dub'),
-      mergeUniqueItems(liveMovies, dmMovies.filter((d) => d.category === 'Hindi Dub'))
+    const newsItems = mergeUniqueItems(
+      publishedVideos.filter((v) => v.category === 'Live News' || v.category === 'Cricket News'),
+      newsStreams
     );
+
+    const southItems = allMoviePool.filter((v) =>
+      /south|allu|prabhas|vijay|kgf|pushpa|salaar|rrr|kalki|telugu|tamil|kannada|malayalam|hindi dubbed/i.test(
+        `${v.title} ${v.description}`
+      )
+    );
+    const bollywoodItems = allMoviePool.filter((v) =>
+      /bollywood|jawan|pathaan|animal|akshay|salman|shahrukh|ajay|hrithik|ranbir|90s|kapoor|hindi full movie/i.test(
+        `${v.title} ${v.description}`
+      )
+    );
+    const bhojpuriItems = mergeUniqueItems(
+      publishedVideos.filter((v) => v.category === 'Bhojpuri Songs'),
+      allMoviePool.concat(musicItems).filter((v) =>
+        /bhojpuri|khesari|pawan|nirahua|amrapali|akanksha|ravi kishan/i.test(
+          `${v.title} ${v.description} ${v.category}`
+        )
+      )
+    );
+
     const sciFiItems = mergeUniqueItems(
       publishedVideos.filter((v) => v.category === 'Sci-Fi'),
       ottShelves.hollywoodSciFi ?? []
@@ -2174,10 +2286,6 @@ export default function App() {
     const animeItems = mergeUniqueItems(
       publishedVideos.filter((v) => v.category === 'Animation'),
       ottShelves.animeFamily ?? []
-    );
-    const musicItems = mergeUniqueItems(
-      publishedVideos.filter((v) => v.category === 'Hindi Songs' || v.category === 'Bhojpuri Songs'),
-      liveSongs
     );
     const classicDubItems = mergeUniqueItems(
       publishedVideos.filter(
@@ -2199,10 +2307,171 @@ export default function App() {
     );
 
     return [
+      {
+        title: 'Trending Movies',
+        variant: 'poster' as const,
+        items: trendingMoviesItems,
+        onViewAll: () => {
+          setMovieCategory('all');
+          jumpToExplorer('movies');
+          void loadHindiMovies('all', '', 1, false);
+        },
+        onLoadMore: movieHasMore
+          ? () => void loadHindiMovies(movieCategory, movieSearch, moviePage + 1, true)
+          : undefined,
+        loadingMore: movieLoading,
+      },
+      {
+        title: 'Web Series',
+        variant: 'poster' as const,
+        items: seriesItems,
+        onViewAll: () => {
+          setMovieCategory('webseries');
+          jumpToExplorer('movies');
+          void loadHindiMovies('webseries', '', 1, false);
+        },
+      },
+      {
+        title: 'Hit Songs (Hindi & Bhojpuri)',
+        variant: 'poster' as const,
+        items: musicItems,
+        onViewAll: () => {
+          setSongCategory('all');
+          jumpToExplorer('songs');
+          void loadSongs('all', '', 1, false);
+        },
+        onLoadMore: songHasMore
+          ? () => void loadSongs(songCategory, songSearch, songPage + 1, true)
+          : undefined,
+        loadingMore: songLoading,
+      },
+      {
+        title: 'Bigg Boss, Kapil Sharma, CID & All Shows',
+        variant: 'poster' as const,
+        items: tvShowItems,
+        onViewAll: () => {
+          jumpToExplorer('tvshows');
+          void loadTvShows('all', '', 1, false);
+        },
+        onLoadMore: tvShowHasMore
+          ? () => void loadTvShows(tvShowCat, tvShowSearch, tvShowPage + 1, true)
+          : undefined,
+        loadingMore: tvShowLoading,
+      },
+      {
+        title: 'Live Cricket & Match Highlights',
+        variant: 'default' as const,
+        items: cricketItems,
+        onViewAll: () => {
+          jumpToExplorer('cricket');
+          void loadCricketMatchCenter();
+          void loadLiveHub(cricketSection, '', 1, false);
+        },
+        onLoadMore: cricketHasMore
+          ? () => void loadLiveHub(cricketSection, cricketSearch, cricketPage + 1, true)
+          : undefined,
+        loadingMore: cricketLoading,
+      },
+      {
+        title: '24x7 Live News',
+        variant: 'default' as const,
+        items: newsItems,
+        onViewAll: () => {
+          jumpToExplorer('news');
+          void loadLiveHub(newsSection, '', 1, false);
+        },
+        onLoadMore: newsHasMore
+          ? () => void loadLiveHub(newsSection, newsSearch, newsPage + 1, true)
+          : undefined,
+        loadingMore: newsLoading,
+      },
+      ...(southItems.length > 0
+        ? [
+            {
+              title: 'South Hindi Dubbed',
+              variant: 'poster' as const,
+              items: southItems,
+              onViewAll: () => {
+                setMovieCategory('south');
+                jumpToExplorer('movies');
+                void loadHindiMovies('south', '', 1, false);
+              },
+            },
+          ]
+        : []),
+      ...(bollywoodItems.length > 0
+        ? [
+            {
+              title: 'Bollywood Blockbusters',
+              variant: 'poster' as const,
+              items: bollywoodItems,
+              onViewAll: () => {
+                setMovieCategory('bollywood');
+                jumpToExplorer('movies');
+                void loadHindiMovies('bollywood', '', 1, false);
+              },
+            },
+          ]
+        : []),
+      ...(bhojpuriItems.length > 0
+        ? [
+            {
+              title: 'Bhojpuri Movies & Superhits',
+              variant: 'poster' as const,
+              items: bhojpuriItems,
+              onViewAll: () => {
+                setMovieCategory('bhojpuri_movies');
+                jumpToExplorer('movies');
+                void loadHindiMovies('bhojpuri_movies', '', 1, false);
+              },
+            },
+          ]
+        : []),
+      {
+        title: 'Hollywood Sci-Fi & Action',
+        variant: 'poster' as const,
+        items: sciFiItems,
+        onViewAll: () => {
+          setMovieCategory('hollywood');
+          jumpToExplorer('movies');
+          void loadHindiMovies('hollywood', '', 1, false);
+        },
+      },
+      {
+        title: 'Crime, Mystery & Thrillers',
+        variant: 'poster' as const,
+        items: crimeThrillerItems,
+        onViewAll: () => {
+          setMovieCategory('thriller');
+          jumpToExplorer('movies');
+          void loadHindiMovies('thriller', '', 1, false);
+        },
+      },
+      {
+        title: 'Anime & Family Cartoons',
+        variant: 'poster' as const,
+        items: animeItems,
+        onViewAll: () => {
+          setMovieCategory('anime');
+          jumpToExplorer('movies');
+          void loadHindiMovies('anime', '', 1, false);
+        },
+      },
+      {
+        title: 'Live Study & Classes',
+        variant: 'default' as const,
+        items: studyItems,
+        onViewAll: () => jumpToExplorer('study'),
+        onLoadMore: studyHasMore
+          ? () => void loadStudyStreams(studyCat, studySearch, studyPage + 1, true)
+          : undefined,
+        loadingMore: studyLoading,
+      },
       ...(worldTvItems.length > 0
         ? [
             {
-              title: 'World Live TV Channels (Direct · No Iframe)',
+              title: 'World Live TV Channels',
+              variant: 'default' as const,
               items: worldTvItems,
               onViewAll: () => jumpToExplorer('worldtv'),
               onLoadMore: worldTvHasMore
@@ -2212,100 +2481,11 @@ export default function App() {
             },
           ]
         : []),
-      {
-        title: 'Live Cricket & Match Highlights',
-        items: cricketItems,
-        onViewAll: () => jumpToExplorer('cricket'),
-        onLoadMore: cricketHasMore
-          ? () => void loadLiveHub(cricketSection, cricketSearch, cricketPage + 1, true)
-          : undefined,
-        loadingMore: cricketLoading,
-      },
-      {
-        title: '24x7 Live News & Cricket Updates',
-        items: newsItems,
-        onViewAll: () => jumpToExplorer('news'),
-        onLoadMore: newsHasMore
-          ? () => void loadLiveHub(newsSection, newsSearch, newsPage + 1, true)
-          : undefined,
-        loadingMore: newsLoading,
-      },
-      {
-        title: 'Bigg Boss, Kapil Comedy Live, CID & TV Shows',
-        items: tvShowItems,
-        onViewAll: () => jumpToExplorer('tvshows'),
-        onLoadMore: tvShowHasMore
-          ? () => void loadTvShows(tvShowCat, tvShowSearch, tvShowPage + 1, true)
-          : undefined,
-        loadingMore: tvShowLoading,
-      },
-      {
-        title: 'Web Series & Full Season Serials',
-        items: seriesItems,
-        onViewAll: () => {
-          setMovieCategory('webseries');
-          jumpToExplorer('movies');
-          void loadHindiMovies('webseries', '', 1, false);
-        },
-      },
-      {
-        title: 'South & Bollywood Blockbusters (Hindi Dubbed)',
-        items: southHindiItems,
-        onViewAll: () => jumpToExplorer('movies'),
-        onLoadMore: movieHasMore
-          ? () => void loadHindiMovies(movieCategory, movieSearch, moviePage + 1, true)
-          : undefined,
-        loadingMore: movieLoading,
-      },
-      {
-        title: 'Hollywood Sci-Fi & Action (Hindi Dubbed)',
-        items: sciFiItems,
-        onViewAll: () => {
-          setMovieCategory('hollywood');
-          jumpToExplorer('movies');
-          void loadHindiMovies('hollywood', '', 1, false);
-        },
-      },
-      {
-        title: 'Crime, Mystery & Suspense Thrillers',
-        items: crimeThrillerItems,
-        onViewAll: () => {
-          setMovieCategory('thriller');
-          jumpToExplorer('movies');
-          void loadHindiMovies('thriller', '', 1, false);
-        },
-      },
-      {
-        title: 'Hindi Dubbed Anime & Family Cartoons',
-        items: animeItems,
-        onViewAll: () => {
-          setMovieCategory('anime');
-          jumpToExplorer('movies');
-          void loadHindiMovies('anime', '', 1, false);
-        },
-      },
-      {
-        title: 'Hindi & Bhojpuri Hit Songs',
-        items: musicItems,
-        onViewAll: () => jumpToExplorer('songs'),
-        onLoadMore: songHasMore
-          ? () => void loadSongs(songCategory, songSearch, songPage + 1, true)
-          : undefined,
-        loadingMore: songLoading,
-      },
-      {
-        title: 'Live Study & Classes (UPSC · JEE · Coding · Boards)',
-        items: studyItems,
-        onViewAll: () => jumpToExplorer('study'),
-        onLoadMore: studyHasMore
-          ? () => void loadStudyStreams(studyCat, studySearch, studyPage + 1, true)
-          : undefined,
-        loadingMore: studyLoading,
-      },
       ...(youtubeAllStreams.length > 0
         ? [
             {
-              title: 'All YouTube Explorer (Movies · Study · Live · Shows)',
+              title: 'All YouTube Explorer',
+              variant: 'default' as const,
               items: youtubeAllStreams,
               onViewAll: () => jumpToExplorer('youtube'),
               onLoadMore: ytAllHasMore
@@ -2317,6 +2497,7 @@ export default function App() {
         : []),
       {
         title: 'OpenTube Movies & Indie Cinema',
+        variant: 'poster' as const,
         items: peertubeVideos,
         onViewAll: () => jumpToExplorer('peertube'),
         onLoadMore: peertubeHasMore
@@ -2325,7 +2506,8 @@ export default function App() {
         loadingMore: peertubeLoading,
       },
       {
-        title: 'Dub-Ready & Classic World Cinema',
+        title: 'Classic World Cinema',
+        variant: 'poster' as const,
         items: classicDubItems,
         onViewAll: () => jumpToExplorer('archive'),
       },
@@ -2558,12 +2740,16 @@ export default function App() {
     explorerSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  const totalNotifications =
+    social.totalUnreadSms +
+    (latestRelease && latestRelease.buildNumber > seenBuildNumber ? 1 : 0);
+
   return (
     <div className="min-h-screen cp-cinema-canvas text-zinc-100 pb-20 md:pb-12">
-      {/* Top Bar Contract: Zone 1 Brand wordmark — Zone 2 5 single-line nav links — Zone 3 1 primary action */}
-      <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#060609]/90 backdrop-blur-xl">
-        <div className="mx-auto flex h-14 md:h-16 max-w-7xl items-center justify-between gap-4 md:gap-8 px-4 md:px-8">
-          <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+      {/* Top OTT Header matching VYRO dark layout: Brand | Rounded Search Pill | Party CTA, Bell, Profile */}
+      <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#060609]/92 backdrop-blur-xl">
+        <div className="mx-auto flex h-14 md:h-16 max-w-7xl items-center justify-between gap-2.5 md:gap-5 px-3 md:px-8">
+          <div className="flex items-center gap-2 min-w-0 shrink-0">
             {canStepBack && (
               <button
                 type="button"
@@ -2586,34 +2772,232 @@ export default function App() {
                 setSearchQuery('');
                 setActiveVideoId(null);
               }}
-              className="inline-flex items-center gap-2.5 font-display text-xl font-bold tracking-tight text-white whitespace-nowrap shrink-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded"
+              className="inline-flex items-center gap-2 font-display text-lg md:text-xl font-extrabold tracking-tight text-white whitespace-nowrap shrink-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 rounded"
             >
               <OpenFrameEmblem className="h-7 w-7 shrink-0" />
-              <span className="bg-gradient-to-r from-white via-zinc-100 to-rose-200 bg-clip-text text-transparent">
+              <span className="tracking-wide bg-gradient-to-r from-white via-zinc-100 to-rose-200 bg-clip-text text-transparent">
                 CinePulse
               </span>
             </button>
           </div>
 
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
+          {/* Center Rounded Search Bar */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (activeTab !== 'browse') setActiveTab('browse');
+              void handleOnlineCatalogSearch(searchQuery);
+            }}
+            className="flex-1 max-w-md mx-1"
+          >
+            <div className="relative flex items-center">
+              <Search
+                className="pointer-events-none absolute left-3.5 h-4 w-4 text-zinc-400"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  if (e.target.value.trim() && activeTab !== 'browse') {
+                    setActiveTab('browse');
+                  }
+                }}
+                placeholder="Search Movies, Series, Shows..."
+                aria-label="Search streams"
+                className="w-full min-h-[38px] md:min-h-[40px] rounded-full border border-white/[0.1] bg-zinc-900/90 pl-9 pr-14 text-xs sm:text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+              />
+              {searchQuery.trim().length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                  className="absolute right-8 inline-flex h-6 w-6 items-center justify-center rounded-full text-zinc-400 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+              {searchQuery.trim().length >= 2 && (
+                <button
+                  type="submit"
+                  disabled={onlineSearchLoading}
+                  aria-label="Search Online"
+                  title="Search Online"
+                  className="absolute right-1.5 inline-flex h-7 w-7 items-center justify-center rounded-full bg-rose-600 text-white hover:bg-rose-500 disabled:opacity-50"
+                >
+                  {onlineSearchLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                </button>
+              )}
+            </div>
+          </form>
+
+          {/* Right Action Cluster: Party Gold Pill, Bell Notifications, User Avatar */}
+          <div className="relative flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setActiveTab('browse')}
-              className={`whitespace-nowrap shrink-0 py-1 transition-colors ${
-                activeTab === 'browse'
-                  ? 'text-white underline underline-offset-8 decoration-rose-500 decoration-2'
-                  : 'text-zinc-400 hover:text-zinc-100'
+              onClick={() => setActiveTab('party')}
+              className={`hidden sm:inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-3.5 text-xs font-bold transition-all whitespace-nowrap ${
+                activeTab === 'party'
+                  ? 'border-amber-400 bg-amber-500 text-zinc-950'
+                  : 'border-amber-400/60 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
               }`}
             >
-              Discover
+              <Crown className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+              <span>Party</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setNotificationsOpen((v) => !v)}
+              aria-label="Notifications"
+              className="relative inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/[0.1] bg-zinc-900/90 text-zinc-200 hover:bg-zinc-800 hover:text-white transition-colors"
+            >
+              <Bell className="h-4.5 w-4.5" aria-hidden="true" />
+              {totalNotifications > 0 && (
+                <span className="font-mono-tabular absolute -top-1 -right-1 flex min-w-[18px] h-[18px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">
+                  {totalNotifications}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('library')}
+              aria-label="Profile and Library"
+              title={`${social.me.displayName} · My List & Settings`}
+              className="flex h-9 w-9 items-center justify-center rounded-full border-2 border-white/25 text-xs font-extrabold text-white shadow hover:border-rose-400 transition-colors"
+              style={{ backgroundColor: social.me.avatarColor }}
+            >
+              {social.me.displayName.slice(0, 1).toUpperCase()}
+            </button>
+
+            {notificationsOpen && (
+              <div className="absolute right-0 top-12 z-50 w-72 sm:w-80 rounded-2xl border border-zinc-800 bg-zinc-950/95 p-3 shadow-2xl space-y-2.5">
+                <div className="flex items-center justify-between border-b border-zinc-800 pb-2">
+                  <span className="text-xs font-bold text-white">Activity &amp; Quick Tools</span>
+                  <button
+                    type="button"
+                    onClick={() => setNotificationsOpen(false)}
+                    className="text-zinc-400 hover:text-white"
+                    aria-label="Close notifications"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+
+                {social.totalUnreadSms > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotificationsOpen(false);
+                      setActiveTab('social');
+                    }}
+                    className="w-full rounded-xl border border-rose-500/40 bg-rose-950/35 px-3 py-2 text-left text-xs text-rose-100 hover:bg-rose-950/60"
+                  >
+                    {social.totalUnreadSms} unread chat message{social.totalUnreadSms === 1 ? '' : 's'} — Tap to open Chat &amp; Call
+                  </button>
+                )}
+
+                {latestRelease && latestRelease.buildNumber > seenBuildNumber && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotificationsOpen(false);
+                      void handleApplyAppUpdate();
+                    }}
+                    className="w-full rounded-xl border border-emerald-500/40 bg-emerald-950/35 px-3 py-2 text-left text-xs text-emerald-100 hover:bg-emerald-950/60"
+                  >
+                    Update ready: v{latestRelease.version} — Tap to apply
+                  </button>
+                )}
+
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotificationsOpen(false);
+                      setAddModalOpen(true);
+                    }}
+                    className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+                  >
+                    <Plus className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+                    <span>Add Stream</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotificationsOpen(false);
+                      setActiveTab('social');
+                    }}
+                    className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                    <span>Chat &amp; Call</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Clean Desktop Navigation Sub-Bar */}
+        <nav
+          aria-label="Desktop navigation"
+          className="hidden md:flex mx-auto max-w-7xl items-center justify-between border-t border-white/[0.05] px-8 h-10 text-xs font-semibold"
+        >
+          <div className="flex items-center gap-6">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('browse');
+                setCategoryFilter('All');
+              }}
+              className={`py-1 transition-colors ${
+                activeTab === 'browse' && categoryFilter === 'All'
+                  ? 'text-rose-400'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              Home
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('browse');
+                handleSelectCategoryDock('Hindi Dub', 'movies', { movieCat: 'all' });
+              }}
+              className={`py-1 transition-colors ${
+                activeTab === 'browse' && categoryFilter === 'Hindi Dub'
+                  ? 'text-rose-400'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              Movies
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('browse');
+                handleSelectCategoryDock('Series', 'movies', { movieCat: 'webseries' });
+              }}
+              className={`py-1 transition-colors ${
+                activeTab === 'browse' && categoryFilter === 'Series'
+                  ? 'text-rose-400'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              Web Series
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('reels')}
-              className={`whitespace-nowrap shrink-0 py-1 transition-colors ${
-                activeTab === 'reels'
-                  ? 'text-white underline underline-offset-8 decoration-rose-500 decoration-2'
-                  : 'text-zinc-400 hover:text-zinc-100'
+              className={`py-1 transition-colors ${
+                activeTab === 'reels' ? 'text-rose-400' : 'text-zinc-400 hover:text-white'
               }`}
             >
               Reels
@@ -2621,15 +3005,13 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('social')}
-              className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 py-1 transition-colors ${
-                activeTab === 'social'
-                  ? 'text-white underline underline-offset-8 decoration-rose-500 decoration-2'
-                  : 'text-zinc-400 hover:text-zinc-100'
+              className={`inline-flex items-center gap-1.5 py-1 transition-colors ${
+                activeTab === 'social' ? 'text-rose-400' : 'text-zinc-400 hover:text-white'
               }`}
             >
               <span>Chat &amp; Call</span>
               {social.totalUnreadSms > 0 && (
-                <span className="font-mono-tabular rounded-md bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                <span className="font-mono-tabular rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
                   {social.totalUnreadSms}
                 </span>
               )}
@@ -2637,10 +3019,8 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('party')}
-              className={`whitespace-nowrap shrink-0 py-1 transition-colors ${
-                activeTab === 'party'
-                  ? 'text-white underline underline-offset-8 decoration-rose-500 decoration-2'
-                  : 'text-zinc-400 hover:text-zinc-100'
+              className={`py-1 transition-colors ${
+                activeTab === 'party' ? 'text-rose-400' : 'text-zinc-400 hover:text-white'
               }`}
             >
               Watch Party
@@ -2648,25 +3028,23 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('library')}
-              className={`whitespace-nowrap shrink-0 py-1 transition-colors ${
-                activeTab === 'library'
-                  ? 'text-white underline underline-offset-8 decoration-rose-500 decoration-2'
-                  : 'text-zinc-400 hover:text-zinc-100'
+              className={`py-1 transition-colors ${
+                activeTab === 'library' ? 'text-rose-400' : 'text-zinc-400 hover:text-white'
               }`}
             >
               Library
             </button>
-          </nav>
+          </div>
 
           <button
             type="button"
             onClick={() => setAddModalOpen(true)}
-            className="cp-btn-primary inline-flex min-h-[38px] md:min-h-[40px] items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 text-zinc-300 hover:text-rose-400 transition-colors"
           >
-            <Plus className="h-4 w-4" aria-hidden="true" />
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Add Stream</span>
           </button>
-        </div>
+        </nav>
       </header>
 
       <main className="mx-auto max-w-7xl space-y-6 px-4 pt-4 md:px-8 md:pt-7">
@@ -2858,11 +3236,13 @@ export default function App() {
             me={social.me}
             connState={social.connState}
             users={social.users}
+            knownPeers={social.knownPeers}
             followingIds={social.followingIds}
             threads={social.threads}
             typingByUserId={social.typingByUserId}
             unreadByUserId={social.unreadByUserId}
             activeChatPartnerId={social.activeChatPartnerId}
+            activePartyCode={activePartyCode ?? undefined}
             onSelectChatPartner={(uid) => {
               if (uid) social.clearUnreadFor(uid);
               else social.setActiveChatPartnerId(null);
@@ -2874,14 +3254,16 @@ export default function App() {
             onStartCall={(peer, mode) => {
               void social.startCall(peer, mode);
             }}
+            onOpenAppInvite={handleOpenAppInvite}
           />
         ) : activeTab === 'party' ? (
           <WatchPartyRoom
             catalogVideos={partyCatalog}
             initialVideo={partyTargetVideo}
-            initialRoomCode={initialPartyCode}
+            initialRoomCode={activePartyCode}
             dataSaver={effectiveDataSaver}
             onFullDisplayChange={setPlayerFullDisplay}
+            onRoomCodeChange={(code) => setActivePartyCode(code)}
           />
         ) : activeTab === 'library' && librarySubTab === 'downloads' ? (
           <section aria-label="Downloads and offline files" className="space-y-6">
@@ -3034,324 +3416,322 @@ export default function App() {
               />
             )}
 
-            {/* Redesigned 12-Column Editorial Cinema Stage + Tonight's Lineup Switcher */}
+            {/* Full-Width OTT Hero Banner matching reference mockup */}
             {!activeVideo && activeTab === 'browse' && heroVideo && (
               <section
                 aria-label="Featured spotlight"
                 onMouseEnter={() => setHeroPaused(true)}
                 onMouseLeave={() => setHeroPaused(false)}
-                className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-stretch"
+                className="relative overflow-hidden rounded-3xl border border-white/[0.12] bg-zinc-950 shadow-[0_26px_70px_-24px_rgba(225,29,72,0.35)] min-h-[280px] sm:min-h-[370px] lg:min-h-[410px]"
               >
-                {/* Primary Hero Cinema Frame */}
-                <div className="lg:col-span-8 relative overflow-hidden rounded-3xl border border-white/[0.1] bg-zinc-950 shadow-[0_28px_80px_-26px_rgba(225,29,72,0.34)] min-h-[320px] sm:min-h-[400px]">
-                  {heroVideo.posterUrl && !heroImgFailed ? (
-                    <img
-                      src={optimizePosterUrl(heroVideo.posterUrl, effectiveDataSaver)}
-                      alt={sanitizeDisplayTitle(heroVideo.title)}
-                      loading="eager"
-                      decoding="async"
-                      referrerPolicy="no-referrer"
-                      onError={() => setHeroImgFailed(true)}
-                      className="absolute inset-0 h-full w-full object-cover transition-transform duration-700"
-                    />
-                  ) : (
-                    <div
-                      className={`absolute inset-0 h-full w-full bg-gradient-to-br ${heroVideo.fallbackGradient}`}
-                    />
-                  )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#060609] via-[#060609]/60 to-black/15" />
-                  <div className="absolute inset-0 bg-gradient-to-r from-[#060609]/95 via-[#060609]/50 to-transparent" />
+                {heroVideo.posterUrl && !heroImgFailed ? (
+                  <img
+                    src={optimizePosterUrl(heroVideo.posterUrl, effectiveDataSaver)}
+                    alt={sanitizeDisplayTitle(heroVideo.title)}
+                    loading="eager"
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                    onError={() => setHeroImgFailed(true)}
+                    className="absolute inset-0 h-full w-full object-cover"
+                  />
+                ) : (
+                  <div
+                    className={`absolute inset-0 h-full w-full bg-gradient-to-br ${heroVideo.fallbackGradient}`}
+                  />
+                )}
+                <div className="absolute inset-0 bg-gradient-to-t from-[#060609] via-[#060609]/55 to-black/10" />
+                <div className="absolute inset-0 bg-gradient-to-r from-[#060609]/95 via-[#060609]/55 to-transparent" />
 
-                  <div className="relative z-10 flex h-full flex-col justify-end p-5 sm:p-8 md:p-9">
-                    <div className="max-w-xl space-y-3">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-300">
-                        {isLiveStreamItem(heroVideo.duration, heroVideo.category) && (
-                          <>
-                            <span className="inline-flex items-center gap-1.5 font-semibold text-rose-400">
-                              <span
-                                className="h-2 w-2 rounded-full bg-rose-500 animate-pulse"
-                                aria-hidden="true"
-                              />
-                              <span>LIVE NOW</span>
-                            </span>
-                            <span aria-hidden="true">·</span>
-                          </>
-                        )}
-                        <span className="font-medium text-zinc-200">{heroVideo.category}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono-tabular">{heroVideo.year}</span>
-                        {heroVideo.rating && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="inline-flex items-center gap-1 text-amber-400 font-mono-tabular">
-                              <Star className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                              <span>IMDb {heroVideo.rating}</span>
-                            </span>
-                          </>
-                        )}
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono-tabular text-zinc-400">
-                          {heroVideo.servers.length}{' '}
-                          {heroVideo.servers.length === 1 ? 'feed' : 'feeds'}
+                <div className="relative z-10 flex h-full min-h-[280px] sm:min-h-[370px] lg:min-h-[410px] flex-col justify-end p-5 sm:p-8 md:p-10">
+                  <div className="max-w-xl space-y-2.5 sm:space-y-3">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold tracking-wider uppercase text-zinc-200">
+                      <span className="inline-flex items-center gap-1.5 text-rose-400">
+                        <OpenFrameEmblem className="h-3.5 w-3.5" />
+                        <span>
+                          {isLiveStreamItem(heroVideo.duration, heroVideo.category)
+                            ? 'LIVE STREAM'
+                            : 'CINEPULSE FEATURED'}
                         </span>
-                      </div>
-
-                      <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-white leading-[1.12] [text-wrap:balance]">
-                        {sanitizeDisplayTitle(heroVideo.title)}
-                      </h1>
-
-                      <p className="text-xs sm:text-sm text-zinc-300/95 line-clamp-2 leading-relaxed">
-                        {heroVideo.description}
-                      </p>
-
-                      <div className="flex flex-wrap items-center gap-2.5 pt-2">
-                        <button
-                          type="button"
-                          onClick={() => handleSelectVideo(heroVideo)}
-                          className="cp-btn-primary inline-flex min-h-[46px] items-center gap-2 rounded-2xl px-6 py-2.5 text-sm font-semibold whitespace-nowrap shrink-0"
-                        >
-                          <Eye className="h-4 w-4" aria-hidden="true" />
-                          <span>
-                            {isLiveStreamItem(heroVideo.duration, heroVideo.category)
-                              ? 'Watch Live'
-                              : 'Watch Now'}
-                          </span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleStartWatchParty(heroVideo)}
-                          className="cp-btn-emerald inline-flex min-h-[46px] items-center gap-2 rounded-2xl px-4.5 py-2.5 text-sm font-semibold whitespace-nowrap shrink-0"
-                        >
-                          <Users className="h-4 w-4" aria-hidden="true" />
-                          <span>Watch Party</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleToggleSave(heroVideo.id)}
-                          className="cp-btn-glass inline-flex min-h-[46px] items-center gap-2 rounded-2xl px-4.5 py-2.5 text-sm font-semibold whitespace-nowrap shrink-0"
-                        >
-                          <Bookmark
-                            className={`h-4 w-4 ${
-                              watchlistIds.includes(heroVideo.id) ? 'fill-current text-rose-400' : ''
-                            }`}
-                            aria-hidden="true"
-                          />
-                          <span>{watchlistIds.includes(heroVideo.id) ? 'Saved' : 'Save'}</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Right Lineup Switcher Rail (Zero Collision on Artwork) */}
-                {heroSpotlights.length > 1 && (
-                  <aside className="lg:col-span-4 flex flex-col justify-between rounded-3xl border border-white/[0.08] cp-card-surface p-3.5 sm:p-4">
-                    <div className="flex items-center justify-between px-1 pb-2.5">
-                      <div className="flex items-center gap-2">
-                        <span className="h-4 w-1 rounded-full bg-rose-500" aria-hidden="true" />
-                        <h2 className="font-display text-sm font-bold tracking-tight text-white">
-                          Tonight&apos;s Spotlight
-                        </h2>
-                      </div>
-                      <span className="font-mono-tabular text-[11px] text-zinc-400">
-                        {(heroIndex % heroSpotlights.length) + 1}/{heroSpotlights.length}
                       </span>
                     </div>
 
-                    <div className="flex lg:flex-col gap-2.5 overflow-x-auto lg:overflow-visible no-scrollbar">
+                    <h1 className="text-2xl sm:text-4xl lg:text-[42px] font-extrabold tracking-tight text-white leading-[1.08] [text-wrap:balance] drop-shadow">
+                      {sanitizeDisplayTitle(heroVideo.title)}
+                    </h1>
+
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-300">
+                      <span className="font-semibold text-white">{heroVideo.category}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-tabular">{heroVideo.year}</span>
+                      {heroVideo.rating && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 text-amber-400 font-mono-tabular font-semibold">
+                            <Star className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                            <span>{heroVideo.rating}</span>
+                          </span>
+                        </>
+                      )}
+                      <span className="rounded border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold text-amber-300">
+                        {isLiveStreamItem(heroVideo.duration, heroVideo.category) ? 'LIVE HD' : 'HD'}
+                      </span>
+                    </div>
+
+                    <p className="text-xs sm:text-sm text-zinc-300/95 line-clamp-2 leading-relaxed max-w-lg">
+                      {heroVideo.description}
+                    </p>
+
+                    <div className="flex flex-wrap items-center gap-2.5 pt-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectVideo(heroVideo)}
+                        className="cp-btn-primary inline-flex min-h-[44px] items-center gap-2 rounded-full px-6 py-2 text-xs sm:text-sm font-bold whitespace-nowrap shrink-0"
+                      >
+                        <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+                        <span>Watch Now</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSave(heroVideo.id)}
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-white/25 bg-black/55 px-5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-white/15 backdrop-blur-md whitespace-nowrap shrink-0 transition-colors"
+                      >
+                        {watchlistIds.includes(heroVideo.id) ? (
+                          <Check className="h-4 w-4 text-rose-400" aria-hidden="true" />
+                        ) : (
+                          <Plus className="h-4 w-4" aria-hidden="true" />
+                        )}
+                        <span>{watchlistIds.includes(heroVideo.id) ? 'In My List' : 'My List'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleStartWatchParty(heroVideo)}
+                        aria-label="Start Watch Party"
+                        title="Watch together in Watch Party"
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-950/60 px-4 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-600 hover:text-white backdrop-blur-md whitespace-nowrap shrink-0 transition-colors"
+                      >
+                        <Users className="h-4 w-4" aria-hidden="true" />
+                        <span className="hidden sm:inline">Party</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Hero Pagination Dots matching reference mockup */}
+                  {heroSpotlights.length > 1 && (
+                    <div
+                      className="mt-4 sm:mt-0 sm:absolute sm:bottom-6 sm:right-7 flex items-center gap-1.5"
+                      role="tablist"
+                      aria-label="Hero spotlight slides"
+                    >
                       {heroSpotlights.map((spot, idx) => {
-                        const isSelected = heroIndex % heroSpotlights.length === idx;
-                        const spotLive = isLiveStreamItem(spot.duration, spot.category);
+                        const active = heroIndex % heroSpotlights.length === idx;
                         return (
                           <button
-                            key={`hero-spot-${spot.id}`}
+                            key={`dot-${spot.id}`}
                             type="button"
                             onClick={() => setHeroIndex(idx)}
-                            className={`group/spot flex items-center gap-3 w-64 sm:w-72 lg:w-full shrink-0 rounded-2xl border p-2 text-left transition-all ${
-                              isSelected
-                                ? 'border-rose-500/80 bg-gradient-to-r from-rose-950/60 to-zinc-900/95 shadow-[0_8px_22px_-10px_rgba(225,29,72,0.5)]'
-                                : 'border-white/[0.06] bg-zinc-950/60 hover:border-white/20 hover:bg-zinc-900/80'
+                            aria-label={`Spotlight ${idx + 1}: ${sanitizeDisplayTitle(spot.title)}`}
+                            className={`h-2 rounded-full transition-all ${
+                              active ? 'w-5 bg-rose-500' : 'w-2 bg-white/35 hover:bg-white/60'
                             }`}
-                          >
-                            <div className="relative h-14 w-24 shrink-0 overflow-hidden rounded-xl bg-zinc-900">
-                              {spot.posterUrl ? (
-                                <img
-                                  src={optimizePosterUrl(spot.posterUrl, effectiveDataSaver)}
-                                  alt={sanitizeDisplayTitle(spot.title)}
-                                  referrerPolicy="no-referrer"
-                                  className="h-full w-full object-cover transition-transform duration-300 group-hover/spot:scale-105"
-                                />
-                              ) : (
-                                <div
-                                  className={`h-full w-full bg-gradient-to-br ${spot.fallbackGradient}`}
-                                />
-                              )}
-                            </div>
-
-                            <div className="min-w-0 flex-1 space-y-0.5">
-                              <div className="flex items-center gap-1.5 text-[11px]">
-                                <span
-                                  className={`font-semibold truncate ${
-                                    isSelected ? 'text-rose-300' : 'text-zinc-400'
-                                  }`}
-                                >
-                                  {spot.category}
-                                </span>
-                                <span aria-hidden="true" className="text-zinc-600">
-                                  ·
-                                </span>
-                                <span className="font-mono-tabular text-zinc-500">
-                                  {spotLive ? '24x7' : spot.duration}
-                                </span>
-                              </div>
-                              <p className="text-xs sm:text-[13px] font-semibold text-white line-clamp-2 leading-snug">
-                                {sanitizeDisplayTitle(spot.title)}
-                              </p>
-                            </div>
-                          </button>
+                          />
                         );
                       })}
                     </div>
-                  </aside>
-                )}
+                  )}
+                </div>
               </section>
             )}
 
-            {/* Category Dock + Workspace Search & Quick Utility Bar */}
-            <section aria-label="Categories and search" className="space-y-3.5">
+            {/* Glowing Category Tile Strip (Movies, Web Series, Songs, Shows, Cricket, News, More) */}
+            <section aria-label="Categories" className="space-y-3">
               {activeTab === 'browse' && (
-                <div
-                  className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1"
-                  role="tablist"
-                  aria-label="Browse categories"
-                >
-                  {CATEGORY_DOCK.map((cat) => {
-                    const Icon = getCategoryIcon(cat.id);
-                    const isSelected = categoryFilter === cat.id;
-                    return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={isSelected}
-                        onClick={() => handleSelectCategoryDock(cat.id, cat.explorer)}
-                        className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
-                          isSelected
-                            ? 'cp-btn-primary'
-                            : 'cp-btn-glass text-zinc-300'
-                        }`}
-                      >
-                        <Icon
-                          className={`h-3.5 w-3.5 shrink-0 ${
-                            isSelected ? 'text-white' : 'text-rose-400'
+                <>
+                  <div className="grid grid-cols-4 sm:grid-cols-7 gap-2 sm:gap-3">
+                    {GLOWING_CATEGORIES.map((tile) => {
+                      const isSelected = categoryFilter === tile.filter;
+                      const TileIcon =
+                        tile.id === 'trending_movies'
+                          ? Film
+                          : tile.id === 'webseries'
+                          ? Clapperboard
+                          : tile.id === 'songs'
+                          ? Music
+                          : tile.id === 'tvshows'
+                          ? Tv
+                          : tile.id === 'cricket'
+                          ? Trophy
+                          : Radio;
+                      return (
+                        <button
+                          key={tile.id}
+                          type="button"
+                          onClick={() =>
+                            handleSelectCategoryDock(tile.filter, tile.explorer, {
+                              movieCat: tile.movieCat,
+                              songCat: tile.songCat,
+                            })
+                          }
+                          className={`group flex min-h-[64px] sm:min-h-[70px] flex-col items-center justify-center gap-1 rounded-2xl border bg-gradient-to-b px-2 py-2 text-white transition-transform active:scale-95 ${
+                            tile.gradientClass
+                          } ${isSelected ? 'ring-2 ring-white/80 scale-[1.02]' : 'opacity-95 hover:opacity-100'}`}
+                        >
+                          <TileIcon className="h-5 w-5 drop-shadow" aria-hidden="true" />
+                          <span className="text-[11px] sm:text-xs font-bold tracking-tight truncate max-w-full">
+                            {tile.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+
+                    <button
+                      type="button"
+                      onClick={() => setMoreCategoriesOpen((v) => !v)}
+                      className={`flex min-h-[64px] sm:min-h-[70px] flex-col items-center justify-center gap-1 rounded-2xl border px-2 py-2 transition-colors ${
+                        moreCategoriesOpen
+                          ? 'border-rose-500 bg-rose-950/60 text-white'
+                          : 'border-white/[0.14] bg-zinc-900/90 text-zinc-200 hover:bg-zinc-800'
+                      }`}
+                    >
+                      <div className="flex items-center gap-0.5">
+                        <LayoutGrid className="h-4.5 w-4.5" aria-hidden="true" />
+                        <ChevronDown
+                          className={`h-3.5 w-3.5 transition-transform ${
+                            moreCategoriesOpen ? 'rotate-180' : ''
                           }`}
                           aria-hidden="true"
                         />
-                        <span>{cat.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between rounded-2xl border border-white/[0.07] cp-card-surface p-2.5 sm:p-3">
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void handleOnlineCatalogSearch(searchQuery);
-                  }}
-                  className="flex flex-1 items-center gap-2"
-                >
-                  <div className="relative flex-1">
-                    <Search
-                      className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="search"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search any movie, Bigg Boss, cricket, study class, or song..."
-                      aria-label="Search streams"
-                      className="w-full min-h-[44px] rounded-xl border border-white/[0.08] bg-zinc-950/80 pl-10 pr-4 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
-                    />
+                      </div>
+                      <span className="text-[11px] sm:text-xs font-bold">More</span>
+                    </button>
                   </div>
-                  {searchQuery.trim().length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      aria-label="Clear search"
-                      className="cp-btn-glass inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-zinc-300"
-                    >
-                      <X className="h-4 w-4" aria-hidden="true" />
-                    </button>
+
+                  {/* Expandable More Genres & Tools Tray */}
+                  {moreCategoriesOpen && (
+                    <div className="rounded-2xl border border-white/[0.08] cp-card-surface p-3 space-y-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {[
+                          {
+                            label: 'South Hindi',
+                            action: () => {
+                              setMovieCategory('south');
+                              jumpToExplorer('movies');
+                              void loadHindiMovies('south', '', 1, false);
+                            },
+                          },
+                          {
+                            label: 'Bollywood',
+                            action: () => {
+                              setMovieCategory('bollywood');
+                              jumpToExplorer('movies');
+                              void loadHindiMovies('bollywood', '', 1, false);
+                            },
+                          },
+                          {
+                            label: 'Bhojpuri',
+                            action: () => {
+                              setMovieCategory('bhojpuri_movies');
+                              jumpToExplorer('movies');
+                              void loadHindiMovies('bhojpuri_movies', '', 1, false);
+                            },
+                          },
+                          {
+                            label: 'Live Study',
+                            action: () =>
+                              handleSelectCategoryDock('Study & Live', 'study'),
+                          },
+                          {
+                            label: 'World Live TV',
+                            action: () => jumpToExplorer('worldtv'),
+                          },
+                          {
+                            label: 'Anime & Kids',
+                            action: () =>
+                              handleSelectCategoryDock('Animation', 'movies', {
+                                movieCat: 'anime',
+                              }),
+                          },
+                          {
+                            label: 'World Archive',
+                            action: () => handleSelectCategoryDock('Classic', 'archive'),
+                          },
+                          {
+                            label: 'Dub Studio',
+                            action: () => {
+                              setLibrarySubTab('dub');
+                              setActiveTab('library');
+                            },
+                          },
+                        ].map((chip) => (
+                          <button
+                            key={chip.label}
+                            type="button"
+                            onClick={() => {
+                              setMoreCategoriesOpen(false);
+                              chip.action();
+                            }}
+                            className="inline-flex min-h-[36px] items-center rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs font-semibold text-zinc-200 hover:border-rose-500/50 hover:text-white"
+                          >
+                            {chip.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setDesktopMode((v) => !v)}
+                          className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold ${
+                            desktopMode ? 'cp-btn-primary' : 'cp-btn-glass text-zinc-300'
+                          }`}
+                        >
+                          <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{desktopMode ? 'Laptop View' : 'Mobile View'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={cycleDataSaverMode}
+                          className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold ${
+                            effectiveDataSaver ? 'cp-btn-emerald' : 'cp-btn-glass text-zinc-300'
+                          }`}
+                        >
+                          <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>
+                            {dataSaverMode === 'auto'
+                              ? effectiveDataSaver
+                                ? 'Kam Net (Auto)'
+                                : 'Auto Net'
+                              : dataSaverMode === 'on'
+                              ? 'Kam Net ON'
+                              : 'HD Mode'}
+                          </span>
+                        </button>
+
+                        <PWAInstallButton />
+
+                        <button
+                          type="button"
+                          onClick={() => setAddModalOpen(true)}
+                          className="cp-btn-glass inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-zinc-200"
+                        >
+                          <Plus className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+                          <span>Add Stream</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setFeedModalOpen(true)}
+                          className="cp-btn-glass inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-zinc-200"
+                        >
+                          <span>Import Feed</span>
+                        </button>
+                      </div>
+                    </div>
                   )}
-                  {searchQuery.trim().length >= 2 && (
-                    <button
-                      type="submit"
-                      disabled={onlineSearchLoading}
-                      className="cp-btn-primary inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-4 text-xs font-semibold disabled:opacity-50 whitespace-nowrap shrink-0"
-                    >
-                      {onlineSearchLoading ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Search className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                      <span>Search Online</span>
-                    </button>
-                  )}
-                </form>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setDesktopMode((v) => !v)}
-                    title="Switch between Laptop Widescreen Desktop View and Mobile Touch View"
-                    className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 ${
-                      desktopMode
-                        ? 'cp-btn-primary'
-                        : 'cp-btn-glass text-zinc-300'
-                    }`}
-                  >
-                    <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{desktopMode ? 'Laptop View' : 'Mobile View'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={cycleDataSaverMode}
-                    title="Toggle Low-Data / Slow Network Mode"
-                    className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 ${
-                      effectiveDataSaver
-                        ? 'cp-btn-emerald'
-                        : 'cp-btn-glass text-zinc-300'
-                    }`}
-                  >
-                    <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>
-                      {dataSaverMode === 'auto'
-                        ? effectiveDataSaver
-                          ? 'Kam Net (Auto)'
-                          : 'Auto Net'
-                        : dataSaverMode === 'on'
-                        ? 'Kam Net ON'
-                        : 'HD Mode'}
-                    </span>
-                  </button>
-
-                  <PWAInstallButton />
-
-                  <button
-                    type="button"
-                    onClick={() => setFeedModalOpen(true)}
-                    className="cp-btn-glass inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-zinc-200 whitespace-nowrap shrink-0"
-                  >
-                    <span>Import Feed</span>
-                  </button>
-                </div>
-              </div>
+                </>
+              )}
 
               {!showHotstarShelves && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/[0.08] cp-card-surface px-4 py-3 text-xs text-zinc-400">
@@ -3360,14 +3740,14 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setCategoryFilter('All')}
-                        className="cp-btn-glass inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-zinc-100"
+                        className="cp-btn-glass inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-zinc-100"
                       >
                         <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>All Categories</span>
+                        <span>Back to Home</span>
                       </button>
                     )}
                     <h2 className="font-display text-sm sm:text-base font-bold text-white">
-                      {isWatchlistView ? 'Saved Watchlist' : `${categoryFilter} Category`}
+                      {isWatchlistView ? 'Saved Watchlist' : `${categoryFilter}`}
                     </h2>
                   </div>
                   <span className="font-mono-tabular">
@@ -3377,31 +3757,57 @@ export default function App() {
               )}
             </section>
 
-            {/* Smooth Auto-Sliding OTT Category Shelves OR Filtered Grid */}
+            {/* Ordered OTT Shelves (Trending Movies -> Web Series -> Songs -> Continue Watching -> Shows -> Cricket -> News -> South -> Bollywood -> Bhojpuri) */}
             {showHotstarShelves ? (
-              <div className="space-y-9">
+              <div className="space-y-8">
+                {slidingShelves.slice(0, 3).map((shelf) => (
+                  <CinemaCarouselShelf
+                    key={shelf.title}
+                    title={shelf.title}
+                    items={shelf.items}
+                    activeVideoId={activeVideoId}
+                    watchlistIds={watchlistIds}
+                    dataSaver={effectiveDataSaver}
+                    variant={shelf.variant}
+                    onPlay={handleSelectVideo}
+                    onToggleSave={handleToggleSave}
+                    onWatchParty={handleStartWatchParty}
+                    onDownload={handleQuickDownloadVideo}
+                    onRemove={handleRemoveVideo}
+                    onViewAll={shelf.onViewAll}
+                    onLoadMore={shelf.onLoadMore}
+                    loadingMore={shelf.loadingMore}
+                  />
+                ))}
+
                 {historyEntries.length > 0 && (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <h2 className="font-display text-lg font-semibold text-white flex items-center gap-2">
-                        <History className="h-4.5 w-4.5 text-rose-500" aria-hidden="true" />
-                        <span>Continue Watching</span>
-                      </h2>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-end">
                       <button
                         type="button"
                         onClick={() => setHistoryEntries(clearWatchHistory())}
-                        className="text-xs text-zinc-400 hover:text-zinc-200 whitespace-nowrap"
+                        className="text-[11px] text-zinc-400 hover:text-zinc-200 whitespace-nowrap"
                       >
                         Clear History
                       </button>
                     </div>
                     <CinemaCarouselShelf
-                      title="Recently Watched"
+                      title="Continue Watching"
                       items={historyEntries.map((h) => h.video)}
                       activeVideoId={activeVideoId}
                       watchlistIds={watchlistIds}
                       dataSaver={effectiveDataSaver}
-                      autoSlideDefault={false}
+                      variant="continue"
+                      progressMap={Object.fromEntries(
+                        historyEntries.map((h) => [
+                          h.video.id,
+                          h.durationSec && h.durationSec > 0 && h.progressSec
+                            ? Math.round((h.progressSec / h.durationSec) * 100)
+                            : h.progressSec && h.progressSec > 60
+                            ? 58
+                            : 34,
+                        ])
+                      )}
                       onPlay={(v) => {
                         const hit = historyEntries.find((h) => h.video.id === v.id);
                         handleSelectVideo(v, hit?.progressSec);
@@ -3414,7 +3820,7 @@ export default function App() {
                   </div>
                 )}
 
-                {slidingShelves.map((shelf) => (
+                {slidingShelves.slice(3).map((shelf) => (
                   <CinemaCarouselShelf
                     key={shelf.title}
                     title={shelf.title}
@@ -3422,6 +3828,7 @@ export default function App() {
                     activeVideoId={activeVideoId}
                     watchlistIds={watchlistIds}
                     dataSaver={effectiveDataSaver}
+                    variant={shelf.variant}
                     onPlay={handleSelectVideo}
                     onToggleSave={handleToggleSave}
                     onWatchParty={handleStartWatchParty}
@@ -3440,6 +3847,7 @@ export default function App() {
                     activeVideoId={activeVideoId}
                     watchlistIds={watchlistIds}
                     dataSaver={effectiveDataSaver}
+                    variant="poster"
                     onPlay={handleSelectVideo}
                     onToggleSave={handleToggleSave}
                     onWatchParty={handleStartWatchParty}
@@ -5270,34 +5678,60 @@ export default function App() {
         </footer>
       )}
 
-      {/* Mobile Thumb Navigation Bar (5 Tabs) */}
+      {/* Mobile Bottom Navigation Bar matching reference layout */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed bottom-0 left-0 right-0 z-40 grid h-15 grid-cols-5 border-t border-white/[0.08] bg-[#060609]/92 backdrop-blur-xl md:hidden"
+        className="fixed bottom-0 left-0 right-0 z-40 grid h-15 grid-cols-6 border-t border-white/[0.08] bg-[#060609]/95 backdrop-blur-xl md:hidden"
       >
         <button
           type="button"
-          onClick={() => setActiveTab('browse')}
-          className={`relative flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors ${
-            activeTab === 'browse' ? 'text-rose-400' : 'text-zinc-400'
+          onClick={() => {
+            setActiveTab('browse');
+            setCategoryFilter('All');
+            setActiveVideoId(null);
+          }}
+          className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[48px] transition-colors ${
+            activeTab === 'browse' && categoryFilter === 'All'
+              ? 'text-rose-400'
+              : 'text-zinc-400'
           }`}
         >
-          {activeTab === 'browse' && (
-            <span className="absolute top-0 h-0.5 w-8 rounded-full bg-rose-500" aria-hidden="true" />
+          {activeTab === 'browse' && categoryFilter === 'All' && (
+            <span className="absolute top-0 h-0.5 w-7 rounded-full bg-rose-500" aria-hidden="true" />
           )}
           <Home className="h-4.5 w-4.5" aria-hidden="true" />
-          <span className="text-[10px] font-semibold">Discover</span>
+          <span className="text-[10px] font-semibold">Home</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('browse');
+            setActiveVideoId(null);
+            handleSelectCategoryDock('Hindi Dub', 'movies', { movieCat: 'all' });
+          }}
+          className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[48px] transition-colors ${
+            activeTab === 'browse' && categoryFilter === 'Hindi Dub'
+              ? 'text-rose-400'
+              : 'text-zinc-400'
+          }`}
+        >
+          {activeTab === 'browse' && categoryFilter === 'Hindi Dub' && (
+            <span className="absolute top-0 h-0.5 w-7 rounded-full bg-rose-500" aria-hidden="true" />
+          )}
+          <Film className="h-4.5 w-4.5" aria-hidden="true" />
+          <span className="text-[10px] font-semibold">Movies</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('reels')}
-          className={`relative flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors ${
+          className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[48px] transition-colors ${
             activeTab === 'reels' ? 'text-rose-400' : 'text-zinc-400'
           }`}
         >
           {activeTab === 'reels' && (
-            <span className="absolute top-0 h-0.5 w-8 rounded-full bg-rose-500" aria-hidden="true" />
+            <span className="absolute top-0 h-0.5 w-7 rounded-full bg-rose-500" aria-hidden="true" />
           )}
           <Clapperboard className="h-4.5 w-4.5" aria-hidden="true" />
           <span className="text-[10px] font-semibold">Reels</span>
@@ -5306,17 +5740,17 @@ export default function App() {
         <button
           type="button"
           onClick={() => setActiveTab('social')}
-          className={`relative flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors ${
+          className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[48px] transition-colors ${
             activeTab === 'social' ? 'text-rose-400' : 'text-zinc-400'
           }`}
         >
           {activeTab === 'social' && (
-            <span className="absolute top-0 h-0.5 w-8 rounded-full bg-rose-500" aria-hidden="true" />
+            <span className="absolute top-0 h-0.5 w-7 rounded-full bg-rose-500" aria-hidden="true" />
           )}
           <MessageCircle className="h-4.5 w-4.5" aria-hidden="true" />
           <span className="text-[10px] font-semibold">Chat</span>
           {social.totalUnreadSms > 0 && (
-            <span className="font-mono-tabular absolute right-3 top-1.5 rounded-md bg-rose-600 px-1 text-[9px] font-bold leading-tight text-white">
+            <span className="font-mono-tabular absolute right-2 top-1.5 rounded-full bg-rose-600 px-1 text-[9px] font-bold leading-tight text-white">
               {social.totalUnreadSms}
             </span>
           )}
@@ -5325,12 +5759,12 @@ export default function App() {
         <button
           type="button"
           onClick={() => setActiveTab('party')}
-          className={`relative flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors ${
+          className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[48px] transition-colors ${
             activeTab === 'party' ? 'text-rose-400' : 'text-zinc-400'
           }`}
         >
           {activeTab === 'party' && (
-            <span className="absolute top-0 h-0.5 w-8 rounded-full bg-rose-500" aria-hidden="true" />
+            <span className="absolute top-0 h-0.5 w-7 rounded-full bg-rose-500" aria-hidden="true" />
           )}
           <Users className="h-4.5 w-4.5" aria-hidden="true" />
           <span className="text-[10px] font-semibold">Party</span>
@@ -5339,15 +5773,15 @@ export default function App() {
         <button
           type="button"
           onClick={() => setActiveTab('library')}
-          className={`relative flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors ${
+          className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[48px] transition-colors ${
             activeTab === 'library' ? 'text-rose-400' : 'text-zinc-400'
           }`}
         >
           {activeTab === 'library' && (
-            <span className="absolute top-0 h-0.5 w-8 rounded-full bg-rose-500" aria-hidden="true" />
+            <span className="absolute top-0 h-0.5 w-7 rounded-full bg-rose-500" aria-hidden="true" />
           )}
           <Bookmark className="h-4.5 w-4.5" aria-hidden="true" />
-          <span className="text-[10px] font-semibold">Library</span>
+          <span className="text-[10px] font-semibold">Profile</span>
         </button>
       </nav>
 

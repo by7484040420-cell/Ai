@@ -47,7 +47,15 @@ import {
   type SubtitleCue,
 } from '../utils/onDeviceDub.ts';
 import { CleanCinemaFrame } from './CleanCinemaFrame.tsx';
-import { apiUrl, resolveMediaUrl, setNativeImmersiveMode, wsUrl } from '../utils/appRuntime.ts';
+import {
+  apiUrl,
+  buildInviteUrl,
+  copyTextSafe,
+  parseAppInviteLink,
+  resolveMediaUrl,
+  setNativeImmersiveMode,
+  wsUrl,
+} from '../utils/appRuntime.ts';
 import { isHlsStreamUrl, useHlsVideo } from '../utils/useHlsVideo.ts';
 
 function formatClockTime(seconds: number): string {
@@ -86,6 +94,7 @@ interface WatchPartyRoomProps {
   initialRoomCode?: string | null;
   dataSaver?: boolean;
   onFullDisplayChange?: (full: boolean) => void;
+  onRoomCodeChange?: (roomCode: string) => void;
 }
 
 const RTC_CONFIG: RTCConfiguration = {
@@ -122,6 +131,7 @@ export function WatchPartyRoom({
   initialRoomCode,
   dataSaver = false,
   onFullDisplayChange,
+  onRoomCodeChange,
 }: WatchPartyRoomProps) {
   const defaultMovie = useMemo(() => {
     if (initialVideo && initialVideo.servers.length > 0) return initialVideo;
@@ -218,6 +228,8 @@ export function WatchPartyRoom({
   const fullChatInputRef = useRef<HTMLInputElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const pendingIceByPeerRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const pendingChatQueueRef = useRef<Array<{ id: string; text: string }>>([]);
   const isRemoteSyncRef = useRef(false);
   const typingTimerRef = useRef<number | null>(null);
   const lastCueIdxRef = useRef<number>(-1);
@@ -277,14 +289,10 @@ export function WatchPartyRoom({
     } catch {
       // Ignore URL update errors
     }
-  }, [activeRoomId]);
+    onRoomCodeChange?.(activeRoomId);
+  }, [activeRoomId, onRoomCodeChange]);
 
-  const inviteUrl = useMemo(() => {
-    if (typeof window === 'undefined') return '';
-    const url = new URL(window.location.href);
-    url.searchParams.set('party', activeRoomId);
-    return url.toString();
-  }, [activeRoomId]);
+  const inviteUrl = useMemo(() => buildInviteUrl({ party: activeRoomId }), [activeRoomId]);
 
   const whatsappHref = useMemo(() => {
     const text = `Join my Watch Party on CinePulse!\nMovie: ${roomVideoTitle}\nRoom Code: ${activeRoomId}\nTap to watch, video call & chat together: ${inviteUrl}`;
@@ -314,6 +322,7 @@ export function WatchPartyRoom({
   }, [activeCues, currentTimeSec]);
 
   const cleanupPeerConnection = useCallback((remotePeerId: string) => {
+    pendingIceByPeerRef.current.delete(remotePeerId);
     const pc = peerConnectionsRef.current.get(remotePeerId);
     if (pc) {
       pc.close();
@@ -439,6 +448,19 @@ export function WatchPartyRoom({
     [myPeerId, getOrCreatePeerConnection, callPeer]
   );
 
+  const flushPendingIce = useCallback(async (pc: RTCPeerConnection, remotePeerId: string) => {
+    const queued = pendingIceByPeerRef.current.get(remotePeerId);
+    if (!queued || queued.length === 0 || !pc.remoteDescription) return;
+    pendingIceByPeerRef.current.delete(remotePeerId);
+    for (const candidate of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch {
+        // Ignore stale candidate
+      }
+    }
+  }, []);
+
   const applyVideoSyncFromServer = useCallback((isPlaying: boolean, currentTime: number) => {
     const el = videoRef.current;
     if (!el) {
@@ -462,9 +484,23 @@ export function WatchPartyRoom({
     }, 350);
   }, []);
 
+  useEffect(() => {
+    if (!initialRoomCode) return;
+    const cleaned = initialRoomCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+    if (cleaned.length >= 4 && cleaned !== activeRoomId) {
+      cleanupAllRtc();
+      setMessages([]);
+      setRoomCodeInput(cleaned);
+      setActiveRoomId(cleaned);
+      setSyncNotice(`Joined Watch Party room ${cleaned}.`);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialRoomCode]);
+
   // Connect & auto-reconnect to /ws/watch-party
   useEffect(() => {
     let unmounted = false;
+    let heartbeatTimer: number | null = null;
 
     const connect = () => {
       if (unmounted) return;
@@ -498,6 +534,13 @@ export function WatchPartyRoom({
               : undefined,
           })
         );
+
+        if (heartbeatTimer) window.clearInterval(heartbeatTimer);
+        heartbeatTimer = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 20000);
       };
 
       ws.onmessage = async (event) => {
@@ -509,6 +552,7 @@ export function WatchPartyRoom({
         }
 
         const type = typeof msg.type === 'string' ? msg.type : '';
+        if (type === 'pong') return;
 
         if (type === 'party:error') {
           setPartyError(typeof msg.error === 'string' ? msg.error : 'Unable to join room.');
@@ -536,6 +580,12 @@ export function WatchPartyRoom({
               if (m.peerId !== myPeerId && myPeerId < m.peerId) {
                 void callPeer(m.peerId);
               }
+            }
+          }
+          if (pendingChatQueueRef.current.length > 0 && ws.readyState === WebSocket.OPEN) {
+            const queued = pendingChatQueueRef.current.splice(0, 20);
+            for (const qm of queued) {
+              ws.send(JSON.stringify({ type: 'chat:send', id: qm.id, text: qm.text }));
             }
           }
           return;
@@ -624,9 +674,22 @@ export function WatchPartyRoom({
           try {
             const pc = getOrCreatePeerConnection(fromPeerId);
             if (signalType === 'offer' && msg.payload) {
+              if (pc.signalingState !== 'stable') {
+                if (myPeerId > fromPeerId) {
+                  // Glare guard: polite peer rolls back before accepting offer
+                  try {
+                    await pc.setLocalDescription({ type: 'rollback' });
+                  } catch {
+                    return;
+                  }
+                } else {
+                  return;
+                }
+              }
               await pc.setRemoteDescription(
                 new RTCSessionDescription(msg.payload as RTCSessionDescriptionInit)
               );
+              await flushPendingIce(pc, fromPeerId);
               const answer = await pc.createAnswer();
               await pc.setLocalDescription(answer);
               ws.send(
@@ -638,11 +701,21 @@ export function WatchPartyRoom({
                 })
               );
             } else if (signalType === 'answer' && msg.payload) {
-              await pc.setRemoteDescription(
-                new RTCSessionDescription(msg.payload as RTCSessionDescriptionInit)
-              );
+              if (pc.signalingState === 'have-local-offer') {
+                await pc.setRemoteDescription(
+                  new RTCSessionDescription(msg.payload as RTCSessionDescriptionInit)
+                );
+                await flushPendingIce(pc, fromPeerId);
+              }
             } else if (signalType === 'ice' && msg.payload) {
-              await pc.addIceCandidate(new RTCIceCandidate(msg.payload as RTCIceCandidateInit));
+              const cand = msg.payload as RTCIceCandidateInit;
+              if (!pc.remoteDescription) {
+                const queue = pendingIceByPeerRef.current.get(fromPeerId) ?? [];
+                queue.push(cand);
+                pendingIceByPeerRef.current.set(fromPeerId, queue);
+              } else {
+                await pc.addIceCandidate(new RTCIceCandidate(cand));
+              }
             }
           } catch {
             // Ignore stale signaling race
@@ -651,15 +724,20 @@ export function WatchPartyRoom({
       };
 
       ws.onclose = () => {
+        if (heartbeatTimer) {
+          window.clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
+        }
         if (unmounted) return;
         setConnState('disconnected');
-        reconnectTimerRef.current = window.setTimeout(connect, 2500);
+        reconnectTimerRef.current = window.setTimeout(connect, 2200);
       };
     };
 
     connect();
     return () => {
       unmounted = true;
+      if (heartbeatTimer) window.clearInterval(heartbeatTimer);
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
       wsRef.current?.close();
       wsRef.current = null;
@@ -685,7 +763,7 @@ export function WatchPartyRoom({
     if (hudHideTimerRef.current) window.clearTimeout(hudHideTimerRef.current);
     setHudVisible(true);
     hudHideTimerRef.current = window.setTimeout(() => {
-      if (isFullDisplayRef.current && videoRef.current && !videoRef.current.paused) {
+      if (isFullDisplayRef.current && (!videoRef.current || !videoRef.current.paused)) {
         setHudVisible(false);
       }
     }, 3800);
@@ -747,7 +825,8 @@ export function WatchPartyRoom({
     };
   }, [exitFullDisplay, onFullDisplayChange]);
 
-  const enterFullDisplay = async () => {
+  const enterFullDisplay = () => {
+    // Flip UI state immediately on tap so Full Display never lags or freezes on mobile
     setUnreadFullDisplayCount(0);
     setIsFullDisplay(true);
     onFullDisplayChange?.(true);
@@ -755,16 +834,18 @@ export function WatchPartyRoom({
     scheduleHudAutoHide();
     const container = stageWrapperRef.current;
     if (container?.requestFullscreen) {
-      try {
-        await container.requestFullscreen();
-        usedNativeFullscreenRef.current = true;
-      } catch {
-        usedNativeFullscreenRef.current = false;
-      }
+      void container
+        .requestFullscreen()
+        .then(() => {
+          usedNativeFullscreenRef.current = true;
+        })
+        .catch(() => {
+          usedNativeFullscreenRef.current = false;
+        });
     }
     try {
       const ori = screen.orientation as { lock?: (mode: string) => Promise<void> };
-      await ori?.lock?.('landscape');
+      void ori?.lock?.('landscape')?.catch(() => {});
     } catch {
       // Orientation lock is optional on desktop/iOS browsers
     }
@@ -1055,12 +1136,21 @@ export function WatchPartyRoom({
 
     if (!camEnabled) {
       try {
-        const camStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 320 }, height: { ideal: 240 } },
-          audio: !micEnabled && (localStreamRef.current?.getAudioTracks().length ?? 0) === 0
-            ? { echoCancellation: true, noiseSuppression: true }
-            : false,
-        });
+        const wantAudio =
+          !micEnabled && (localStreamRef.current?.getAudioTracks().length ?? 0) === 0;
+        let camStream: MediaStream;
+        try {
+          camStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user' },
+            audio: wantAudio ? { echoCancellation: true, noiseSuppression: true } : false,
+          });
+        } catch {
+          // Retry video-only if audio combo failed on device
+          camStream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+        }
 
         const stream = localStreamRef.current ?? new MediaStream();
         for (const oldVid of stream.getVideoTracks()) {
@@ -1112,19 +1202,27 @@ export function WatchPartyRoom({
   const handleSendChat = (e?: FormEvent, quickEmoji?: string) => {
     e?.preventDefault();
     const text = (quickEmoji ?? chatInput).trim();
-    if (!text || wsRef.current?.readyState !== WebSocket.OPEN) return;
+    if (!text) return;
+    const msgId = `msg-${myPeerId}-${Date.now().toString(36)}`;
 
-    wsRef.current.send(
-      JSON.stringify({
-        type: 'chat:send',
-        id: `msg-${myPeerId}-${Date.now().toString(36)}`,
-        text,
-      })
-    );
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'chat:send',
+          id: msgId,
+          text,
+        })
+      );
+      if (!quickEmoji) {
+        wsRef.current.send(JSON.stringify({ type: 'chat:typing', isTyping: false }));
+      }
+    } else {
+      pendingChatQueueRef.current.push({ id: msgId, text });
+      setSyncNotice('Reconnecting — message queued and will send shortly.');
+    }
 
     if (!quickEmoji) {
       setChatInput('');
-      wsRef.current.send(JSON.stringify({ type: 'chat:typing', isTyping: false }));
     }
   };
 
@@ -1231,24 +1329,29 @@ export function WatchPartyRoom({
   };
 
   const handleCopyInvite = async () => {
-    try {
-      await navigator.clipboard.writeText(inviteUrl);
+    const ok = await copyTextSafe(inviteUrl);
+    if (ok) {
       setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2000);
-    } catch {
+      window.setTimeout(() => setCopiedLink(false), 2000);
+    } else {
       setSyncNotice(`Share this Room Code: ${activeRoomId}`);
     }
   };
 
   const handleJoinRoomSubmit = (e: FormEvent) => {
     e.preventDefault();
-    const cleaned = roomCodeInput.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+    setPartyError(null);
+    const parsed = parseAppInviteLink(roomCodeInput);
+    const cleaned =
+      parsed?.partyCode ||
+      roomCodeInput.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
     if (cleaned.length < 4) {
-      setPartyError('Room code must be at least 4 letters/numbers.');
+      setPartyError('Room code must be at least 4 letters/numbers (or paste a ?party= link).');
       return;
     }
     cleanupAllRtc();
     setMessages([]);
+    setRoomCodeInput(cleaned);
     setActiveRoomId(cleaned);
     setShowRoomSetup(false);
   };
@@ -1491,8 +1594,12 @@ export function WatchPartyRoom({
                     posterUrl={activeCatalogItem?.posterUrl}
                     dataSaver={dataSaver}
                     compact
+                    isFullDisplay={isFullDisplay}
+                    controlsVisible={hudVisible}
                     fillCover={fillCover}
                     disableNativeOverlay
+                    onRevealControls={scheduleHudAutoHide}
+                    onToggleFullDisplay={isFullDisplay ? exitFullDisplay : enterFullDisplay}
                   />
                 )}
 
@@ -1519,7 +1626,7 @@ export function WatchPartyRoom({
                     type="button"
                     onClick={enterFullDisplay}
                     aria-label="Enter Full Display with Chat and Faces"
-                    className="absolute right-2.5 top-2.5 inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/25 bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-md hover:bg-rose-600 transition-colors"
+                    className="absolute right-2.5 top-2.5 z-20 inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/25 bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-md hover:bg-rose-600 transition-colors"
                   >
                     <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Full Display</span>
@@ -1553,22 +1660,41 @@ export function WatchPartyRoom({
                       </button>
                     )}
 
-                    {/* Quick Exit pill when HUD auto-hides so user is never stuck in Full Display */}
+                    {/* Transparent top tap strip + Quick Exit & Controls pills when HUD auto-hides so iframe embeds never trap user */}
                     {!hudVisible && (
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        className="absolute left-3 top-3 z-[135] flex items-center gap-1.5"
-                      >
-                        <button
-                          type="button"
-                          onClick={exitFullDisplay}
-                          aria-label="Exit Full Display"
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-full border border-white/20 bg-black/60 px-2.5 py-1 text-[11px] font-semibold text-white/90 backdrop-blur-md hover:bg-zinc-800"
+                      <>
+                        <div
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            scheduleHudAutoHide();
+                          }}
+                          aria-hidden="true"
+                          className="absolute inset-x-0 top-0 h-11 z-[132]"
+                        />
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute left-3 top-3 z-[135] flex items-center gap-1.5"
                         >
-                          <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Exit</span>
-                        </button>
-                      </div>
+                          <button
+                            type="button"
+                            onClick={exitFullDisplay}
+                            aria-label="Exit Full Display"
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-white/25 bg-black/75 px-3 py-1 text-[11px] font-semibold text-white backdrop-blur-md hover:bg-rose-600"
+                          >
+                            <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Exit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={scheduleHudAutoHide}
+                            aria-label="Show Watch Party controls"
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-white/20 bg-black/70 px-2.5 py-1 text-[11px] font-semibold text-zinc-100 backdrop-blur-md hover:bg-zinc-800"
+                          >
+                            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Controls</span>
+                          </button>
+                        </div>
+                      </>
                     )}
 
                     {/* Auto-hiding Top Bar inside Full Display (Visible on tap or when paused) */}
@@ -2388,13 +2514,23 @@ function CallParticipantTile({
   customWidth?: number;
   customHeight?: number;
 }) {
-  const mediaRef = useRef<HTMLVideoElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
-    if (mediaRef.current) {
-      mediaRef.current.srcObject = stream;
+    if (videoRef.current) {
+      videoRef.current.srcObject = stream;
+      if (stream) {
+        void videoRef.current.play().catch(() => {});
+      }
     }
-  }, [stream]);
+    if (audioRef.current) {
+      audioRef.current.srcObject = stream;
+      if (stream && !muted) {
+        void audioRef.current.play().catch(() => {});
+      }
+    }
+  }, [stream, muted]);
 
   const sizeClass =
     customWidth && customHeight
@@ -2414,17 +2550,15 @@ function CallParticipantTile({
       }
       className={`relative ${sizeClass} shrink-0 rounded-xl border border-white/20 bg-zinc-900/95 overflow-hidden flex items-center justify-center shadow-lg`}
     >
-      {stream && (
+      {stream && !muted && <audio ref={audioRef} autoPlay playsInline className="hidden" />}
+
+      {stream && hasVideoTrack && member.camEnabled && (
         <video
-          ref={mediaRef}
+          ref={videoRef}
           autoPlay
           playsInline
-          muted={muted}
-          className={
-            hasVideoTrack && member.camEnabled
-              ? `h-full w-full object-cover ${isMe ? '-scale-x-100' : ''}`
-              : 'sr-only'
-          }
+          muted
+          className={`h-full w-full object-cover ${isMe ? '-scale-x-100' : ''}`}
         />
       )}
 

@@ -6897,11 +6897,35 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     }
   });
 
+  const partyHeartbeat = setInterval(() => {
+    for (const client of partyWss.clients) {
+      const flagged = client as WebSocket & { isAlive?: boolean };
+      if (flagged.isAlive === false) {
+        flagged.terminate();
+        continue;
+      }
+      flagged.isAlive = false;
+      try {
+        flagged.ping();
+      } catch {
+        // Ignore ping errors
+      }
+    }
+  }, 25_000);
+  partyWss.on('close', () => clearInterval(partyHeartbeat));
+
   partyWss.on('connection', (ws: WebSocket) => {
+    const aliveWs = ws as WebSocket & { isAlive?: boolean };
+    aliveWs.isAlive = true;
+    ws.on('pong', () => {
+      aliveWs.isAlive = true;
+    });
+
     let joinedRoom: PartyRoomState | null = null;
     let myPeerId = '';
 
     ws.on('message', (raw) => {
+      aliveWs.isAlive = true;
       let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(raw.toString()) as Record<string, unknown>;
@@ -6910,6 +6934,12 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
       }
 
       const type = typeof msg.type === 'string' ? msg.type : '';
+      if (type === 'ping') {
+        if (ws.readyState === ws.OPEN) {
+          ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+        }
+        return;
+      }
 
       if (type === 'party:join') {
         const roomId = sanitizeRoomCode(typeof msg.roomId === 'string' ? msg.roomId : 'PARTY1');
@@ -7244,10 +7274,34 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
   });
 
   // Real-Time Social WebSocket (/ws/social): Follow, Reels Likes/Comments, Direct SMS & WhatsApp-Style Calling
+  const socialHeartbeat = setInterval(() => {
+    for (const client of socialWss.clients) {
+      const flagged = client as WebSocket & { isAlive?: boolean };
+      if (flagged.isAlive === false) {
+        flagged.terminate();
+        continue;
+      }
+      flagged.isAlive = false;
+      try {
+        flagged.ping();
+      } catch {
+        // Ignore ping errors
+      }
+    }
+  }, 25_000);
+  socialWss.on('close', () => clearInterval(socialHeartbeat));
+
   socialWss.on('connection', (ws: WebSocket) => {
+    const aliveWs = ws as WebSocket & { isAlive?: boolean };
+    aliveWs.isAlive = true;
+    ws.on('pong', () => {
+      aliveWs.isAlive = true;
+    });
+
     let myUserId = '';
 
     ws.on('message', (raw) => {
+      aliveWs.isAlive = true;
       let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(raw.toString()) as Record<string, unknown>;
@@ -7256,6 +7310,12 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
       }
 
       const type = typeof msg.type === 'string' ? msg.type : '';
+      if (type === 'ping') {
+        if (ws.readyState === ws.OPEN) {
+          ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+        }
+        return;
+      }
 
       if (type === 'social:auth') {
         const uid =

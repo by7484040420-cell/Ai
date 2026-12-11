@@ -250,10 +250,11 @@ export function TheaterPlayer({
     controlsTimerRef.current = window.setTimeout(() => {
       setControlsVisible(false);
       controlsTimerRef.current = null;
-    }, 2400);
+    }, 3400);
   }, []);
 
-  const enterFullDisplay = useCallback(async () => {
+  const enterFullDisplay = useCallback(() => {
+    // Switch React layout immediately on tap so mobile never freezes waiting on fullscreen/orientation APIs
     setIsFullDisplay(true);
     setFillCover(true);
     onFullDisplayChange?.(true);
@@ -266,8 +267,14 @@ export function TheaterPlayer({
     if (stageEl) {
       try {
         if (stageEl.requestFullscreen) {
-          await stageEl.requestFullscreen();
-          usedNativeFullscreenRef.current = true;
+          void stageEl
+            .requestFullscreen()
+            .then(() => {
+              usedNativeFullscreenRef.current = true;
+            })
+            .catch(() => {
+              usedNativeFullscreenRef.current = false;
+            });
         } else if (stageEl.webkitRequestFullscreen) {
           stageEl.webkitRequestFullscreen();
           usedNativeFullscreenRef.current = true;
@@ -278,7 +285,7 @@ export function TheaterPlayer({
     }
     try {
       const orientation = screen.orientation as { lock?: (mode: string) => Promise<void> };
-      await orientation?.lock?.('landscape');
+      void orientation?.lock?.('landscape')?.catch(() => {});
     } catch {
       // Orientation lock optional in desktop browsers / iOS
     }
@@ -1167,6 +1174,7 @@ export function TheaterPlayer({
               poster={video.posterUrl}
               preload={dataSaver ? 'metadata' : 'auto'}
               controls
+              controlsList="nodownload nofullscreen"
               playsInline
               onLoadedMetadata={() => {
                 const el = videoElRef.current;
@@ -1287,14 +1295,42 @@ export function TheaterPlayer({
             )}
 
             {isFullDisplay && !controlsVisible && (
-              <button
-                type="button"
-                onClick={scheduleHideControls}
-                aria-label="Show player controls"
-                className="absolute right-2.5 top-2.5 z-20 inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/40 text-white/60 hover:bg-black/80 hover:text-white backdrop-blur-sm"
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+              <>
+                <div
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    scheduleHideControls();
+                  }}
+                  aria-hidden="true"
+                  className="absolute inset-x-0 top-0 h-11 z-20"
+                />
+                <div className="absolute right-2.5 top-2.5 z-30 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      scheduleHideControls();
+                    }}
+                    aria-label="Show player controls"
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-white/20 bg-black/70 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-black/90 backdrop-blur-sm"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Controls</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      exitFullDisplay();
+                    }}
+                    aria-label="Exit Full Display"
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-rose-500/60 bg-rose-600/90 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500 backdrop-blur-sm"
+                  >
+                    <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Exit</span>
+                  </button>
+                </div>
+              </>
             )}
 
             {activeSubtitle && selectedLang !== 'en' && (

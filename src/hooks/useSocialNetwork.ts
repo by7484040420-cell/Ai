@@ -12,6 +12,7 @@ import { wsUrl } from '../utils/appRuntime.ts';
 const PROFILE_STORAGE_KEY = 'openframe_social_me_v1';
 const THREADS_STORAGE_KEY = 'openframe_social_threads_v1';
 const FOLLOWS_STORAGE_KEY = 'openframe_social_follows_v1';
+const KNOWN_PEERS_STORAGE_KEY = 'openframe_social_known_peers_v1';
 
 const AVATAR_COLORS = [
   '#f43f5e',
@@ -136,10 +137,22 @@ export function useSocialNetwork(
   const [camOff, setCamOff] = useState(false);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
 
+  const [knownPeers, setKnownPeers] = useState<Record<string, { displayName: string; handle: string; avatarColor: string }>>(() => {
+    try {
+      const raw = localStorage.getItem(KNOWN_PEERS_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  });
+
   const wsRef = useRef<WebSocket | null>(null);
+  const pendingWsQueueRef = useRef<unknown[]>([]);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const ringTimeoutRef = useRef<number | null>(null);
   const callStateRef = useRef<CallSessionState>(callState);
   const meRef = useRef<LocalSocialIdentity>(me);
   const activeChatRef = useRef<string | null>(activeChatPartnerId);
@@ -182,15 +195,55 @@ export function useSocialNetwork(
     }
   }, [threads]);
 
-  const sendWs = useCallback((payload: unknown) => {
+  useEffect(() => {
+    try {
+      localStorage.setItem(KNOWN_PEERS_STORAGE_KEY, JSON.stringify(knownPeers));
+    } catch {
+      // Ignore
+    }
+  }, [knownPeers]);
+
+  const registerKnownPeer = useCallback(
+    (peerId: string, displayName?: string) => {
+      if (!peerId || peerId === meRef.current.userId) return;
+      const cleanName = displayName?.trim().slice(0, 28);
+      setKnownPeers((prev) => {
+        const existing = prev[peerId];
+        if (existing && (!cleanName || existing.displayName === cleanName)) return prev;
+        const resolvedName = cleanName || existing?.displayName || `Friend ${peerId.slice(-4).toUpperCase()}`;
+        const slug = resolvedName.toLowerCase().replace(/[^a-z0-9]+/g, '') || peerId.slice(0, 10);
+        return {
+          ...prev,
+          [peerId]: {
+            displayName: resolvedName,
+            handle: existing?.handle || `@${slug}`,
+            avatarColor: existing?.avatarColor || AVATAR_COLORS[peerId.length % AVATAR_COLORS.length],
+          },
+        };
+      });
+    },
+    []
+  );
+
+  const sendWs = useCallback((payload: unknown, queueIfOffline = false) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(payload));
       return true;
+    }
+    if (queueIfOffline) {
+      pendingWsQueueRef.current.push(payload);
+      if (pendingWsQueueRef.current.length > 40) {
+        pendingWsQueueRef.current.shift();
+      }
     }
     return false;
   }, []);
 
   const cleanupCallMedia = useCallback(() => {
+    if (ringTimeoutRef.current !== null) {
+      window.clearTimeout(ringTimeoutRef.current);
+      ringTimeoutRef.current = null;
+    }
     if (pcRef.current) {
       pcRef.current.onicecandidate = null;
       pcRef.current.ontrack = null;
@@ -256,27 +309,51 @@ export function useSocialNetwork(
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('Camera and microphone require HTTPS permission on this device.');
     }
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-      video:
-        mode === 'video'
-          ? { facingMode: facing, width: { ideal: 720 }, height: { ideal: 1280 } }
-          : false,
-    });
+    let stream: MediaStream;
+    let videoAvailable = mode === 'video';
+    if (mode === 'video') {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+          video: { facingMode: facing },
+        });
+      } catch {
+        // Fallback gracefully to audio-only if camera fails or is unavailable
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+          video: false,
+        });
+        videoAvailable = false;
+      }
+    } else {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: false,
+      });
+    }
     localStreamRef.current = stream;
     setLocalCallStream(new MediaStream(stream.getTracks()));
     setMicMuted(false);
-    setCamOff(mode !== 'video');
+    setCamOff(!videoAvailable);
     return stream;
   }, []);
 
   useEffect(() => {
     let disposed = false;
     let reconnectTimer: number | null = null;
+    let heartbeatTimer: number | null = null;
 
     const connect = () => {
       if (disposed) return;
@@ -297,6 +374,22 @@ export function useSocialNetwork(
             avatarColor: currentMe.avatarColor,
           })
         );
+        if (pendingWsQueueRef.current.length > 0) {
+          const queued = pendingWsQueueRef.current.splice(0, pendingWsQueueRef.current.length);
+          for (const item of queued) {
+            try {
+              socket.send(JSON.stringify(item));
+            } catch {
+              // Ignore queued send failure
+            }
+          }
+        }
+        if (heartbeatTimer !== null) window.clearInterval(heartbeatTimer);
+        heartbeatTimer = window.setInterval(() => {
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 20_000);
       };
 
       socket.onmessage = async (event) => {
@@ -308,9 +401,18 @@ export function useSocialNetwork(
           return;
         }
         const type = typeof msg.type === 'string' ? msg.type : '';
+        if (type === 'pong') return;
 
         if (type === 'social:init') {
-          if (Array.isArray(msg.users)) setUsers(msg.users as SocialUser[]);
+          if (Array.isArray(msg.users)) {
+            const incomingUsers = msg.users as SocialUser[];
+            setUsers(incomingUsers);
+            for (const u of incomingUsers) {
+              if (u.userId && u.userId !== meRef.current.userId && u.displayName) {
+                registerKnownPeer(u.userId, u.displayName);
+              }
+            }
+          }
           if (Array.isArray(msg.followingIds)) setFollowingIds(msg.followingIds as string[]);
           if (msg.threads && typeof msg.threads === 'object') {
             const incoming = msg.threads as Record<string, DirectMessage[]>;
@@ -371,7 +473,13 @@ export function useSocialNetwork(
         }
 
         if (type === 'social:users' && Array.isArray(msg.users)) {
-          setUsers(msg.users as SocialUser[]);
+          const incomingUsers = msg.users as SocialUser[];
+          setUsers(incomingUsers);
+          for (const u of incomingUsers) {
+            if (u.userId && u.userId !== meRef.current.userId && u.displayName) {
+              registerKnownPeer(u.userId, u.displayName);
+            }
+          }
           return;
         }
 
@@ -468,6 +576,10 @@ export function useSocialNetwork(
           const callId = typeof msg.callId === 'string' ? msg.callId : '';
           const cur = callStateRef.current;
           if (!cur.peer || cur.callId !== callId) return;
+          if (ringTimeoutRef.current !== null) {
+            window.clearTimeout(ringTimeoutRef.current);
+            ringTimeoutRef.current = null;
+          }
           setCallState((prev) => ({
             ...prev,
             status: 'active',
@@ -560,9 +672,13 @@ export function useSocialNetwork(
       };
 
       socket.onclose = () => {
+        if (heartbeatTimer !== null) {
+          window.clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
+        }
         if (disposed) return;
         setConnState('disconnected');
-        reconnectTimer = window.setTimeout(connect, 2400);
+        reconnectTimer = window.setTimeout(connect, 2000);
       };
     };
 
@@ -570,10 +686,11 @@ export function useSocialNetwork(
     return () => {
       disposed = true;
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (heartbeatTimer !== null) window.clearInterval(heartbeatTimer);
       wsRef.current?.close();
       cleanupCallMedia();
     };
-  }, [cleanupCallMedia, ensurePeerConnection, sendWs]);
+  }, [cleanupCallMedia, ensurePeerConnection, registerKnownPeer, sendWs]);
 
   const updateProfile = useCallback(
     (displayName: string, handleInput?: string) => {
@@ -611,14 +728,20 @@ export function useSocialNetwork(
           ? prev.filter((id) => id !== targetUserId)
           : [...prev, targetUserId]
       );
-      sendWs({ type: 'social:follow', targetUserId });
+      sendWs(
+        {
+          type: 'social:follow',
+          targetUserId,
+        },
+        true
+      );
     },
     [me.userId, sendWs]
   );
 
   const toggleLikeReel = useCallback(
     (reelId: string) => {
-      sendWs({ type: 'reel:like', reelId });
+      sendWs({ type: 'reel:like', reelId }, true);
     },
     [sendWs]
   );
@@ -627,12 +750,15 @@ export function useSocialNetwork(
     (reelId: string, text: string) => {
       const clean = text.trim();
       if (!clean) return;
-      sendWs({
-        type: 'reel:comment',
-        id: `cmt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-        reelId,
-        text: clean,
-      });
+      sendWs(
+        {
+          type: 'reel:comment',
+          id: `cmt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          reelId,
+          text: clean,
+        },
+        true
+      );
     },
     [sendWs]
   );
@@ -654,13 +780,16 @@ export function useSocialNetwork(
         ...prev,
         [toUserId]: [...(prev[toUserId] ?? []), localCopy].slice(-120),
       }));
-      sendWs({
-        type: 'dm:send',
-        id,
-        toUserId,
-        text: clean,
-        reelShare,
-      });
+      sendWs(
+        {
+          type: 'dm:send',
+          id,
+          toUserId,
+          text: clean,
+          reelShare,
+        },
+        true
+      );
       return true;
     },
     [me.userId, sendWs]
@@ -689,6 +818,17 @@ export function useSocialNetwork(
       mode: CallMode
     ) => {
       if (peer.userId === me.userId) return;
+      if (wsRef.current?.readyState !== WebSocket.OPEN) {
+        setCallState({
+          status: 'idle',
+          callId: '',
+          mode: 'audio',
+          peer: null,
+          startedAt: null,
+          notice: 'Reconnecting live call server — please tap Call again in 1 second.',
+        });
+        return;
+      }
       const callId = `call-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
       try {
         await acquireCallMedia(mode, facingMode);
@@ -706,6 +846,23 @@ export function useSocialNetwork(
           toUserId: peer.userId,
           mode,
         });
+        if (ringTimeoutRef.current !== null) {
+          window.clearTimeout(ringTimeoutRef.current);
+        }
+        ringTimeoutRef.current = window.setTimeout(() => {
+          if (callStateRef.current.callId === callId && callStateRef.current.status === 'ringing_out') {
+            sendWs({ type: 'call:hangup', callId, toUserId: peer.userId });
+            cleanupCallMedia();
+            setCallState({
+              status: 'idle',
+              callId: '',
+              mode: 'audio',
+              peer: null,
+              startedAt: null,
+              notice: 'No answer yet — try sending an SMS or Invite Link.',
+            });
+          }
+        }, 40_000);
       } catch (err) {
         cleanupCallMedia();
         setCallState({
@@ -717,7 +874,7 @@ export function useSocialNetwork(
           notice:
             err instanceof Error
               ? err.message
-              : 'Allow Microphone / Camera permission to place WhatsApp-style calls.',
+              : 'Allow Microphone / Camera permission to place calls.',
         });
       }
     },
@@ -867,6 +1024,7 @@ export function useSocialNetwork(
     me,
     connState,
     users,
+    knownPeers,
     followingIds,
     threads,
     typingByUserId,
@@ -875,6 +1033,7 @@ export function useSocialNetwork(
     activeChatPartnerId,
     setActiveChatPartnerId,
     clearUnreadFor,
+    registerKnownPeer,
     updateProfile,
     toggleFollow,
     toggleLikeReel,

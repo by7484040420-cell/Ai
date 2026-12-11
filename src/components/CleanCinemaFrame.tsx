@@ -476,11 +476,11 @@ export function CleanCinemaFrame({
         />
       )}
 
-      {/* Top Channel & Uploader Title Shield (Auto-hides completely in Full Display after 2.4s) */}
+      {/* Top Channel & Uploader Title Shield (Auto-hides cleanly in Full Display after 3.4s) */}
       {showTopChrome && (
         <div
-          className={`pointer-events-auto absolute inset-x-0 top-0 z-10 flex items-center justify-between gap-2 bg-gradient-to-b from-black/95 via-black/75 to-transparent px-3.5 transition-opacity duration-200 ${
-            compact ? 'h-10 pt-0.5' : 'h-12 sm:h-14 pt-1'
+          className={`pointer-events-auto absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-b from-black/95 via-black/75 to-transparent px-3.5 transition-opacity duration-200 ${
+            compact ? 'h-11 pt-0.5' : 'h-13 sm:h-14 pt-1'
           }`}
         >
           <div className="flex min-w-0 items-center gap-2">
@@ -492,7 +492,7 @@ export function CleanCinemaFrame({
                   onToggleFullDisplay();
                 }}
                 aria-label="Back from full display"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/20 bg-black/70 text-white hover:bg-rose-600 transition-colors shrink-0"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/25 bg-black/75 text-white hover:bg-rose-600 transition-colors shrink-0"
               >
                 <ArrowLeft className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -517,18 +517,19 @@ export function CleanCinemaFrame({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
+                    onRevealControls?.();
                     onSwitchMirror();
                   }}
                   disabled={resolvingMirror}
                   title="Switch to Direct Link or Backup Mirror if video stalls"
-                  className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-white/15 bg-black/75 px-2 py-0.5 text-[10px] font-medium text-amber-300 hover:text-white transition-colors whitespace-nowrap disabled:opacity-50"
+                  className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/15 bg-black/75 px-2.5 py-1 text-[11px] font-medium text-amber-300 hover:text-white transition-colors whitespace-nowrap disabled:opacity-50"
                 >
                   {resolvingMirror ? (
-                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                   ) : (
-                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                   )}
-                  <span className="hidden sm:inline">Backup / Direct</span>
+                  <span className="hidden sm:inline">Backup</span>
                 </button>
               )}
 
@@ -537,17 +538,18 @@ export function CleanCinemaFrame({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
+                    onRevealControls?.();
                     onToggleFillCover();
                   }}
                   title="Stretch video edge-to-edge to remove black bars"
-                  className={`inline-flex min-h-[28px] items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                  className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
                     fillCover
                       ? 'border-rose-500/60 bg-rose-600/85 text-white'
                       : 'border-white/15 bg-black/75 text-zinc-200 hover:text-white'
                   }`}
                 >
-                  <Expand className="h-3 w-3" aria-hidden="true" />
-                  <span className="hidden sm:inline">{fillCover ? 'Fill ON' : 'Fill Screen'}</span>
+                  <Expand className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span className="hidden sm:inline">{fillCover ? 'Fill ON' : 'Fill'}</span>
                 </button>
               )}
 
@@ -555,16 +557,17 @@ export function CleanCinemaFrame({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
+                  onRevealControls?.();
                   setTvCornerCrop((v) => !v);
                 }}
                 title="Crop corner TV watermarks"
-                className={`inline-flex min-h-[28px] items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
                   tvCornerCrop
                     ? 'border-rose-500/60 bg-rose-600/85 text-white'
                     : 'border-white/15 bg-black/75 text-zinc-300 hover:text-white'
                 }`}
               >
-                <Crop className="h-3 w-3" aria-hidden="true" />
+                <Crop className="h-3.5 w-3.5" aria-hidden="true" />
                 <span className="hidden md:inline">{tvCornerCrop ? 'Crop ON' : 'Crop'}</span>
               </button>
 
@@ -576,16 +579,16 @@ export function CleanCinemaFrame({
                     onToggleFullDisplay();
                   }}
                   title={isFullDisplay ? 'Exit Full Display' : 'Open Edge-to-Edge Full Display'}
-                  className={`inline-flex min-h-[28px] items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                  className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                     isFullDisplay
                       ? 'border-rose-500 bg-rose-600 text-white'
-                      : 'border-rose-500/40 bg-rose-950/70 text-rose-200 hover:bg-rose-600 hover:text-white'
+                      : 'border-rose-500/50 bg-rose-950/85 text-rose-100 hover:bg-rose-600 hover:text-white'
                   }`}
                 >
                   {isFullDisplay ? (
-                    <Minimize2 className="h-3 w-3" aria-hidden="true" />
+                    <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
                   ) : (
-                    <Maximize2 className="h-3 w-3" aria-hidden="true" />
+                    <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
                   )}
                   <span>{isFullDisplay ? 'Exit Full' : 'Full Display'}</span>
                 </button>
@@ -597,30 +600,61 @@ export function CleanCinemaFrame({
                   e.stopPropagation();
                   setShieldActive(false);
                 }}
-                title="Clean Cinema Shield active"
-                className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-white/15 bg-black/75 px-2 py-0.5 text-[10px] font-medium text-emerald-300 hover:text-white transition-colors whitespace-nowrap"
+                title="Hide top overlay shield"
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/15 bg-black/75 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:text-white transition-colors whitespace-nowrap"
               >
-                <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
           )}
         </div>
       )}
 
-      {/* Subtle corner tap button when top chrome auto-hides in Full Display */}
-      {isFullDisplay && !controlsVisible && onRevealControls && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onRevealControls();
-          }}
-          aria-label="Show player controls"
-          title="Tap to show Full Display controls"
-          className="absolute right-2.5 top-2.5 z-20 inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/40 text-white/60 hover:bg-black/80 hover:text-white backdrop-blur-sm transition-opacity"
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
+      {/* Top tap strip + Corner Controls & Exit pill when HUD auto-hides in Full Display (works over iframes!) */}
+      {isFullDisplay && !controlsVisible && (
+        <>
+          {onRevealControls && (
+            <div
+              onClick={(e) => {
+                e.stopPropagation();
+                onRevealControls();
+              }}
+              aria-hidden="true"
+              className="absolute inset-x-0 top-0 h-11 z-20"
+            />
+          )}
+          <div className="absolute right-2.5 top-2.5 z-30 flex items-center gap-1.5">
+            {onRevealControls && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRevealControls();
+                }}
+                aria-label="Show player controls"
+                title="Tap to show Full Display controls"
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-white/20 bg-black/70 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-black/90 backdrop-blur-sm transition-opacity"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Controls</span>
+              </button>
+            )}
+            {onToggleFullDisplay && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleFullDisplay();
+                }}
+                aria-label="Exit Full Display"
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-rose-500/60 bg-rose-600/90 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500 backdrop-blur-sm"
+              >
+                <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Exit</span>
+              </button>
+            )}
+          </div>
+        </>
       )}
 
       {/* Bottom-right player watermark & external-click shield */}
@@ -641,14 +675,33 @@ export function CleanCinemaFrame({
       )}
 
       {!shieldActive && !compact && (!isFullDisplay || controlsVisible) && (
-        <button
-          type="button"
-          onClick={() => setShieldActive(true)}
-          className="absolute right-3 top-3 z-10 inline-flex min-h-[28px] items-center gap-1 rounded-md border border-white/15 bg-black/75 px-2.5 py-1 text-[10px] font-medium text-zinc-300 hover:text-white"
-        >
-          <ShieldCheck className="h-3 w-3 text-rose-400" aria-hidden="true" />
-          <span>Hide Channel/Logo</span>
-        </button>
+        <div className="absolute right-3 top-3 z-20 flex items-center gap-1.5">
+          {onToggleFullDisplay && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleFullDisplay();
+              }}
+              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-rose-500/50 bg-rose-600/90 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500"
+            >
+              {isFullDisplay ? (
+                <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{isFullDisplay ? 'Exit Full' : 'Full Display'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShieldActive(true)}
+            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/15 bg-black/75 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:text-white"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+            <span>Overlay</span>
+          </button>
+        </div>
       )}
     </div>
   );

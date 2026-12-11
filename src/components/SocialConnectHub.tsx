@@ -4,26 +4,31 @@ import {
   Check,
   Copy,
   Edit3,
+  Link2,
   MessageCircle,
   Phone,
   Send,
   Share2,
+  Tv,
   UserPlus,
   Users,
   Video,
 } from 'lucide-react';
 import type { CallMode, DirectMessage, SocialUser } from '../types/social.ts';
 import type { LocalSocialIdentity } from '../hooks/useSocialNetwork.ts';
+import { buildInviteUrl, copyTextSafe, parseAppInviteLink } from '../utils/appRuntime.ts';
 
 interface SocialConnectHubProps {
   me: LocalSocialIdentity;
   connState: 'connecting' | 'connected' | 'disconnected';
   users: SocialUser[];
+  knownPeers?: Record<string, { displayName: string; handle?: string; avatarColor?: string }>;
   followingIds: string[];
   threads: Record<string, DirectMessage[]>;
   typingByUserId: Record<string, boolean>;
   unreadByUserId: Record<string, number>;
   activeChatPartnerId: string | null;
+  activePartyCode?: string;
   onSelectChatPartner: (userId: string | null) => void;
   onUpdateProfile: (displayName: string, handle?: string) => void;
   onToggleFollow: (targetUserId: string) => void;
@@ -33,23 +38,31 @@ interface SocialConnectHubProps {
     peer: Pick<SocialUser, 'userId' | 'displayName' | 'handle' | 'avatarColor'>,
     mode: CallMode
   ) => void;
+  onOpenAppInvite?: (parsed: {
+    partyCode?: string;
+    connectUserId?: string;
+    connectName?: string;
+  }) => void;
 }
 
 export function SocialConnectHub({
   me,
   connState,
   users,
+  knownPeers = {},
   followingIds,
   threads,
   typingByUserId,
   unreadByUserId,
   activeChatPartnerId,
+  activePartyCode,
   onSelectChatPartner,
   onUpdateProfile,
   onToggleFollow,
   onSendSms,
   onSendTyping,
   onStartCall,
+  onOpenAppInvite,
 }: SocialConnectHubProps) {
   const [filterTab, setFilterTab] = useState<'all' | 'following' | 'chats'>('all');
   const [query, setQuery] = useState('');
@@ -58,43 +71,45 @@ export function SocialConnectHub({
   const [handleInput, setHandleInput] = useState(me.handle);
   const [inviteCopied, setInviteCopied] = useState(false);
   const [smsText, setSmsText] = useState('');
+  const [linkPasteOpen, setLinkPasteOpen] = useState(false);
+  const [linkPasteInput, setLinkPasteInput] = useState('');
+  const [linkPasteFeedback, setLinkPasteFeedback] = useState<string | null>(null);
 
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
   const typingTimerRef = useRef<number | null>(null);
 
-  // Merge active server users + offline contacts with existing threads or activeChatPartnerId
+  // Merge active server users + persisted knownPeers + existing threads or activeChatPartnerId
   const directoryUsers = useMemo(() => {
     const map = new Map<string, SocialUser>();
     for (const u of users) {
       if (u.userId !== me.userId) map.set(u.userId, u);
     }
-    for (const partnerId of Object.keys(threads)) {
-      if (partnerId !== me.userId && !map.has(partnerId)) {
-        map.set(partnerId, {
-          userId: partnerId,
-          displayName: partnerId.startsWith('creator-')
+    const ensureOfflineUser = (partnerId: string, fallbackColor = '#a78bfa') => {
+      if (partnerId === me.userId || map.has(partnerId)) return;
+      const known = knownPeers[partnerId];
+      map.set(partnerId, {
+        userId: partnerId,
+        displayName:
+          known?.displayName ||
+          (partnerId.startsWith('creator-')
             ? partnerId.replace(/^creator-/, '').toUpperCase()
-            : `Friend ${partnerId.slice(-4).toUpperCase()}`,
-          handle: `@${partnerId.slice(0, 14)}`,
-          avatarColor: '#a78bfa',
-          online: false,
-          lastSeenAt: 0,
-          followersCount: 0,
-          followingCount: 0,
-        });
-      }
-    }
-    if (activeChatPartnerId && activeChatPartnerId !== me.userId && !map.has(activeChatPartnerId)) {
-      map.set(activeChatPartnerId, {
-        userId: activeChatPartnerId,
-        displayName: `Friend ${activeChatPartnerId.slice(-4).toUpperCase()}`,
-        handle: `@${activeChatPartnerId.slice(0, 14)}`,
-        avatarColor: '#38bdf8',
+            : `Friend ${partnerId.slice(-4).toUpperCase()}`),
+        handle: known?.handle || `@${partnerId.slice(0, 14)}`,
+        avatarColor: known?.avatarColor || fallbackColor,
         online: false,
         lastSeenAt: 0,
         followersCount: 0,
         followingCount: 0,
       });
+    };
+    for (const partnerId of Object.keys(knownPeers)) {
+      ensureOfflineUser(partnerId, '#38bdf8');
+    }
+    for (const partnerId of Object.keys(threads)) {
+      ensureOfflineUser(partnerId, '#a78bfa');
+    }
+    if (activeChatPartnerId) {
+      ensureOfflineUser(activeChatPartnerId, '#38bdf8');
     }
     return Array.from(map.values()).filter((u) => {
       if (filterTab === 'following' && !followingIds.includes(u.userId)) return false;
@@ -103,12 +118,13 @@ export function SocialConnectHub({
         const q = query.trim().toLowerCase();
         return (
           u.displayName.toLowerCase().includes(q) ||
-          u.handle.toLowerCase().includes(q)
+          u.handle.toLowerCase().includes(q) ||
+          u.userId.toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [users, threads, activeChatPartnerId, me.userId, filterTab, followingIds, query]);
+  }, [users, knownPeers, threads, activeChatPartnerId, me.userId, filterTab, followingIds, query]);
 
   const activePartner = useMemo(
     () =>
@@ -127,17 +143,38 @@ export function SocialConnectHub({
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeThread.length, activeChatPartnerId]);
 
+  const myInviteUrl = useMemo(
+    () => buildInviteUrl({ connect: me.userId, name: me.displayName }),
+    [me.userId, me.displayName]
+  );
+
   const handleSaveProfile = (e: FormEvent) => {
     e.preventDefault();
     onUpdateProfile(nameInput, handleInput);
     setEditingProfile(false);
   };
 
-  const handleCopyInvite = () => {
-    const url = `${window.location.origin}/?connect=${encodeURIComponent(me.userId)}`;
-    void navigator.clipboard?.writeText(url).catch(() => {});
+  const handleCopyInvite = async () => {
+    await copyTextSafe(myInviteUrl);
     setInviteCopied(true);
     window.setTimeout(() => setInviteCopied(false), 2500);
+  };
+
+  const handlePasteLinkSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const parsed = parseAppInviteLink(linkPasteInput);
+    if (!parsed) {
+      setLinkPasteFeedback('Paste a valid ?connect=... friend link, ?party=... link, or Room Code.');
+      return;
+    }
+    setLinkPasteFeedback(null);
+    setLinkPasteInput('');
+    setLinkPasteOpen(false);
+    if (onOpenAppInvite) {
+      onOpenAppInvite(parsed);
+    } else if (parsed.connectUserId) {
+      onSelectChatPartner(parsed.connectUserId);
+    }
   };
 
   const handleSend = (e: FormEvent) => {
@@ -146,6 +183,16 @@ export function SocialConnectHub({
     onSendSms(activePartner.userId, smsText);
     setSmsText('');
     onSendTyping(activePartner.userId, false);
+  };
+
+  const handleSendWatchPartyInvite = () => {
+    if (!activePartner) return;
+    const roomCode = (activePartyCode || me.userId.slice(-6).toUpperCase().replace(/[^A-Z0-9]/g, 'X')).slice(0, 6);
+    const partyUrl = buildInviteUrl({ party: roomCode });
+    onSendSms(
+      activePartner.userId,
+      `Join my CinePulse Watch Party Room ${roomCode} — tap to watch & call together: ${partyUrl}`
+    );
   };
 
   return (
@@ -187,7 +234,7 @@ export function SocialConnectHub({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={handleCopyInvite}
+            onClick={() => void handleCopyInvite()}
             className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-500 transition-colors whitespace-nowrap"
           >
             {inviteCopied ? (
@@ -205,11 +252,17 @@ export function SocialConnectHub({
           <button
             type="button"
             onClick={() => {
-              const url = `${window.location.origin}/?connect=${encodeURIComponent(me.userId)}`;
               if (navigator.share) {
-                void navigator.share({ title: `Chat & Call ${me.displayName} on OpenFrame`, url }).catch(() => {});
+                void navigator
+                  .share({
+                    title: `Chat & Call ${me.displayName} on CinePulse`,
+                    url: myInviteUrl,
+                  })
+                  .catch(() => {
+                    void handleCopyInvite();
+                  });
               } else {
-                handleCopyInvite();
+                void handleCopyInvite();
               }
             }}
             className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-800 px-3.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 whitespace-nowrap"
@@ -217,8 +270,47 @@ export function SocialConnectHub({
             <Copy className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Share</span>
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setLinkPasteFeedback(null);
+              setLinkPasteOpen((v) => !v);
+            }}
+            className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border px-3.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              linkPasteOpen
+                ? 'border-rose-500 bg-rose-600 text-white'
+                : 'border-zinc-700 bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
+            }`}
+          >
+            <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Open Invite Link</span>
+          </button>
         </div>
       </div>
+
+      {linkPasteOpen && (
+        <form
+          onSubmit={handlePasteLinkSubmit}
+          className="flex flex-col gap-2 rounded-2xl border border-zinc-800 bg-zinc-950 p-3.5 sm:flex-row sm:items-center"
+        >
+          <input
+            type="text"
+            value={linkPasteInput}
+            onChange={(e) => setLinkPasteInput(e.target.value)}
+            placeholder="Paste friend ?connect=... link, Watch Party ?party=... link, or Room Code"
+            className="flex-1 min-h-[42px] rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs text-white placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            className="min-h-[42px] rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-500 whitespace-nowrap"
+          >
+            Open Now
+          </button>
+          {linkPasteFeedback && (
+            <p className="text-xs text-amber-400 sm:ml-2">{linkPasteFeedback}</p>
+          )}
+        </form>
+      )}
 
       {editingProfile && (
         <form
@@ -490,6 +582,11 @@ export function SocialConnectHub({
                 ) : (
                   activeThread.map((m) => {
                     const isMine = m.fromUserId === me.userId;
+                    const extractedUrlMatch = m.text.match(/https?:\/\/\S+|\?(?:party|connect)=\S+/i);
+                    const parsedInvite = extractedUrlMatch
+                      ? parseAppInviteLink(extractedUrlMatch[0])
+                      : null;
+
                     return (
                       <div key={m.id} className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}>
                         <div
@@ -514,7 +611,25 @@ export function SocialConnectHub({
                               </p>
                             </div>
                           )}
-                          <p className="break-words">{m.text}</p>
+                          <p className="break-words whitespace-pre-wrap">{m.text}</p>
+                          {parsedInvite && onOpenAppInvite && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenAppInvite(parsedInvite)}
+                              className={`mt-1 inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-3 text-[11px] font-semibold transition-colors ${
+                                isMine
+                                  ? 'bg-black/25 text-white hover:bg-black/40'
+                                  : 'bg-rose-600 text-white hover:bg-rose-500'
+                              }`}
+                            >
+                              <Tv className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>
+                                {parsedInvite.partyCode
+                                  ? `Join Watch Party (${parsedInvite.partyCode})`
+                                  : `Open Chat (${parsedInvite.connectName || 'Friend'})`}
+                              </span>
+                            </button>
+                          )}
                           <p
                             className={`font-mono-tabular text-[10px] text-right ${
                               isMine ? 'text-rose-100/80' : 'text-zinc-400'
@@ -538,6 +653,16 @@ export function SocialConnectHub({
                 onSubmit={handleSend}
                 className="flex items-center gap-2 border-t border-zinc-800 bg-zinc-950 p-3"
               >
+                <button
+                  type="button"
+                  onClick={handleSendWatchPartyInvite}
+                  title="Send Watch Party room invite link"
+                  aria-label="Send Watch Party room invite"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs font-medium text-amber-400 hover:bg-zinc-800 shrink-0"
+                >
+                  <Tv className="h-4 w-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">Party Invite</span>
+                </button>
                 <input
                   type="text"
                   value={smsText}
@@ -555,7 +680,7 @@ export function SocialConnectHub({
                 <button
                   type="submit"
                   aria-label="Send SMS"
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-500 whitespace-nowrap"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-500 whitespace-nowrap shrink-0"
                 >
                   <Send className="h-4 w-4" aria-hidden="true" />
                   <span>Send</span>
