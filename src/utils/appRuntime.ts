@@ -1,6 +1,9 @@
 import type { AppReleaseInfo } from '../types/video.ts';
 
-export const DEFAULT_CLOUD_API_ORIGIN = '';
+export const DEFAULT_CLOUD_API_ORIGIN =
+  'https://ais-pre-jdj7y2gsh3rumyeasmujlr-110169053172.asia-east1.run.app';
+export const GITHUB_OTA_FALLBACK_MANIFEST =
+  'https://raw.githubusercontent.com/by7484040420-cell/Ai/ota-dist/ota-manifest.json';
 
 const BACKEND_ORIGIN_STORAGE_KEY = 'openframe_backend_url_v1';
 const CLOUDINARY_CFG_STORAGE_KEY = 'openframe_cloudinary_v1';
@@ -88,7 +91,11 @@ export function getBackendOrigin(): string {
     return envOrigin.replace(/\/+$/, '');
   }
   if (typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol)) {
-    return window.location.origin;
+    const host = window.location.hostname.toLowerCase();
+    // Never treat Capacitor's local https://localhost asset origin as the API server
+    if (!isNativeCapacitorApp() || (host !== 'localhost' && host !== '127.0.0.1')) {
+      return window.location.origin;
+    }
   }
   return DEFAULT_CLOUD_API_ORIGIN;
 }
@@ -405,8 +412,13 @@ export function triggerNativeOtaUpdate(
   if (!bridge?.supportsOtaBundle?.() || !bridge.downloadAndApplyOta) {
     return Promise.resolve({ ok: false, message: 'Native OTA engine unavailable' });
   }
-  const primaryManifestUrl = release.otaManifestUrl?.trim() || apiUrl('/api/ota/manifest');
-  const cloudFallbackManifestUrl = apiUrl('/api/ota/manifest');
+
+  const rawCandidates = [
+    apiUrl('/api/ota/manifest'),
+    release.otaManifestUrl?.trim() || '',
+    GITHUB_OTA_FALLBACK_MANIFEST,
+  ].filter(Boolean);
+  const manifestCandidates = Array.from(new Set(rawCandidates));
 
   const runOnce = (manifestUrl: string): Promise<{ ok: boolean; message: string }> =>
     new Promise((resolve) => {
@@ -440,13 +452,20 @@ export function triggerNativeOtaUpdate(
       }
     });
 
-  return runOnce(primaryManifestUrl).then((res) => {
-    if (!res.ok && primaryManifestUrl !== cloudFallbackManifestUrl) {
-      onProgress?.(12, 'Switching to CinePulse Cloud update mirror...');
-      return runOnce(cloudFallbackManifestUrl);
+  return (async () => {
+    let lastRes: { ok: boolean; message: string } = {
+      ok: false,
+      message: 'Update failed',
+    };
+    for (let i = 0; i < manifestCandidates.length; i++) {
+      if (i > 0) {
+        onProgress?.(10, 'Trying backup CinePulse update mirror...');
+      }
+      lastRes = await runOnce(manifestCandidates[i]);
+      if (lastRes.ok) return lastRes;
     }
-    return res;
-  });
+    return lastRes;
+  })();
 }
 
 export function openNativeYoutubePlayer(params: {
@@ -588,8 +607,8 @@ export function applyViewportMode(options: { desktopMode: boolean; isFullDisplay
   }
 }
 
-export const OPENFRAME_APP_VERSION = '3.1.0';
-export const OPENFRAME_BUILD_NUMBER = 29;
+export const OPENFRAME_APP_VERSION = '3.2.0';
+export const OPENFRAME_BUILD_NUMBER = 31;
 const SEEN_BUILD_STORAGE_KEY = 'openframe_seen_build_v1';
 
 export function getSeenAppBuild(): number {

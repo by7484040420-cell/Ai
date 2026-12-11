@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, ChevronLeft, ChevronRight, Loader2, Plus } from 'lucide-react';
 import type { VideoItem } from '../types/video.ts';
+import { deduplicateCinemaItems } from '../utils/movieDedupe.ts';
 import { VideoCard } from './VideoCard.tsx';
 
 interface CinemaCarouselShelfProps {
@@ -92,19 +93,19 @@ export function CinemaCarouselShelf({
       if (rail.scrollLeft >= maxScroll - 24) {
         rail.scrollTo({ left: 0, behavior: 'smooth' });
       } else {
-        rail.scrollBy({ left: 300, behavior: 'smooth' });
+        rail.scrollBy({ left: 180, behavior: 'smooth' });
       }
-    }, 3400);
+    }, 8500);
 
     return () => window.clearInterval(timer);
   }, [autoSlide, isPaused, items.length]);
 
   const slideByDirection = (direction: -1 | 1) => {
     pauseTemporarily();
-    scheduleResume(4500);
+    scheduleResume(5500);
     const rail = railRef.current;
     if (!rail) return;
-    const step = Math.max(280, Math.round(rail.clientWidth * 0.78));
+    const step = Math.max(220, Math.round(rail.clientWidth * 0.62));
     if (direction === 1 && rail.scrollLeft + rail.clientWidth >= rail.scrollWidth - 20) {
       rail.scrollTo({ left: 0, behavior: 'smooth' });
       return;
@@ -116,17 +117,10 @@ export function CinemaCarouselShelf({
     rail.scrollBy({ left: direction * step, behavior: 'smooth' });
   };
 
-  const uniqueItems = useMemo(() => {
-    const seen = new Set<string>();
-    const out: VideoItem[] = [];
-    for (const item of items) {
-      if (!seen.has(item.id)) {
-        seen.add(item.id);
-        out.push(item);
-      }
-    }
-    return out;
-  }, [items]);
+  const uniqueItems = useMemo(
+    () => deduplicateCinemaItems(items, { dedupeByTitle: variant !== 'continue' }),
+    [items, variant]
+  );
 
   if (uniqueItems.length === 0) return null;
 
@@ -190,10 +184,10 @@ export function CinemaCarouselShelf({
 
       <div
         ref={railRef}
-        className="flex gap-3 sm:gap-4 overflow-x-auto pb-1.5 snap-x snap-proximity no-scrollbar"
+        className="flex gap-3 sm:gap-4 overflow-x-auto pb-1.5 scroll-smooth no-scrollbar"
       >
         {uniqueItems.map((video) => (
-          <div key={`${title}-${video.id}`} className={`${cardWidthClass} shrink-0 snap-start`}>
+          <div key={`${title}-${video.id}`} className={`${cardWidthClass} shrink-0`}>
             <VideoCard
               video={video}
               isActive={activeVideoId === video.id}

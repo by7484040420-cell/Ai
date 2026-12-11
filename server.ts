@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { GoogleGenAI, LiveServerMessage, Modality, Type } from '@google/genai';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { deduplicateCinemaItems } from './src/utils/movieDedupe.ts';
 
 const PARTY_UPLOAD_DIR = path.join(os.tmpdir(), 'openframe-party-media');
 const MAX_PARTY_UPLOAD_BYTES = 180 * 1024 * 1024;
@@ -2326,6 +2327,8 @@ async function startServer() {
           ? 'hollywood hindi dubbed full movie'
           : cat === 'bollywood'
           ? 'bollywood full movie'
+          : cat === 'bhojpuri_movies'
+          ? 'bhojpuri full movie'
           : cat === 'webseries'
           ? 'hindi web series full episode'
           : cat === 'anime'
@@ -2397,10 +2400,11 @@ async function startServer() {
         };
       });
 
-      const finalItems =
+      const combinedItems =
         dmDirectItems.length > 0
           ? [...dmDirectItems.slice(0, 8), ...ytItems.slice(0, 12), ...dmDirectItems.slice(8), ...ytItems.slice(12)]
           : ytItems;
+      const finalItems = deduplicateCinemaItems(combinedItems);
 
       const payload = { items: finalItems, page, hasMore: finalItems.length > 0 && page < 15 };
       ytSearchCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, payload });
@@ -3190,7 +3194,7 @@ async function startServer() {
 
   // Curated OTT Genre Shelves (Web Series, TV Shows, Study & Live, Crime Thrillers, Hollywood Sci-Fi, Anime & Family)
   app.get('/api/ott-shelves', async (_req: Request, res: Response) => {
-    const cacheKey = 'ott:shelves:v7';
+    const cacheKey = 'ott:shelves:v8';
     const cached = ottShelvesCache.get(cacheKey);
     res.setHeader('Cache-Control', 'public, max-age=300');
     if (cached && cached.expiresAt > Date.now()) {
@@ -3273,6 +3277,18 @@ async function startServer() {
           'Animated Family Adventure Full Movie Hindi Dubbed',
         ],
       },
+      {
+        key: 'bhojpuriMovies',
+        category: 'Hindi Dub' as const,
+        channel: 'OpenFrame Bhojpuri',
+        minSec: 40 * 60,
+        dmQuery: 'bhojpuri full movie',
+        dmMinSec: 900,
+        queries: [
+          'Bhojpuri Full Movie Superhit HD Khesari Lal Pawan Singh Nirahua',
+          'Bhojpuri Action Family Full Movie Dinesh Lal Yadav Ravi Kishan',
+        ],
+      },
     ];
 
     try {
@@ -3340,7 +3356,10 @@ async function startServer() {
                 published: true,
               };
             });
-            return [spec.key, [...dmItems.slice(0, 6), ...ytItems]] as [string, unknown[]];
+            return [
+              spec.key,
+              deduplicateCinemaItems([...dmItems.slice(0, 6), ...ytItems]),
+            ] as [string, unknown[]];
           })
         ),
         fetchVerifiedWorldTvItems('all', '', 1, 10).catch(() => ({ items: [] })),
@@ -3356,7 +3375,16 @@ async function startServer() {
 
       const payload: Record<string, unknown[]> = Object.fromEntries(resolved);
       if (bbDirectShelf.length > 0 && Array.isArray(payload.tvShows)) {
-        payload.tvShows = [...bbDirectShelf, ...payload.tvShows];
+        payload.tvShows = deduplicateCinemaItems([
+          ...bbDirectShelf,
+          ...(payload.tvShows as Array<{
+            id: string;
+            title: string;
+            posterUrl?: string;
+            servers: Array<{ embedUrl: string; sourceUrl: string }>;
+            category: string;
+          }>),
+        ]);
       }
       payload.worldLiveTv = worldLiveTvRes.items;
       ottShelvesCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, payload });
@@ -5633,6 +5661,7 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     githubRepo?: string;
     githubBranch?: string;
     commitSha?: string;
+    distHash?: string;
     forceUpdate: boolean;
     updatedAt: number;
   }
@@ -5676,11 +5705,11 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
   const SHARED_STATE_PATH = resolveSharedStatePath();
 
   const DEFAULT_APP_RELEASE: SharedAppRelease = {
-    version: '3.1.0',
-    buildNumber: 29,
-    title: 'CinePulse Cinema UI Redesign & Auto-OTA',
+    version: '3.2.0',
+    buildNumber: 31,
+    title: 'CinePulse Cinema UI & Atomic Auto-Update',
     notes:
-      'Signature CinePulse studio buttons, upgraded Home spotlight stage, GitHub Actions build fix, and zero-reinstall updates.',
+      'Auto-updating CinePulse bundle with deduplicated movies, Bhojpuri full movies, slower scrolling, and live Watch Party fixes.',
     githubRepo: 'by7484040420-cell/Ai',
     githubBranch: 'main',
     forceUpdate: true,
@@ -5734,6 +5763,10 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
                   commitSha:
                     typeof raw.appRelease.commitSha === 'string'
                       ? raw.appRelease.commitSha.slice(0, 40)
+                      : undefined,
+                  distHash:
+                    typeof raw.appRelease.distHash === 'string'
+                      ? raw.appRelease.distHash.slice(0, 64)
                       : undefined,
                   forceUpdate: raw.appRelease.forceUpdate !== false,
                   updatedAt: Number(raw.appRelease.updatedAt) || Date.now(),
@@ -5789,6 +5822,60 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
       // Ignore disk write restriction gracefully
     }
   }
+
+  function computeDistFingerprint(): string {
+    try {
+      const distDir = path.resolve(process.cwd(), 'dist');
+      const indexFile = path.join(distDir, 'index.html');
+      if (!fs.existsSync(indexFile)) return '';
+      const hash = crypto.createHash('sha256');
+      hash.update(fs.readFileSync(indexFile));
+      const assetsDir = path.join(distDir, 'assets');
+      if (fs.existsSync(assetsDir)) {
+        const assetNames = fs.readdirSync(assetsDir).sort();
+        for (const name of assetNames) {
+          const st = fs.statSync(path.join(assetsDir, name));
+          hash.update(`${name}:${st.size};`);
+        }
+      }
+      return hash.digest('hex').slice(0, 16);
+    } catch {
+      return '';
+    }
+  }
+
+  function syncDistBundleRelease(broadcastIfChanged: boolean): boolean {
+    const distHash = computeDistFingerprint();
+    if (!distHash) return false;
+    const prevHash = sharedState.appRelease.distHash;
+    if (prevHash === distHash) return false;
+
+    const nextBuild = prevHash
+      ? Math.max(DEFAULT_APP_RELEASE.buildNumber, sharedState.appRelease.buildNumber + 1)
+      : Math.max(DEFAULT_APP_RELEASE.buildNumber, sharedState.appRelease.buildNumber);
+    const prevParts = sharedState.appRelease.version.split('.');
+    const nextVersion =
+      prevHash && prevParts.length >= 2
+        ? `${prevParts[0]}.${prevParts[1]}.${nextBuild}`
+        : sharedState.appRelease.version;
+
+    sharedState.appRelease = {
+      ...sharedState.appRelease,
+      version: nextVersion,
+      buildNumber: nextBuild,
+      distHash,
+      commitSha: distHash.slice(0, 7),
+      forceUpdate: true,
+      updatedAt: Date.now(),
+    };
+    saveSharedState();
+    if (broadcastIfChanged) {
+      broadcastSocial({ type: 'app:update', release: sharedState.appRelease });
+    }
+    return true;
+  }
+
+  syncDistBundleRelease(false);
 
   function isSafeInternalMediaPath(url: string): boolean {
     return (
@@ -6100,6 +6187,7 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
 
   // Get latest App Version & Feature Update info
   app.get('/api/app-update', (_req: Request, res: Response) => {
+    syncDistBundleRelease(false);
     res.setHeader('Cache-Control', 'no-store');
     res.json({ release: sharedState.appRelease });
   });
@@ -6414,7 +6502,10 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     }
   });
 
-  // Periodic background GitHub sync when githubRepo is configured (every 3 minutes)
+  // Periodic background dist/ & GitHub sync (every 60s for local dist rebuilds, every 3m for GitHub)
+  setInterval(() => {
+    syncDistBundleRelease(true);
+  }, 60_000);
   setInterval(() => {
     if (sharedState.appRelease.githubRepo) {
       void checkGithubForUpdate(false);

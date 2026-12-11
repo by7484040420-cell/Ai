@@ -5,11 +5,13 @@
     "test-cloud-1"
   ],
   "appRelease": {
-    "version": "2.3.0",
-    "buildNumber": 23,
-    "title": "Free Cloud Video Upload & Live Cricket Center",
-    "notes": "Upload videos straight to free external Cloud S3 CDN, fixed Bigg Boss Direct HLS playback, and live IPL & International Cricket Match Scorecards.",
-    "forceUpdate": false,
-    "updatedAt": 1796871911310
+    "version": "3.2.0",
+    "buildNumber": 31,
+    "title": "CinePulse Cinema UI & Atomic Auto-Update",
+    "notes": "Auto-updating CinePulse bundle with deduplicated movies, Bhojpuri full movies, slower scrolling, and live Watch Party fixes.",
+    "githubRepo": "by7484040420-cell/Ai",
+    "githubBranch": "main",
+    "forceUpdate": true,
+    "updatedAt": 1796900000000
   }
 }

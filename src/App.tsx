@@ -100,6 +100,7 @@ import {
   recordWatchHistory,
   type WatchHistoryEntry,
 } from './utils/watchHistory.ts';
+import { deduplicateCinemaItems } from './utils/movieDedupe.ts';
 
 type ActiveTab = 'browse' | 'reels' | 'social' | 'party' | 'library';
 type LibrarySubTab = 'watchlist' | 'downloads' | 'dub' | 'admin';
@@ -173,6 +174,7 @@ interface OttShelvesPayload {
   crimeThriller?: VideoItem[];
   hollywoodSciFi?: VideoItem[];
   animeFamily?: VideoItem[];
+  bhojpuriMovies?: VideoItem[];
 }
 
 interface LiveCricketMatchCard {
@@ -454,6 +456,7 @@ export default function App() {
   const [otaStatusText, setOtaStatusText] = useState<string | null>(null);
   const [otaErrorText, setOtaErrorText] = useState<string | null>(null);
   const [liveSyncNotice, setLiveSyncNotice] = useState<string | null>(null);
+  const autoOtaAttemptedBuildRef = useRef<number>(0);
 
   const [lastReelEvent, setLastReelEvent] = useState<ReelUpdateEvent | null>(null);
   const handleReelEvent = useCallback((evt: ReelUpdateEvent) => {
@@ -611,6 +614,19 @@ export default function App() {
     await syncSharedFromServer();
     await applyAppUpdateReload();
   }, [otaUpdating, latestRelease, syncSharedFromServer]);
+
+  // Automatic (Atomic) In-App OTA Update inside Android APK whenever a newer build is live
+  useEffect(() => {
+    if (!latestRelease || latestRelease.buildNumber <= seenBuildNumber || otaUpdating) return;
+    if (!hasNativeOtaEngine()) return;
+    if (autoOtaAttemptedBuildRef.current >= latestRelease.buildNumber) return;
+
+    autoOtaAttemptedBuildRef.current = latestRelease.buildNumber;
+    const timer = window.setTimeout(() => {
+      void handleApplyAppUpdate();
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [latestRelease, seenBuildNumber, otaUpdating, handleApplyAppUpdate]);
 
   useEffect(() => {
     setSavedDesktopMode(desktopMode);
@@ -963,7 +979,7 @@ export default function App() {
   // Curated OTT Multi-Genre Shelves + Live Online Search State
   const [ottShelves, setOttShelves] = useState<OttShelvesPayload>(
     () =>
-      readApiCache<OttShelvesPayload>('ott-shelves:v8') ?? {
+      readApiCache<OttShelvesPayload>('ott-shelves:v9') ?? {
         worldLiveTv: [],
         studyLive: STARTER_CATALOG.filter((v) => v.category === 'Study & Live'),
         webSeries: STARTER_CATALOG.filter((v) => v.category === 'Series'),
@@ -975,18 +991,14 @@ export default function App() {
         ),
         hollywoodSciFi: STARTER_CATALOG.filter((v) => v.category === 'Sci-Fi'),
         animeFamily: STARTER_CATALOG.filter((v) => v.category === 'Animation'),
+        bhojpuriMovies: [],
       }
   );
   const [onlineSearchResults, setOnlineSearchResults] = useState<VideoItem[]>([]);
   const [onlineSearchLoading, setOnlineSearchLoading] = useState(false);
 
   const mergeUniqueItems = (prev: VideoItem[], incoming: VideoItem[]) => {
-    const map = new Map<string, VideoItem>();
-    for (const item of prev) map.set(item.id, item);
-    for (const item of incoming) {
-      if (!map.has(item.id)) map.set(item.id, item);
-    }
-    return Array.from(map.values());
+    return deduplicateCinemaItems([...prev, ...incoming]);
   };
 
   const loadCricketMatchCenter = async () => {
@@ -1880,8 +1892,12 @@ export default function App() {
             Array.isArray(data.animeFamily) ? data.animeFamily : [],
             prev.animeFamily ?? []
           ),
+          bhojpuriMovies: mergeUniqueItems(
+            Array.isArray(data.bhojpuriMovies) ? data.bhojpuriMovies : [],
+            prev.bhojpuriMovies ?? []
+          ),
         };
-        writeApiCache('ott-shelves:v8', payload);
+        writeApiCache('ott-shelves:v9', payload);
         return payload;
       });
     } catch {
@@ -1964,7 +1980,7 @@ export default function App() {
     if (activeTab !== 'browse' || activeVideoId !== null || heroPaused) return;
     const id = window.setInterval(() => {
       setHeroIndex((prev) => prev + 1);
-    }, 7000);
+    }, 12000);
     return () => window.clearInterval(id);
   }, [activeTab, activeVideoId, heroPaused]);
 
@@ -2262,24 +2278,35 @@ export default function App() {
       newsStreams
     );
 
-    const southItems = allMoviePool.filter((v) =>
-      /south|allu|prabhas|vijay|kgf|pushpa|salaar|rrr|kalki|telugu|tamil|kannada|malayalam|hindi dubbed/i.test(
-        `${v.title} ${v.description}`
-      )
-    );
-    const bollywoodItems = allMoviePool.filter((v) =>
-      /bollywood|jawan|pathaan|animal|akshay|salman|shahrukh|ajay|hrithik|ranbir|90s|kapoor|hindi full movie/i.test(
-        `${v.title} ${v.description}`
-      )
-    );
-    const bhojpuriItems = mergeUniqueItems(
-      publishedVideos.filter((v) => v.category === 'Bhojpuri Songs'),
-      allMoviePool.concat(musicItems).filter((v) =>
-        /bhojpuri|khesari|pawan|nirahua|amrapali|akanksha|ravi kishan/i.test(
-          `${v.title} ${v.description} ${v.category}`
+    const southItems = deduplicateCinemaItems(
+      allMoviePool.filter((v) =>
+        /south|allu|prabhas|vijay|kgf|pushpa|salaar|rrr|kalki|telugu|tamil|kannada|malayalam|hindi dubbed/i.test(
+          `${v.title} ${v.description}`
         )
       )
     );
+    const bollywoodItems = deduplicateCinemaItems(
+      allMoviePool.filter((v) =>
+        /bollywood|jawan|pathaan|animal|akshay|salman|shahrukh|ajay|hrithik|ranbir|90s|kapoor|hindi full movie/i.test(
+          `${v.title} ${v.description}`
+        )
+      )
+    );
+    const bhojpuriMoviePool = mergeUniqueItems(
+      ottShelves.bhojpuriMovies ?? [],
+      allMoviePool.filter(
+        (v) =>
+          v.category !== 'Bhojpuri Songs' &&
+          v.category !== 'Hindi Songs' &&
+          /bhojpuri|khesari|pawan\s*singh|nirahua|dinesh\s*lal|amrapali|ravi\s*kishan|manoj\s*tiwari/i.test(
+            `${v.title} ${v.description} ${v.channel}`
+          )
+      )
+    );
+    const bhojpuriItems =
+      bhojpuriMoviePool.length > 0
+        ? bhojpuriMoviePool
+        : publishedVideos.filter((v) => v.category === 'Bhojpuri Songs');
 
     const sciFiItems = mergeUniqueItems(
       publishedVideos.filter((v) => v.category === 'Sci-Fi'),
@@ -5828,7 +5855,8 @@ export default function App() {
 
       {latestRelease &&
         latestRelease.buildNumber > seenBuildNumber &&
-        latestRelease.forceUpdate !== false && (
+        latestRelease.forceUpdate !== false &&
+        (hasNativeOtaEngine() || swUpdateReady || otaUpdating) && (
           <div
             role="dialog"
             aria-modal="true"
