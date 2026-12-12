@@ -81,6 +81,8 @@ export function AddVideoModal({ isOpen, onClose, onAddVideo }: AddVideoModalProp
           title?: string;
           posterUrl?: string;
           duration?: string;
+          year?: string;
+          description?: string;
           directServers?: EmbedServer[];
         };
         if (cancelled) return;
@@ -89,6 +91,12 @@ export function AddVideoModal({ isOpen, onClose, onAddVideo }: AddVideoModalProp
         }
         if (data.duration && data.duration !== 'HD') {
           setDuration((prev) => (prev === 'HD' || prev === '10:00' || !prev.trim() ? data.duration! : prev));
+        }
+        if (data.year) {
+          setYear(data.year);
+        }
+        if (data.description) {
+          setDescription((prev) => (prev.trim() ? prev : data.description!));
         }
         if (data.posterUrl) setAutoPosterUrl(data.posterUrl);
         setAutoDirectServers(Array.isArray(data.directServers) ? data.directServers : []);

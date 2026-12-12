@@ -54,13 +54,26 @@ export function parseEmbedInput(rawInput: string): ParsedEmbedResult | ParsedEmb
     };
   }
 
+  // Allow bare IMDb IDs like tt33056753 -> direct full-movie iframe player
+  if (/^tt\d{6,10}$/i.test(candidate)) {
+    const imdbId = candidate.toLowerCase();
+    return {
+      ok: true,
+      embedUrl: `https://hdplay4u.tv/${imdbId}`,
+      sourceUrl: `https://hdplay4u.tv/watch/${imdbId}`,
+      sourceHost: 'hdplay4u.tv',
+      providerLabel: 'HD Cinema Iframe (Multi-Audio)',
+      kind: 'iframe',
+    };
+  }
+
   let parsed: URL;
   try {
     parsed = new URL(candidate);
   } catch {
     return {
       ok: false,
-      error: 'Invalid URL format. Example: https://www.youtube.com/watch?v=aqz-KE-bpKQ',
+      error: 'Invalid URL format. Example: https://hdplay4u.tv/watch/tt33056753 or YouTube/MP4 link',
     };
   }
 
@@ -228,6 +241,49 @@ export function parseEmbedInput(rawInput: string): ParsedEmbedResult | ParsedEmb
         sourceUrl: parsed.toString(),
         sourceHost: 'stream-hd',
         providerLabel: 'OpenStream HD',
+        kind: 'iframe',
+      };
+    }
+  }
+
+  // HDPlay4u full movie & series iframe normalization (/watch/tt..., /series/tt..., /tt...)
+  if (host === 'hdplay4u.tv' || host.endsWith('.hdplay4u.tv')) {
+    const epMatch = parsed.pathname.match(/^\/(?:series\/)?(tt\d{6,10})\/(s-\d+\/ep-\d+)/i);
+    if (epMatch?.[1] && epMatch?.[2]) {
+      const imdbId = epMatch[1].toLowerCase();
+      const epPath = epMatch[2].toLowerCase();
+      return {
+        ok: true,
+        embedUrl: `https://hdplay4u.tv/${imdbId}/${epPath}`,
+        sourceUrl: `https://hdplay4u.tv/series/${imdbId}`,
+        sourceHost: 'hdplay4u.tv',
+        providerLabel: 'HD Series Episode Iframe',
+        kind: 'iframe',
+      };
+    }
+
+    const seriesMatch = parsed.pathname.match(/^\/series\/(tt\d{6,10})/i);
+    if (seriesMatch?.[1]) {
+      const imdbId = seriesMatch[1].toLowerCase();
+      return {
+        ok: true,
+        embedUrl: `https://hdplay4u.tv/series/${imdbId}?embed=1`,
+        sourceUrl: `https://hdplay4u.tv/series/${imdbId}`,
+        sourceHost: 'hdplay4u.tv',
+        providerLabel: 'HD Series Iframe (All Episodes)',
+        kind: 'iframe',
+      };
+    }
+
+    const movieMatch = parsed.pathname.match(/^\/(?:watch\/)?(tt\d{6,10})/i);
+    if (movieMatch?.[1]) {
+      const imdbId = movieMatch[1].toLowerCase();
+      return {
+        ok: true,
+        embedUrl: `https://hdplay4u.tv/${imdbId}`,
+        sourceUrl: `https://hdplay4u.tv/watch/${imdbId}`,
+        sourceHost: 'hdplay4u.tv',
+        providerLabel: 'HD Cinema Iframe (Multi-Audio)',
         kind: 'iframe',
       };
     }

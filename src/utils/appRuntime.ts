@@ -594,7 +594,7 @@ export function applyViewportMode(options: { desktopMode: boolean; isFullDisplay
     // Keep viewport width consistent during Full Display to prevent synchronous mobile reflow/hangs
     const nextContent =
       desktopMode && !isFullDisplay
-        ? 'width=1280, viewport-fit=cover'
+        ? 'width=840, viewport-fit=cover'
         : 'width=device-width, initial-scale=1.0, viewport-fit=cover';
     if (meta.content !== nextContent) {
       meta.content = nextContent;

@@ -12,6 +12,42 @@ import { TV_SHOWS_CATALOG } from './tvShowsCatalog.ts';
 
 const BASE_STARTER_CATALOG: VideoItem[] = [
   {
+    id: 'hp4u-tt33056753',
+    title: 'Bhogi (2026) · Full Movie 1080p',
+    year: '2026',
+    category: 'Hindi Dub',
+    duration: '2h 34m',
+    channel: 'Tollywood · 1080p',
+    servers: [
+      {
+        id: 'srv-hp4u-tt33056753',
+        label: 'Server 1 · Full Movie 1080p (HI, TA, TE, KN)',
+        embedUrl: 'https://hdplay4u.tv/tt33056753',
+        sourceUrl: 'https://hdplay4u.tv/watch/tt33056753',
+        sourceHost: 'hdplay4u.tv',
+        kind: 'iframe',
+        quality: '1080p',
+      },
+      {
+        id: 'srv-hp4u-alt-tt33056753',
+        label: 'Server 2 · Mirror Player',
+        embedUrl: 'https://hdplay4u.tv/watch/tt33056753?embed=1',
+        sourceUrl: 'https://hdplay4u.tv/watch/tt33056753',
+        sourceHost: 'hdplay4u.tv',
+        kind: 'iframe',
+        quality: '1080p',
+      },
+    ],
+    downloads: [],
+    posterUrl: 'https://image.tmdb.org/t/p/w500/uxHWjikvXrrIKwovfOBE3W3dPFY.jpg',
+    fallbackGradient: 'from-rose-950/70 via-zinc-900 to-zinc-950',
+    description:
+      'In the fictional village of Boggula Gutta, labourer Kammari Ganga is taken away by landlords, prompting fierce warnings about the consequences and his own rebellious response. Watch full movie in 1080p Hindi, Tamil, Telugu & Kannada.',
+    addedAt: '2026-12-12',
+    published: true,
+    featured: true,
+  },
+  {
     id: 'live-cricket-match-1',
     title: 'Live Cricket Stadium Broadcast & Ball-by-Ball Commentary',
     year: '24x7',

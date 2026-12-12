@@ -2179,6 +2179,202 @@ async function startServer() {
     }
   });
 
+  interface HdPlay4uApiItem {
+    id?: number;
+    title?: string;
+    imdb_id?: string;
+    imdb?: string;
+    year?: string | number;
+    runtime?: string;
+    overview?: string;
+    poster?: string;
+    poster_sm?: string;
+    poster_url?: string;
+    backdrop?: string;
+    media_type?: string;
+    watch?: string;
+    quality?: string;
+    age_rating?: string;
+    langs?: string[];
+    genre_names?: string[];
+    industry_names?: string[];
+    series_badge?: string;
+  }
+
+  const hdPlayCache = new Map<string, { expiresAt: number; payload: { items: unknown[]; hasMore: boolean; pages: number } }>();
+
+  function mapHdPlayItemToVideo(raw: HdPlay4uApiItem, forcedCategory?: string) {
+    const imdbId = String(raw.imdb_id || raw.imdb || '').trim().toLowerCase();
+    const rawTitle = String(raw.title || '').trim();
+    if (!/^tt\d{6,10}$/.test(imdbId) || !rawTitle) return null;
+    if (BLOCKED_ADULT_RE.test(rawTitle) || BLOCKED_ADULT_RE.test(String(raw.overview || ''))) return null;
+
+    const isSeries = raw.media_type === 'series' || String(raw.watch || '').startsWith('/series/');
+    const genres = Array.isArray(raw.genre_names) ? raw.genre_names.map((g) => g.toLowerCase()) : [];
+    const category =
+      forcedCategory ||
+      (isSeries
+        ? 'Series'
+        : genres.includes('animation')
+        ? 'Animation'
+        : genres.some((g) => g.includes('sci-fi') || g.includes('science fiction'))
+        ? 'Sci-Fi'
+        : 'Hindi Dub');
+
+    const langs = Array.isArray(raw.langs) && raw.langs.length > 0 ? raw.langs.slice(0, 6).join(', ') : 'HI';
+    const quality = raw.quality || '1080p';
+    const embedUrl = isSeries
+      ? `https://hdplay4u.tv/series/${imdbId}?embed=1`
+      : `https://hdplay4u.tv/${imdbId}`;
+    const watchUrl = isSeries
+      ? `https://hdplay4u.tv/series/${imdbId}`
+      : `https://hdplay4u.tv/watch/${imdbId}`;
+    const industryLabel = Array.isArray(raw.industry_names) && raw.industry_names[0]
+      ? raw.industry_names[0]
+      : 'HD Cinema';
+
+    return {
+      id: `hp4u-${imdbId}`,
+      title: rawTitle,
+      year: raw.year ? String(raw.year) : '2026',
+      category,
+      duration: raw.runtime || (isSeries ? raw.series_badge || 'Full Series' : 'Full Movie'),
+      channel: `${industryLabel} · ${quality}`,
+      servers: [
+        {
+          id: `srv-hp4u-${imdbId}`,
+          label: `Server 1 · Full ${isSeries ? 'Series' : 'Movie'} ${quality} (${langs})`,
+          embedUrl,
+          sourceUrl: watchUrl,
+          sourceHost: 'hdplay4u.tv',
+          kind: 'iframe' as const,
+          quality,
+        },
+        {
+          id: `srv-hp4u-alt-${imdbId}`,
+          label: 'Server 2 · Mirror Player',
+          embedUrl: isSeries ? `https://hdplay4u.tv/${imdbId}` : `https://hdplay4u.tv/watch/${imdbId}?embed=1`,
+          sourceUrl: watchUrl,
+          sourceHost: 'hdplay4u.tv',
+          kind: 'iframe' as const,
+          quality,
+        },
+      ],
+      downloads: [],
+      posterUrl: raw.poster || raw.poster_sm || raw.poster_url || raw.backdrop || undefined,
+      fallbackGradient: 'from-rose-950/60 via-zinc-900 to-zinc-950',
+      description:
+        (raw.overview && raw.overview.trim()) ||
+        `${rawTitle} — Watch full ${isSeries ? 'web series' : 'movie'} in ${quality} (${langs} audio).`,
+      addedAt: new Date().toISOString().slice(0, 10),
+      published: true,
+    };
+  }
+
+  async function fetchHdPlay4uCatalog(opts: {
+    q?: string;
+    cat?: string;
+    page?: number;
+    forcedCategory?: string;
+  }): Promise<{ items: ReturnType<typeof mapHdPlayItemToVideo> extends (infer T) | null ? NonNullable<T>[] : never[]; hasMore: boolean; pages: number }> {
+    const q = (opts.q ?? '').trim();
+    const cat = (opts.cat ?? 'all').trim().toLowerCase();
+    const page = Math.max(1, Math.min(25, Number(opts.page) || 1));
+
+    const cacheKey = `hp4u:${cat}:${page}:${q.toLowerCase()}`;
+    const cached = hdPlayCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.payload as { items: ReturnType<typeof mapHdPlayItemToVideo> extends (infer T) | null ? NonNullable<T>[] : never[]; hasMore: boolean; pages: number };
+    }
+
+    const params = new URLSearchParams();
+    params.set('page', String(page));
+    if (q) {
+      params.set('q', q);
+    } else {
+      switch (cat) {
+        case 'south':
+          params.set('industry', 'tollywood');
+          break;
+        case 'bollywood':
+          params.set('industry', 'bollywood');
+          break;
+        case 'hollywood':
+          params.set('industry', 'hollywood');
+          break;
+        case 'webseries':
+          params.set('type', 'series');
+          break;
+        case 'action':
+          params.set('genre', 'action');
+          break;
+        case 'thriller':
+          params.set('genre', 'thriller');
+          break;
+        case 'comedy':
+          params.set('genre', 'comedy');
+          break;
+        case 'horror':
+          params.set('genre', 'horror');
+          break;
+        case 'anime':
+          params.set('genre', 'animation');
+          break;
+        case 'punjabi':
+          params.set('lang', 'pa');
+          break;
+        case 'bhojpuri_movies':
+          params.set('lang', 'bho');
+          break;
+        default:
+          params.set('lang', 'hi');
+          break;
+      }
+    }
+
+    try {
+      const apiRes = await fetch(`https://hdplay4u.tv/api/search.php?${params.toString()}`, {
+        headers: {
+          'User-Agent': DM_UA,
+          Accept: 'application/json',
+          Referer: 'https://hdplay4u.tv/',
+        },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!apiRes.ok) {
+        return { items: [], hasMore: false, pages: 1 };
+      }
+      const data = (await apiRes.json()) as {
+        ok?: boolean;
+        items?: HdPlay4uApiItem[];
+        page?: number;
+        pages?: number;
+      };
+      const mapped = (Array.isArray(data.items) ? data.items : [])
+        .map((it) => mapHdPlayItemToVideo(it, opts.forcedCategory))
+        .filter((it): it is NonNullable<typeof it> => Boolean(it));
+
+      const totalPages = Number(data.pages) || 1;
+      const payload = {
+        items: mapped,
+        hasMore: page < totalPages && mapped.length > 0,
+        pages: totalPages,
+      };
+      hdPlayCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, payload });
+      return payload;
+    } catch {
+      return { items: [], hasMore: false, pages: 1 };
+    }
+  }
+
+  app.get('/api/hdplay/catalog', async (req: Request, res: Response) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const cat = typeof req.query.cat === 'string' ? req.query.cat.trim().toLowerCase() : 'all';
+    const page = Math.max(1, Math.min(25, Number(req.query.page) || 1));
+    const result = await fetchHdPlay4uCatalog({ q, cat, page });
+    res.json({ items: result.items, page, hasMore: result.hasMore, pages: result.pages });
+  });
+
   // Live YouTube Hindi Dubbed Full Movies discovery & embed verification (paginated)
   app.get('/api/youtube/hindi-movies', async (req: Request, res: Response) => {
     const userQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
@@ -2335,7 +2531,7 @@ async function startServer() {
           ? 'hindi dubbed anime full movie'
           : 'hindi dubbed full movie');
 
-      const [rawBatches, dmDirectItems] = await Promise.all([
+      const [rawBatches, dmDirectItems, hdPlayRes] = await Promise.all([
         Promise.all(queries.map((q) => fetchYoutubeQueryCandidates(q, minDurationSec))),
         fetchDailymotionFallbackItems(
           dmQuery,
@@ -2346,6 +2542,12 @@ async function startServer() {
           16,
           true
         ).catch(() => []),
+        fetchHdPlay4uCatalog({
+          q: userQuery,
+          cat,
+          page,
+          forcedCategory: mappedCategory,
+        }).catch(() => ({ items: [], hasMore: false, pages: 1 })),
       ]);
 
       const dedup = new Map<string, YoutubeCandidate>();
@@ -2400,13 +2602,20 @@ async function startServer() {
         };
       });
 
-      const combinedItems =
+      const hdPlayItems = hdPlayRes.items ?? [];
+      const baseCombined =
         dmDirectItems.length > 0
           ? [...dmDirectItems.slice(0, 8), ...ytItems.slice(0, 12), ...dmDirectItems.slice(8), ...ytItems.slice(12)]
           : ytItems;
+      const combinedItems =
+        hdPlayItems.length > 0 ? [...hdPlayItems, ...baseCombined] : baseCombined;
       const finalItems = deduplicateCinemaItems(combinedItems);
 
-      const payload = { items: finalItems, page, hasMore: finalItems.length > 0 && page < 15 };
+      const payload = {
+        items: finalItems,
+        page,
+        hasMore: (finalItems.length > 0 && page < 15) || Boolean(hdPlayRes.hasMore),
+      };
       ytSearchCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, payload });
       res.json({ ...payload, cached: false });
     } catch (err) {
@@ -3292,7 +3501,15 @@ async function startServer() {
     ];
 
     try {
-      const [resolved, worldLiveTvRes, bbDirectShelf] = await Promise.all([
+      const [
+        resolved,
+        worldLiveTvRes,
+        bbDirectShelf,
+        hdAllRes,
+        hdSeriesRes,
+        hdSouthRes,
+        hdHollyRes,
+      ] = await Promise.all([
         Promise.all(
           shelfSpecs.map(async (spec) => {
             const [batches, dmItems] = await Promise.all([
@@ -3371,6 +3588,10 @@ async function startServer() {
           1,
           10
         ),
+        fetchHdPlay4uCatalog({ cat: 'all', page: 1 }).catch(() => ({ items: [], hasMore: false, pages: 1 })),
+        fetchHdPlay4uCatalog({ cat: 'webseries', page: 1, forcedCategory: 'Series' }).catch(() => ({ items: [], hasMore: false, pages: 1 })),
+        fetchHdPlay4uCatalog({ cat: 'south', page: 1, forcedCategory: 'Hindi Dub' }).catch(() => ({ items: [], hasMore: false, pages: 1 })),
+        fetchHdPlay4uCatalog({ cat: 'hollywood', page: 1, forcedCategory: 'Sci-Fi' }).catch(() => ({ items: [], hasMore: false, pages: 1 })),
       ]);
 
       const payload: Record<string, unknown[]> = Object.fromEntries(resolved);
@@ -3378,6 +3599,37 @@ async function startServer() {
         payload.tvShows = deduplicateCinemaItems([
           ...bbDirectShelf,
           ...(payload.tvShows as Array<{
+            id: string;
+            title: string;
+            posterUrl?: string;
+            servers: Array<{ embedUrl: string; sourceUrl: string }>;
+            category: string;
+          }>),
+        ]);
+      }
+      const hdCinemaPool = deduplicateCinemaItems([
+        ...(hdSouthRes.items ?? []).slice(0, 8),
+        ...(hdAllRes.items ?? []).slice(0, 14),
+      ]);
+      if (hdCinemaPool.length > 0) {
+        payload.hdCinema = hdCinemaPool;
+      }
+      if ((hdSeriesRes.items ?? []).length > 0 && Array.isArray(payload.webSeries)) {
+        payload.webSeries = deduplicateCinemaItems([
+          ...(hdSeriesRes.items ?? []).slice(0, 10),
+          ...(payload.webSeries as Array<{
+            id: string;
+            title: string;
+            posterUrl?: string;
+            servers: Array<{ embedUrl: string; sourceUrl: string }>;
+            category: string;
+          }>),
+        ]);
+      }
+      if ((hdHollyRes.items ?? []).length > 0 && Array.isArray(payload.hollywoodSciFi)) {
+        payload.hollywoodSciFi = deduplicateCinemaItems([
+          ...(hdHollyRes.items ?? []).slice(0, 10),
+          ...(payload.hollywoodSciFi as Array<{
             id: string;
             title: string;
             posterUrl?: string;
@@ -3665,7 +3917,9 @@ async function startServer() {
         }
       }
 
-      if (rawUrl && !ytId && !iaMatch && !ptTarget && !rawUrl.startsWith('/api/')) {
+      const isHdPlayUrl = /(?:^|\.)hdplay4u\.tv/i.test(rawUrl);
+
+      if (rawUrl && !ytId && !iaMatch && !ptTarget && !isHdPlayUrl && !rawUrl.startsWith('/api/')) {
         try {
           const safeUrl = await assertSafeExternalUrl(rawUrl);
           if (/\.(mp4|webm|m3u8|m4v|mov)(\?.*)?$/i.test(safeUrl.pathname)) {
@@ -3685,7 +3939,9 @@ async function startServer() {
             const ctype = (probeRes.headers.get('content-type') ?? '').toLowerCase();
             const xfo = (probeRes.headers.get('x-frame-options') ?? '').toLowerCase();
             const csp = (probeRes.headers.get('content-security-policy') ?? '').toLowerCase();
-            if (xfo.includes('deny') || xfo.includes('sameorigin') || csp.includes('frame-ancestors')) {
+            const faMatch = csp.match(/frame-ancestors\s+([^;]+)/i);
+            const cspBlocksFrame = Boolean(faMatch && !faMatch[1].includes('*'));
+            if (xfo.includes('deny') || xfo.includes('sameorigin') || cspBlocksFrame) {
               embedAllowed = false;
               reason = 'Source site blocks iframe embedding; checking direct video stream.';
             }
@@ -3734,6 +3990,7 @@ async function startServer() {
       const fallbackCategoryQuery = getCategoryFallbackDirectQuery(category, title);
       const forceMirrors = req.query.findMirrors === '1';
       const shouldResolveMirrors =
+        !isHdPlayUrl &&
         Boolean(cleanTitleKeywords || fallbackCategoryQuery) &&
         (!embedAllowed || forceMirrors || Boolean(title));
 
@@ -3963,6 +4220,53 @@ async function startServer() {
           directServers: [],
         });
         return;
+      }
+
+      const hdPlayMatch = rawUrl.match(/hdplay4u\.tv\/(?:watch\/|series\/)?(tt\d{6,10})/i);
+      if (hdPlayMatch?.[1]) {
+        const imdbId = hdPlayMatch[1].toLowerCase();
+        const found = await fetchHdPlay4uCatalog({ q: imdbId, page: 1 }).catch(() => ({
+          items: [],
+          hasMore: false,
+          pages: 1,
+        }));
+        const matched = (found.items ?? []).find((it) => it.id === `hp4u-${imdbId}`) ?? found.items?.[0];
+        if (matched) {
+          res.json({
+            title: matched.title,
+            posterUrl: matched.posterUrl,
+            duration: matched.duration || 'Full Movie',
+            year: matched.year,
+            description: matched.description,
+            directServers: matched.servers,
+          });
+          return;
+        }
+        // Fallback: parse title & poster directly from watch page HTML
+        try {
+          const pageRes = await fetch(`https://hdplay4u.tv/watch/${imdbId}`, {
+            headers: { 'User-Agent': DM_UA },
+            signal: AbortSignal.timeout(6000),
+          });
+          if (pageRes.ok) {
+            const html = await pageRes.text();
+            const ogTitle = html.match(/<meta\s+property="og:title"\s+content="([^"]+)"/i)?.[1] ?? '';
+            const ogImg = html.match(/<meta\s+property="og:image"\s+content="([^"]+)"/i)?.[1] ?? '';
+            const cleanPageTitle = ogTitle
+              .replace(/\s*[·—-]\s*HDPlay4u.*$/i, '')
+              .replace(/\s*\(\d{4}\).*$/i, '')
+              .trim();
+            res.json({
+              title: cleanPageTitle || `Movie ${imdbId}`,
+              posterUrl: ogImg || undefined,
+              duration: 'Full Movie',
+              directServers: [],
+            });
+            return;
+          }
+        } catch {
+          // Ignore watch page scrape failure
+        }
       }
 
       const ptTarget = extractPeerTubeTarget(rawUrl);

@@ -103,6 +103,7 @@ import {
   type WatchHistoryEntry,
 } from './utils/watchHistory.ts';
 import { deduplicateCinemaItems } from './utils/movieDedupe.ts';
+import { parseEmbedInput } from './utils/embedParser.ts';
 
 type ActiveTab = 'browse' | 'reels' | 'social' | 'party' | 'library';
 type LibrarySubTab = 'watchlist' | 'downloads' | 'dub' | 'admin';
@@ -169,6 +170,7 @@ type PeerTubeCat = 'all' | 'hindi' | 'action' | 'scifi' | 'animation' | 'documen
 type ArchiveCollection = 'all' | 'hindi' | 'cartoons' | 'scifi' | 'world';
 
 interface OttShelvesPayload {
+  hdCinema?: VideoItem[];
   worldLiveTv?: VideoItem[];
   studyLive?: VideoItem[];
   webSeries?: VideoItem[];
@@ -1003,7 +1005,8 @@ export default function App() {
   // Curated OTT Multi-Genre Shelves + Live Online Search State
   const [ottShelves, setOttShelves] = useState<OttShelvesPayload>(
     () =>
-      readApiCache<OttShelvesPayload>('ott-shelves:v9') ?? {
+      readApiCache<OttShelvesPayload>('ott-shelves:v10') ?? {
+        hdCinema: [],
         worldLiveTv: [],
         studyLive: STARTER_CATALOG.filter((v) => v.category === 'Study & Live'),
         webSeries: STARTER_CATALOG.filter((v) => v.category === 'Series'),
@@ -1348,7 +1351,7 @@ export default function App() {
     page = 1,
     append = false
   ) => {
-    const cacheKey = `yt-movies-v3:${cat}:${queryText.trim().toLowerCase()}`;
+    const cacheKey = `yt-movies-v4:${cat}:${queryText.trim().toLowerCase()}`;
     if (page === 1 && !append) {
       const cached = readApiCache<VideoItem[]>(cacheKey);
       if (cached && cached.length > 0) setLiveMovies(cached);
@@ -1888,6 +1891,10 @@ export default function App() {
       const data = (await res.json()) as OttShelvesPayload;
       setOttShelves((prev) => {
         const payload: OttShelvesPayload = {
+          hdCinema: mergeUniqueItems(
+            Array.isArray(data.hdCinema) ? data.hdCinema : [],
+            prev.hdCinema ?? []
+          ),
           worldLiveTv: mergeUniqueItems(
             Array.isArray(data.worldLiveTv) ? data.worldLiveTv : [],
             prev.worldLiveTv ?? []
@@ -1921,7 +1928,7 @@ export default function App() {
             prev.bhojpuriMovies ?? []
           ),
         };
-        writeApiCache('ott-shelves:v9', payload);
+        writeApiCache('ott-shelves:v10', payload);
         return payload;
       });
     } catch {
@@ -1934,10 +1941,83 @@ export default function App() {
     if (clean.length < 2) return;
     setOnlineSearchLoading(true);
     try {
+      // If user pasted an hdplay4u.tv link or IMDb ID (tt...), resolve and play immediately!
+      if (/hdplay4u\.tv|^tt\d{6,10}$/i.test(clean)) {
+        const parsed = parseEmbedInput(clean);
+        if (parsed.ok) {
+          let resolvedTitle = 'Full HD Movie';
+          let resolvedPoster: string | undefined;
+          let resolvedDuration = 'Full Movie';
+          let resolvedYear = '2026';
+          let resolvedDesc = 'Full HD Cinema Multi-Audio Iframe Stream';
+          let extraServers: VideoItem['servers'] = [];
+          try {
+            const metaRes = await fetch(
+              apiUrl(`/api/stream/metadata?url=${encodeURIComponent(parsed.sourceUrl)}`),
+              { signal: AbortSignal.timeout(6500) }
+            );
+            if (metaRes.ok) {
+              const meta = (await metaRes.json()) as {
+                title?: string;
+                posterUrl?: string;
+                duration?: string;
+                year?: string;
+                description?: string;
+                directServers?: VideoItem['servers'];
+              };
+              if (meta.title) resolvedTitle = meta.title;
+              if (meta.posterUrl) resolvedPoster = meta.posterUrl;
+              if (meta.duration) resolvedDuration = meta.duration;
+              if (meta.year) resolvedYear = meta.year;
+              if (meta.description) resolvedDesc = meta.description;
+              if (Array.isArray(meta.directServers)) extraServers = meta.directServers;
+            }
+          } catch {
+            // Proceed cleanly with parsed embed URL
+          }
+          const imdbSlug = clean.match(/tt\d{6,10}/i)?.[0]?.toLowerCase() || Date.now().toString(36);
+          const directItem: VideoItem = {
+            id: `hp4u-${imdbSlug}`,
+            title: resolvedTitle,
+            year: resolvedYear,
+            category: parsed.embedUrl.includes('/series/') ? 'Series' : 'Hindi Dub',
+            duration: resolvedDuration,
+            channel: 'HD Cinema · 1080p',
+            servers:
+              extraServers.length > 0
+                ? extraServers
+                : [
+                    {
+                      id: `srv-hp4u-${imdbSlug}`,
+                      label: 'Server 1 · Full Movie HD (Iframe)',
+                      embedUrl: parsed.embedUrl,
+                      sourceUrl: parsed.sourceUrl,
+                      sourceHost: parsed.sourceHost,
+                      kind: parsed.kind,
+                      quality: '1080p',
+                    },
+                  ],
+            downloads: [],
+            posterUrl: resolvedPoster,
+            fallbackGradient: 'from-rose-950/60 via-zinc-900 to-zinc-950',
+            description: resolvedDesc,
+            addedAt: new Date().toISOString().slice(0, 10),
+            published: true,
+          };
+          setOnlineSearchResults((prev) => mergeUniqueItems([directItem], prev).slice(0, 80));
+          setVideos((prev) => (prev.some((x) => x.id === directItem.id) ? prev : [directItem, ...prev]));
+          setActiveVideoId(directItem.id);
+          return;
+        }
+      }
+
       const encoded = encodeURIComponent(clean);
       const nativeParam = hasNativeYoutubeEngine() ? '&nativeYt=1' : '';
-      const [ytAllRes, studyRes, movieRes, tvRes, worldTvRes, songRes, liveRes, ptRes] =
+      const [hdPlayRes, ytAllRes, studyRes, movieRes, tvRes, worldTvRes, songRes, liveRes, ptRes] =
         await Promise.allSettled([
+          fetch(apiUrl(`/api/hdplay/catalog?q=${encoded}&page=1`)).then((r) =>
+            r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
+          ),
           fetch(apiUrl(`/api/youtube/all?q=${encoded}&page=1${nativeParam}`)).then((r) =>
             r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
           ),
@@ -1964,7 +2044,7 @@ export default function App() {
           ),
         ]);
       const collected: VideoItem[] = [];
-      for (const settled of [ytAllRes, studyRes, tvRes, worldTvRes, movieRes, songRes, liveRes, ptRes]) {
+      for (const settled of [hdPlayRes, movieRes, ytAllRes, studyRes, tvRes, worldTvRes, songRes, liveRes, ptRes]) {
         if (settled.status === 'fulfilled' && Array.isArray(settled.value.items)) {
           collected.push(...settled.value.items);
         }
@@ -2281,6 +2361,7 @@ export default function App() {
     const allMoviePool = mergeUniqueItems(
       [
         ...customTopMovies,
+        ...(ottShelves.hdCinema ?? []),
         ...publishedVideos.filter((v) => v.category === 'Hindi Dub' || v.category === 'Sci-Fi'),
       ],
       mergeUniqueItems(liveMovies, dmMovies)
@@ -2813,7 +2894,7 @@ export default function App() {
     <div className="min-h-screen cp-cinema-canvas text-zinc-100 pb-20 md:pb-12">
       {/* Top OTT Header matching VYRO dark layout: Brand | Rounded Search Pill | Party CTA, Bell, Profile */}
       <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#060609]/92 backdrop-blur-xl">
-        <div className="mx-auto flex h-14 md:h-16 max-w-[1440px] items-center justify-between gap-2.5 md:gap-5 px-3 md:px-8">
+        <div className="mx-auto flex h-14 md:h-16 max-w-[1440px] items-center justify-between gap-2.5 md:gap-4 px-3 md:px-5 lg:px-8">
           <div className="flex items-center gap-2 min-w-0 shrink-0">
             {canStepBack && (
               <button
@@ -3026,9 +3107,9 @@ export default function App() {
         {/* Clean Desktop Navigation Sub-Bar */}
         <nav
           aria-label="Desktop navigation"
-          className="hidden md:flex mx-auto max-w-[1440px] items-center justify-between border-t border-white/[0.05] px-8 h-10 text-xs font-semibold"
+          className="hidden md:flex mx-auto max-w-[1440px] items-center justify-between border-t border-white/[0.05] px-4 lg:px-8 h-10 text-xs font-semibold"
         >
-          <div className="flex items-center gap-6">
+          <div className="flex items-center gap-3.5 lg:gap-6 whitespace-nowrap">
             <button
               type="button"
               onClick={() => {
@@ -3151,7 +3232,7 @@ export default function App() {
         </nav>
       </header>
 
-      <main className="mx-auto max-w-[1440px] space-y-6 px-4 pt-4 md:px-8 md:pt-7">
+      <main className="mx-auto max-w-[1440px] space-y-6 px-4 pt-4 md:px-5 lg:px-8 md:pt-6">
         {(swUpdateReady ||
           (latestRelease &&
             !updateBannerDismissed &&

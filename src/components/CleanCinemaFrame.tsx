@@ -470,7 +470,7 @@ export function CleanCinemaFrame({
             }
           }}
           className={`h-full w-full border-0 transition-transform duration-300 ${frameScaleClass}`}
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share"
           referrerPolicy="strict-origin-when-cross-origin"
           allowFullScreen
         />
@@ -479,11 +479,11 @@ export function CleanCinemaFrame({
       {/* Top Channel & Uploader Title Shield (Auto-hides cleanly in Full Display after 3.4s) */}
       {showTopChrome && (
         <div
-          className={`pointer-events-auto absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-b from-black/95 via-black/75 to-transparent px-3.5 transition-opacity duration-200 ${
+          className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-b from-black/95 via-black/75 to-transparent px-3.5 transition-opacity duration-200 ${
             compact ? 'h-11 pt-0.5' : 'h-13 sm:h-14 pt-1'
           }`}
         >
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="pointer-events-auto flex min-w-0 items-center gap-2">
             {isFullDisplay && onToggleFullDisplay ? (
               <button
                 type="button"
@@ -511,7 +511,7 @@ export function CleanCinemaFrame({
           </div>
 
           {!compact && (
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
               {onSwitchMirror && (
                 <button
                   type="button"
