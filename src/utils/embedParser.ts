@@ -289,6 +289,27 @@ export function parseEmbedInput(rawInput: string): ParsedEmbedResult | ParsedEmb
     }
   }
 
+  // VegaMovies rotating domains (vegamovies29.co.in, vegamovies30.co.in, vegamovies.nl, etc.)
+  if (/^(?:[a-z0-9-]+\.)?vegamovies\d*\.[a-z.]{2,}$/i.test(host)) {
+    const cleanPath = `${parsed.pathname}${parsed.search}` || '/';
+    return {
+      ok: true,
+      embedUrl: `/api/vegamovies/stream?path=${encodeURIComponent(cleanPath)}`,
+      sourceUrl: parsed.toString(),
+      sourceHost: 'vegamovies',
+      providerLabel: 'Direct Cinema HD Stream',
+      kind: 'video',
+    };
+  }
+
+  if (host === 'hotstar.com' || host.endsWith('.hotstar.com')) {
+    return {
+      ok: false,
+      error:
+        'Hotstar blocks iframe embedding and requires paid login/DRM. Search the movie or show title in CinePulse to stream it directly without login or logos.',
+    };
+  }
+
   return {
     ok: true,
     embedUrl: parsed.toString(),

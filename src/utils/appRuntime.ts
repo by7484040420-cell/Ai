@@ -249,10 +249,10 @@ export function detectSlowNetwork(): boolean {
   ).connection;
   if (!conn) return false;
   if (conn.saveData) return true;
-  if (conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g' || conn.effectiveType === '3g') {
+  if (conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g') {
     return true;
   }
-  if (typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink < 1.5) {
+  if (typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink < 0.6) {
     return true;
   }
   return false;
@@ -587,22 +587,21 @@ export function setSavedDesktopMode(enabled: boolean): void {
 
 export function applyViewportMode(options: { desktopMode: boolean; isFullDisplay?: boolean }): void {
   if (typeof document === 'undefined') return;
-  const { desktopMode, isFullDisplay = false } = options;
+  const { desktopMode } = options;
 
   const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
   if (meta) {
-    // Keep viewport width consistent during Full Display to prevent synchronous mobile reflow/hangs
-    const nextContent =
-      desktopMode && !isFullDisplay
-        ? 'width=840, viewport-fit=cover'
-        : 'width=device-width, initial-scale=1.0, viewport-fit=cover';
+    // Keep viewport width strictly constant even during Full Display so toggling Full Display never causes mobile reflow/hangs
+    const nextContent = desktopMode
+      ? 'width=768, viewport-fit=cover'
+      : 'width=device-width, initial-scale=1.0, viewport-fit=cover';
     if (meta.content !== nextContent) {
       meta.content = nextContent;
     }
   }
 
   try {
-    getNativeBridge()?.setDesktopMode?.(desktopMode && !isFullDisplay);
+    getNativeBridge()?.setDesktopMode?.(desktopMode);
   } catch {
     // Ignore bridge unavailability on web
   }

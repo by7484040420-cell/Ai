@@ -469,7 +469,9 @@ export function CleanCinemaFrame({
               onAutoBlocked?.();
             }
           }}
-          className={`h-full w-full border-0 transition-transform duration-300 ${frameScaleClass}`}
+          className={`h-full w-full border-0 transform-gpu ${
+            fillCover || tvCornerCrop ? 'transition-transform duration-200 ' : ''
+          }${frameScaleClass}`}
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share"
           referrerPolicy="strict-origin-when-cross-origin"
           allowFullScreen
@@ -633,7 +635,7 @@ export function CleanCinemaFrame({
                 }}
                 aria-label="Show player controls"
                 title="Tap to show Full Display controls"
-                className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-white/20 bg-black/70 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-black/90 backdrop-blur-sm transition-opacity"
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-white/20 bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-black/95 transition-opacity"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Controls</span>
@@ -647,7 +649,7 @@ export function CleanCinemaFrame({
                   onToggleFullDisplay();
                 }}
                 aria-label="Exit Full Display"
-                className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-rose-500/60 bg-rose-600/90 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500 backdrop-blur-sm"
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-rose-500/60 bg-rose-600/95 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500"
               >
                 <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Exit</span>

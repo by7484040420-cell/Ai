@@ -46,8 +46,10 @@ import {
   apiUrl,
   closeNativeYoutubePlayer,
   hasNativeYoutubeEngine,
+  isNativeCapacitorApp,
   launchNativeYoutubeApp,
   openNativeYoutubeBackup,
+  openNativeYoutubePlayer,
   openNativeYoutubeLogin,
   resolveMediaUrl,
   setNativeImmersiveMode,
@@ -277,40 +279,44 @@ export function TheaterPlayer({
   }, []);
 
   const enterFullDisplay = useCallback(() => {
-    // Switch React layout immediately on tap so mobile never freezes waiting on fullscreen/orientation APIs
+    // Switch React layout immediately on tap without forcing zoom or blocking on fullscreen/orientation APIs
     setIsFullDisplay(true);
-    setFillCover(true);
     onFullDisplayChange?.(true);
     setNativeImmersiveMode(true);
     scheduleHideControls();
 
-    const stageEl = stageRef.current as
-      | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
-      | null;
-    if (stageEl) {
-      try {
-        if (stageEl.requestFullscreen) {
-          void stageEl
-            .requestFullscreen()
-            .then(() => {
+    // Inside Android Capacitor WebView, native immersive mode + fixed dvh overlay is instant and avoids Chromium's heavy onShowCustomView freeze
+    if (!isNativeCapacitorApp()) {
+      window.requestAnimationFrame(() => {
+        const stageEl = stageRef.current as
+          | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
+          | null;
+        if (stageEl) {
+          try {
+            if (stageEl.requestFullscreen) {
+              void stageEl
+                .requestFullscreen()
+                .then(() => {
+                  usedNativeFullscreenRef.current = true;
+                })
+                .catch(() => {
+                  usedNativeFullscreenRef.current = false;
+                });
+            } else if (stageEl.webkitRequestFullscreen) {
+              stageEl.webkitRequestFullscreen();
               usedNativeFullscreenRef.current = true;
-            })
-            .catch(() => {
-              usedNativeFullscreenRef.current = false;
-            });
-        } else if (stageEl.webkitRequestFullscreen) {
-          stageEl.webkitRequestFullscreen();
-          usedNativeFullscreenRef.current = true;
+            }
+          } catch {
+            usedNativeFullscreenRef.current = false;
+          }
         }
-      } catch {
-        usedNativeFullscreenRef.current = false;
-      }
-    }
-    try {
-      const orientation = screen.orientation as { lock?: (mode: string) => Promise<void> };
-      void orientation?.lock?.('landscape')?.catch(() => {});
-    } catch {
-      // Orientation lock optional in desktop browsers / iOS
+        try {
+          const orientation = screen.orientation as { lock?: (mode: string) => Promise<void> };
+          void orientation?.lock?.('landscape')?.catch(() => {});
+        } catch {
+          // Orientation lock optional in desktop browsers / iOS
+        }
+      });
     }
   }, [onFullDisplayChange, scheduleHideControls]);
 
@@ -428,14 +434,15 @@ export function TheaterPlayer({
 
         const isYoutubeServer = /youtube(?:-nocookie)?\.com|youtu\.be/i.test(server.embedUrl);
         const isNativeYtHandled = isYoutubeServer && hasNativeYoutubeEngine();
-        const isNonYoutubeIframe = server.kind === 'iframe' && !isYoutubeServer;
+        const isVegaServer = server.embedUrl.startsWith('/api/vegamovies/stream');
+        const isNonYoutubeIframe = server.kind === 'iframe' && !isYoutubeServer && !server.embedUrl.includes('hdplay4u.tv');
         const freshDirect = data.directServers?.find(
           (d) => !autoBlockedIdsRef.current.has(d.id) && !autoBlockedIdsRef.current.has(d.embedUrl)
         );
         if (
           (!isNativeYtHandled && data.embedAllowed === false) ||
           forceFindMirrors ||
-          (isNonYoutubeIframe && Boolean(freshDirect))
+          (!isVegaServer && isNonYoutubeIframe && Boolean(freshDirect))
         ) {
           const bestDirect = freshDirect;
           const bestNonYtBackup = data.backupServers?.find(
@@ -469,8 +476,16 @@ export function TheaterPlayer({
   );
 
   useEffect(() => {
-    if (!activeServer || activeServer.kind !== 'iframe') {
+    if (!activeServer) {
       closeNativeYoutubePlayer();
+      return;
+    }
+    const isVegaStream = activeServer.embedUrl.startsWith('/api/vegamovies/stream');
+    if (activeServer.kind !== 'iframe' && !isVegaStream) {
+      closeNativeYoutubePlayer();
+      return;
+    }
+    if (activeServer.embedUrl.includes('hdplay4u.tv')) {
       return;
     }
     if (
@@ -594,6 +609,7 @@ export function TheaterPlayer({
       /^https?:\/\//i.test(raw) &&
       !raw.includes('/api/stream/proxy') &&
       !raw.includes('/api/stream/dm-hls/') &&
+      !raw.includes('/api/vegamovies/stream') &&
       !raw.startsWith('http://127.0.0.1:')
     ) {
       setProxyFallbackUrl(apiUrl(`/api/stream/proxy?url=${encodeURIComponent(raw)}`));
@@ -1236,7 +1252,7 @@ export function TheaterPlayer({
                       type="button"
                       onClick={exitFullDisplay}
                       aria-label="Back from full display"
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-white/20 bg-black/75 px-3 text-[11px] font-semibold text-white backdrop-blur-md hover:bg-rose-600"
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-white/20 bg-black/80 px-3 text-[11px] font-semibold text-white hover:bg-rose-600"
                     >
                       <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                       <span>Back</span>
@@ -1249,7 +1265,7 @@ export function TheaterPlayer({
                     type="button"
                     onClick={() => handleSeekBy(-10)}
                     aria-label="Rewind 10 seconds"
-                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/20 bg-black/70 px-2 text-[11px] font-medium text-zinc-200 backdrop-blur-md hover:bg-zinc-800"
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/20 bg-black/80 px-2 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800"
                   >
                     <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>10s</span>
@@ -1259,7 +1275,7 @@ export function TheaterPlayer({
                     type="button"
                     onClick={() => handleSeekBy(10)}
                     aria-label="Forward 10 seconds"
-                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/20 bg-black/70 px-2 text-[11px] font-medium text-zinc-200 backdrop-blur-md hover:bg-zinc-800"
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/20 bg-black/80 px-2 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800"
                   >
                     <span>10s</span>
                     <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1269,7 +1285,7 @@ export function TheaterPlayer({
                     type="button"
                     onClick={handleCycleSpeed}
                     aria-label="Change playback speed"
-                    className="inline-flex min-h-[34px] items-center rounded-lg border border-white/20 bg-black/70 px-2 font-mono-tabular text-[11px] font-semibold text-zinc-100 backdrop-blur-md hover:bg-zinc-800"
+                    className="inline-flex min-h-[34px] items-center rounded-lg border border-white/20 bg-black/80 px-2 font-mono-tabular text-[11px] font-semibold text-zinc-100 hover:bg-zinc-800"
                   >
                     {playbackSpeed}x
                   </button>
@@ -1279,7 +1295,7 @@ export function TheaterPlayer({
                     onClick={() => void handleTogglePiP()}
                     aria-label="Picture in Picture"
                     title="Mini Floating Player (PiP)"
-                    className="hidden sm:inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/20 bg-black/70 px-2 text-[11px] font-medium text-zinc-200 backdrop-blur-md hover:bg-zinc-800"
+                    className="hidden sm:inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-white/20 bg-black/80 px-2 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800"
                   >
                     <PictureInPicture2 className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -1287,10 +1303,10 @@ export function TheaterPlayer({
                   <button
                     type="button"
                     onClick={() => setFillCover((f) => !f)}
-                    className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium backdrop-blur-md transition-colors ${
+                    className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium transition-colors ${
                       fillCover
-                        ? 'border-rose-500 bg-rose-600/90 text-white'
-                        : 'border-white/20 bg-black/70 text-zinc-200 hover:bg-zinc-800'
+                        ? 'border-rose-500 bg-rose-600 text-white'
+                        : 'border-white/20 bg-black/80 text-zinc-200 hover:bg-zinc-800'
                     }`}
                   >
                     <Expand className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1300,10 +1316,10 @@ export function TheaterPlayer({
                   <button
                     type="button"
                     onClick={toggleFullDisplay}
-                    className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold backdrop-blur-md transition-colors ${
+                    className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors ${
                       isFullDisplay
                         ? 'border-rose-500 bg-rose-600 text-white'
-                        : 'border-white/20 bg-black/70 text-white hover:bg-rose-600'
+                        : 'border-white/20 bg-black/80 text-white hover:bg-rose-600'
                     }`}
                   >
                     {isFullDisplay ? (

@@ -31,6 +31,17 @@ export function useHlsVideo(
       const hls = new Hls({
         enableWorker: !isNativeCapacitorApp(),
         capLevelToPlayerSize: true,
+        startLevel: -1,
+        abrEwmaDefaultEstimate: 2_500_000,
+        maxBufferLength: 20,
+        maxMaxBufferLength: 45,
+        maxBufferHole: 0.5,
+        lowLatencyMode: false,
+        manifestLoadingTimeOut: 8000,
+        levelLoadingTimeOut: 8000,
+        fragLoadingTimeOut: 12000,
+        fragLoadingMaxRetry: 4,
+        fragLoadingRetryDelay: 350,
       });
       hls.loadSource(streamUrl);
       hls.attachMedia(el);

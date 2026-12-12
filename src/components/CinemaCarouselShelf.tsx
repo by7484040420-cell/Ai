@@ -126,10 +126,10 @@ export function CinemaCarouselShelf({
 
   const cardWidthClass =
     variant === 'poster'
-      ? 'w-[148px] sm:w-[178px] md:w-[calc(20%-13px)] lg:w-[calc(16.666%-13.5px)]'
+      ? 'w-[164px] sm:w-[178px] md:w-[calc(25%-12px)] lg:w-[calc(18%-13px)]'
       : variant === 'continue'
-      ? 'w-[240px] sm:w-[calc(33.333%-11px)] lg:w-[calc(33.333%-11px)]'
-      : 'w-[215px] sm:w-[calc(33.333%-11px)] lg:w-[calc(25%-12px)]';
+      ? 'w-[248px] sm:w-[calc(42%-11px)] md:w-[calc(33.333%-11px)] lg:w-[calc(33.333%-11px)]'
+      : 'w-[228px] sm:w-[calc(40%-11px)] md:w-[calc(33.333%-11px)] lg:w-[calc(25%-12px)]';
 
   return (
     <section
