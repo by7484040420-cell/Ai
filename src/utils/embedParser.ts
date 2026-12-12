@@ -246,42 +246,42 @@ export function parseEmbedInput(rawInput: string): ParsedEmbedResult | ParsedEmb
     }
   }
 
-  // HDPlay4u full movie & series iframe normalization (/watch/tt..., /series/tt..., /tt...)
+  // HDPlay4u full movie & series iframe normalization (/watch/tt..., /series/tt..., /series/tmdb-tv-..., /tt...)
   if (host === 'hdplay4u.tv' || host.endsWith('.hdplay4u.tv')) {
-    const epMatch = parsed.pathname.match(/^\/(?:series\/)?(tt\d{6,10})\/(s-\d+\/ep-\d+)/i);
+    const epMatch = parsed.pathname.match(/^\/(?:series\/)?(tt\d{6,10}|tmdb-(?:tv|movie)-\d+)\/(s-\d+\/ep-\d+)/i);
     if (epMatch?.[1] && epMatch?.[2]) {
-      const imdbId = epMatch[1].toLowerCase();
+      const keyId = epMatch[1].toLowerCase();
       const epPath = epMatch[2].toLowerCase();
       return {
         ok: true,
-        embedUrl: `https://hdplay4u.tv/${imdbId}/${epPath}`,
-        sourceUrl: `https://hdplay4u.tv/series/${imdbId}`,
+        embedUrl: `https://hdplay4u.tv/${keyId}/${epPath}`,
+        sourceUrl: `https://hdplay4u.tv/series/${keyId}`,
         sourceHost: 'hdplay4u.tv',
         providerLabel: 'HD Series Episode Iframe',
         kind: 'iframe',
       };
     }
 
-    const seriesMatch = parsed.pathname.match(/^\/series\/(tt\d{6,10})/i);
+    const seriesMatch = parsed.pathname.match(/^\/series\/(tt\d{6,10}|tmdb-(?:tv|movie)-\d+)/i);
     if (seriesMatch?.[1]) {
-      const imdbId = seriesMatch[1].toLowerCase();
+      const keyId = seriesMatch[1].toLowerCase();
       return {
         ok: true,
-        embedUrl: `https://hdplay4u.tv/series/${imdbId}?embed=1`,
-        sourceUrl: `https://hdplay4u.tv/series/${imdbId}`,
+        embedUrl: `https://hdplay4u.tv/series/${keyId}?embed=1`,
+        sourceUrl: `https://hdplay4u.tv/series/${keyId}`,
         sourceHost: 'hdplay4u.tv',
         providerLabel: 'HD Series Iframe (All Episodes)',
         kind: 'iframe',
       };
     }
 
-    const movieMatch = parsed.pathname.match(/^\/(?:watch\/)?(tt\d{6,10})/i);
+    const movieMatch = parsed.pathname.match(/^\/(?:watch\/)?(tt\d{6,10}|tmdb-(?:tv|movie)-\d+)/i);
     if (movieMatch?.[1]) {
-      const imdbId = movieMatch[1].toLowerCase();
+      const keyId = movieMatch[1].toLowerCase();
       return {
         ok: true,
-        embedUrl: `https://hdplay4u.tv/${imdbId}`,
-        sourceUrl: `https://hdplay4u.tv/watch/${imdbId}`,
+        embedUrl: `https://hdplay4u.tv/${keyId}`,
+        sourceUrl: `https://hdplay4u.tv/watch/${keyId}`,
         sourceHost: 'hdplay4u.tv',
         providerLabel: 'HD Cinema Iframe (Multi-Audio)',
         kind: 'iframe',

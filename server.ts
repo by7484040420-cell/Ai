@@ -2184,6 +2184,7 @@ async function startServer() {
     title?: string;
     imdb_id?: string;
     imdb?: string;
+    key?: string;
     year?: string | number;
     runtime?: string;
     overview?: string;
@@ -2204,12 +2205,13 @@ async function startServer() {
   const hdPlayCache = new Map<string, { expiresAt: number; payload: { items: unknown[]; hasMore: boolean; pages: number } }>();
 
   function mapHdPlayItemToVideo(raw: HdPlay4uApiItem, forcedCategory?: string) {
-    const imdbId = String(raw.imdb_id || raw.imdb || '').trim().toLowerCase();
+    const watchSlug = String(raw.watch || '').replace(/^\/(?:watch|series)\//i, '').trim().toLowerCase();
+    const rawKey = String(raw.imdb_id || raw.imdb || raw.key || watchSlug || '').trim().toLowerCase();
     const rawTitle = String(raw.title || '').trim();
-    if (!/^tt\d{6,10}$/.test(imdbId) || !rawTitle) return null;
+    if (!/^(?:tt\d{6,10}|tmdb-(?:tv|movie)-\d+)$/.test(rawKey) || !rawTitle) return null;
     if (BLOCKED_ADULT_RE.test(rawTitle) || BLOCKED_ADULT_RE.test(String(raw.overview || ''))) return null;
 
-    const isSeries = raw.media_type === 'series' || String(raw.watch || '').startsWith('/series/');
+    const isSeries = raw.media_type === 'series' || String(raw.watch || '').startsWith('/series/') || rawKey.startsWith('tmdb-tv-');
     const genres = Array.isArray(raw.genre_names) ? raw.genre_names.map((g) => g.toLowerCase()) : [];
     const category =
       forcedCategory ||
@@ -2221,20 +2223,20 @@ async function startServer() {
         ? 'Sci-Fi'
         : 'Hindi Dub');
 
-    const langs = Array.isArray(raw.langs) && raw.langs.length > 0 ? raw.langs.slice(0, 6).join(', ') : 'HI';
+    const langs = Array.isArray(raw.langs) && raw.langs.length > 0 ? raw.langs.slice(0, 6).join(', ').toUpperCase() : 'HI';
     const quality = raw.quality || '1080p';
     const embedUrl = isSeries
-      ? `https://hdplay4u.tv/series/${imdbId}?embed=1`
-      : `https://hdplay4u.tv/${imdbId}`;
+      ? `https://hdplay4u.tv/series/${rawKey}?embed=1`
+      : `https://hdplay4u.tv/${rawKey}`;
     const watchUrl = isSeries
-      ? `https://hdplay4u.tv/series/${imdbId}`
-      : `https://hdplay4u.tv/watch/${imdbId}`;
+      ? `https://hdplay4u.tv/series/${rawKey}`
+      : `https://hdplay4u.tv/watch/${rawKey}`;
     const industryLabel = Array.isArray(raw.industry_names) && raw.industry_names[0]
       ? raw.industry_names[0]
       : 'HD Cinema';
 
     return {
-      id: `hp4u-${imdbId}`,
+      id: `hp4u-${rawKey}`,
       title: rawTitle,
       year: raw.year ? String(raw.year) : '2026',
       category,
@@ -2242,7 +2244,7 @@ async function startServer() {
       channel: `${industryLabel} · ${quality}`,
       servers: [
         {
-          id: `srv-hp4u-${imdbId}`,
+          id: `srv-hp4u-${rawKey}`,
           label: `Server 1 · Full ${isSeries ? 'Series' : 'Movie'} ${quality} (${langs})`,
           embedUrl,
           sourceUrl: watchUrl,
@@ -2251,9 +2253,9 @@ async function startServer() {
           quality,
         },
         {
-          id: `srv-hp4u-alt-${imdbId}`,
+          id: `srv-hp4u-alt-${rawKey}`,
           label: 'Server 2 · Mirror Player',
-          embedUrl: isSeries ? `https://hdplay4u.tv/${imdbId}` : `https://hdplay4u.tv/watch/${imdbId}?embed=1`,
+          embedUrl: isSeries ? `https://hdplay4u.tv/${rawKey}` : `https://hdplay4u.tv/watch/${rawKey}?embed=1`,
           sourceUrl: watchUrl,
           sourceHost: 'hdplay4u.tv',
           kind: 'iframe' as const,
@@ -2271,6 +2273,98 @@ async function startServer() {
     };
   }
 
+  async function fetchHdPlay4uHomeHighlights(forcedCategory?: string) {
+    const cacheKey = `hp4u:home:${forcedCategory || 'auto'}`;
+    const cached = hdPlayCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.payload.items as NonNullable<ReturnType<typeof mapHdPlayItemToVideo>>[];
+    }
+    try {
+      const res = await fetch('https://hdplay4u.tv/', {
+        headers: { 'User-Agent': DM_UA, Accept: 'text/html' },
+        signal: AbortSignal.timeout(7000),
+      });
+      if (!res.ok) return [];
+      const html = await res.text();
+      const items: NonNullable<ReturnType<typeof mapHdPlayItemToVideo>>[] = [];
+      const seen = new Set<string>();
+      const cardRe = /data-title="([^"]+)"[\s\S]{0,600}?<a[^>]+class="poster-link"[^>]+href="\/(watch|series)\/(tt\d{6,10}|tmdb-(?:tv|movie)-\d+)"[\s\S]{0,600}?<img[^>]+src="([^"]+)"/gi;
+      const chunks = html.split(/class="poster-card\b/i);
+      for (const chunk of chunks.slice(1)) {
+        const titleMatch = chunk.match(/data-title="([^"]+)"/i);
+        const linkMatch = chunk.match(/href="\/(watch|series)\/(tt\d{6,10}|tmdb-(?:tv|movie)-\d+)"/i);
+        const imgMatch = chunk.match(/<img[^>]+src="([^"]+)"/i);
+        const yearMatch = chunk.match(/data-year="([^"]+)"/i);
+        const qualMatch = chunk.match(/data-quality="([^"]+)"/i);
+        const langsMatch = chunk.match(/data-langs="([^"]+)"/i);
+        const genresMatch = chunk.match(/data-genres="([^"]+)"/i);
+        if (!titleMatch?.[1] || !linkMatch?.[1] || !linkMatch?.[2]) continue;
+        const keyId = linkMatch[2].toLowerCase();
+        if (seen.has(keyId)) continue;
+        seen.add(keyId);
+        const mapped = mapHdPlayItemToVideo(
+          {
+            key: keyId,
+            title: decodeHtmlEntities(titleMatch[1]),
+            media_type: linkMatch[1].toLowerCase() === 'series' ? 'series' : 'movie',
+            watch: `/${linkMatch[1].toLowerCase()}/${keyId}`,
+            year: yearMatch?.[1] || '2026',
+            quality: qualMatch?.[1] || '1080p',
+            langs: langsMatch?.[1] ? langsMatch[1].split(',').map((s) => s.trim()) : ['hi'],
+            genre_names: genresMatch?.[1] ? genresMatch[1].split(',').map((s) => s.trim()) : [],
+            poster: imgMatch?.[1]?.replace('/w342/', '/w500/') || undefined,
+          },
+          forcedCategory
+        );
+        if (mapped) items.push(mapped);
+      }
+      if (items.length === 0) {
+        let m: RegExpExecArray | null;
+        while ((m = cardRe.exec(html)) !== null) {
+          const keyId = m[3].toLowerCase();
+          if (seen.has(keyId)) continue;
+          seen.add(keyId);
+          const mapped = mapHdPlayItemToVideo(
+            {
+              key: keyId,
+              title: decodeHtmlEntities(m[1]),
+              media_type: m[2].toLowerCase() === 'series' ? 'series' : 'movie',
+              watch: `/${m[2].toLowerCase()}/${keyId}`,
+              poster: m[4].replace('/w342/', '/w500/'),
+            },
+            forcedCategory
+          );
+          if (mapped) items.push(mapped);
+        }
+      }
+      hdPlayCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, payload: { items, hasMore: false, pages: 1 } });
+      return items;
+    } catch {
+      return [];
+    }
+  }
+
+  async function queryHdPlay4uSearchApi(
+    paramsObj: Record<string, string>,
+    forcedCategory?: string
+  ): Promise<{ items: NonNullable<ReturnType<typeof mapHdPlayItemToVideo>>[]; pages: number }> {
+    const params = new URLSearchParams(paramsObj);
+    const apiRes = await fetch(`https://hdplay4u.tv/api/search.php?${params.toString()}`, {
+      headers: {
+        'User-Agent': DM_UA,
+        Accept: 'application/json',
+        Referer: 'https://hdplay4u.tv/',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!apiRes.ok) return { items: [], pages: 1 };
+    const data = (await apiRes.json()) as { items?: HdPlay4uApiItem[]; pages?: number };
+    const mapped = (Array.isArray(data.items) ? data.items : [])
+      .map((it) => mapHdPlayItemToVideo(it, forcedCategory))
+      .filter((it): it is NonNullable<typeof it> => Boolean(it));
+    return { items: mapped, pages: Number(data.pages) || 1 };
+  }
+
   async function fetchHdPlay4uCatalog(opts: {
     q?: string;
     cat?: string;
@@ -2281,88 +2375,106 @@ async function startServer() {
     const cat = (opts.cat ?? 'all').trim().toLowerCase();
     const page = Math.max(1, Math.min(25, Number(opts.page) || 1));
 
-    const cacheKey = `hp4u:${cat}:${page}:${q.toLowerCase()}`;
+    const cacheKey = `hp4u:v2:${cat}:${page}:${q.toLowerCase()}`;
     const cached = hdPlayCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.payload as { items: ReturnType<typeof mapHdPlayItemToVideo> extends (infer T) | null ? NonNullable<T>[] : never[]; hasMore: boolean; pages: number };
     }
 
-    const params = new URLSearchParams();
-    params.set('page', String(page));
-    if (q) {
-      params.set('q', q);
-    } else {
-      switch (cat) {
-        case 'south':
-          params.set('industry', 'tollywood');
-          break;
-        case 'bollywood':
-          params.set('industry', 'bollywood');
-          break;
-        case 'hollywood':
-          params.set('industry', 'hollywood');
-          break;
-        case 'webseries':
-          params.set('type', 'series');
-          break;
-        case 'action':
-          params.set('genre', 'action');
-          break;
-        case 'thriller':
-          params.set('genre', 'thriller');
-          break;
-        case 'comedy':
-          params.set('genre', 'comedy');
-          break;
-        case 'horror':
-          params.set('genre', 'horror');
-          break;
-        case 'anime':
-          params.set('genre', 'animation');
-          break;
-        case 'punjabi':
-          params.set('lang', 'pa');
-          break;
-        case 'bhojpuri_movies':
-          params.set('lang', 'bho');
-          break;
-        case 'ott_hits':
-        case 'hotstar':
-        case 'jiohotstar':
-          params.set('tag', 'jiohotstar');
-          break;
-        default:
-          params.set('lang', 'hi');
-          break;
-      }
-    }
-
     try {
-      const apiRes = await fetch(`https://hdplay4u.tv/api/search.php?${params.toString()}`, {
-        headers: {
-          'User-Agent': DM_UA,
-          Accept: 'application/json',
-          Referer: 'https://hdplay4u.tv/',
-        },
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!apiRes.ok) {
-        return { items: [], hasMore: false, pages: 1 };
-      }
-      const data = (await apiRes.json()) as {
-        ok?: boolean;
-        items?: HdPlay4uApiItem[];
-        page?: number;
-        pages?: number;
-      };
-      const mapped = (Array.isArray(data.items) ? data.items : [])
-        .map((it) => mapHdPlayItemToVideo(it, opts.forcedCategory))
-        .filter((it): it is NonNullable<typeof it> => Boolean(it));
+      let merged: NonNullable<ReturnType<typeof mapHdPlayItemToVideo>>[] = [];
+      let totalPages = 1;
 
-      const totalPages = Number(data.pages) || 1;
+      if (q) {
+        const res = await queryHdPlay4uSearchApi({ q, page: String(page) }, opts.forcedCategory);
+        merged = res.items;
+        totalPages = res.pages;
+      } else if (cat === 'all') {
+        const [homeItems, hiRes, movieRes] = await Promise.all([
+          page === 1 ? fetchHdPlay4uHomeHighlights(opts.forcedCategory) : Promise.resolve([]),
+          queryHdPlay4uSearchApi({ lang: 'hi', page: String(page) }, opts.forcedCategory).catch(() => ({ items: [], pages: 1 })),
+          queryHdPlay4uSearchApi({ type: 'movie', page: String(page) }, opts.forcedCategory).catch(() => ({ items: [], pages: 1 })),
+        ]);
+        const seen = new Set<string>();
+        for (const it of [...homeItems, ...movieRes.items, ...hiRes.items]) {
+          if (!seen.has(it.id)) {
+            seen.add(it.id);
+            merged.push(it);
+          }
+        }
+        totalPages = Math.max(hiRes.pages, movieRes.pages);
+      } else if (cat === 'south') {
+        const [tagRes, tollyRes] = await Promise.all([
+          queryHdPlay4uSearchApi({ tag: 'south', page: String(page) }, opts.forcedCategory).catch(() => ({ items: [], pages: 1 })),
+          queryHdPlay4uSearchApi({ industry: 'tollywood', page: String(page) }, opts.forcedCategory).catch(() => ({ items: [], pages: 1 })),
+        ]);
+        const seen = new Set<string>();
+        for (const it of [...tagRes.items, ...tollyRes.items]) {
+          if (!seen.has(it.id)) {
+            seen.add(it.id);
+            merged.push(it);
+          }
+        }
+        totalPages = Math.max(tagRes.pages, tollyRes.pages);
+      } else if (cat === 'ott_hits' || cat === 'hotstar' || cat === 'jiohotstar') {
+        const [jioRes, netRes, primeRes] = await Promise.all([
+          queryHdPlay4uSearchApi({ tag: 'jiohotstar', page: String(page) }, opts.forcedCategory).catch(() => ({ items: [], pages: 1 })),
+          queryHdPlay4uSearchApi({ tag: 'netflix', page: String(page) }, opts.forcedCategory).catch(() => ({ items: [], pages: 1 })),
+          queryHdPlay4uSearchApi({ tag: 'prime-video', page: String(page) }, opts.forcedCategory).catch(() => ({ items: [], pages: 1 })),
+        ]);
+        const seen = new Set<string>();
+        for (const it of [...jioRes.items, ...netRes.items, ...primeRes.items]) {
+          if (!seen.has(it.id)) {
+            seen.add(it.id);
+            merged.push(it);
+          }
+        }
+        totalPages = Math.max(jioRes.pages, netRes.pages, primeRes.pages);
+      } else {
+        const filterParams: Record<string, string> = { page: String(page) };
+        switch (cat) {
+          case 'bollywood':
+            filterParams.industry = 'bollywood';
+            break;
+          case 'hollywood':
+            filterParams.industry = 'hollywood';
+            break;
+          case 'webseries':
+            filterParams.type = 'series';
+            break;
+          case 'action':
+            filterParams.genre = 'action';
+            break;
+          case 'thriller':
+            filterParams.genre = 'thriller';
+            break;
+          case 'comedy':
+            filterParams.genre = 'comedy';
+            break;
+          case 'horror':
+            filterParams.genre = 'horror';
+            break;
+          case 'anime':
+            filterParams.genre = 'animation';
+            break;
+          case 'punjabi':
+            filterParams.lang = 'pa';
+            break;
+          case 'bhojpuri_movies':
+            filterParams.lang = 'bho';
+            break;
+          default:
+            filterParams.lang = 'hi';
+            break;
+        }
+        const res = await queryHdPlay4uSearchApi(filterParams, opts.forcedCategory);
+        merged = res.items;
+        totalPages = res.pages;
+      }
+
       const payload = {
-        items: mapped,
-        hasMore: page < totalPages && mapped.length > 0,
+        items: merged,
+        hasMore: page < totalPages && merged.length > 0,
         pages: totalPages,
       };
       hdPlayCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, payload });
@@ -3053,123 +3165,12 @@ async function startServer() {
     }
   });
 
-  // Live YouTube Hindi Dubbed Full Movies discovery & embed verification (paginated)
+  // Movies & Web Series Discovery (100% HDPlay4u + VegaMovies — Zero YouTube Movies)
   app.get('/api/youtube/hindi-movies', async (req: Request, res: Response) => {
     const userQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const cat = typeof req.query.cat === 'string' ? req.query.cat.trim().toLowerCase() : 'all';
-    const page = Math.max(1, Math.min(20, Number(req.query.page) || 1));
-    const nativeYt = req.query.nativeYt === '1' || req.query.nativeYt === 'true';
+    const page = Math.max(1, Math.min(25, Number(req.query.page) || 1));
 
-    const categoryQueryPages: Record<string, string[][]> = {
-      all: [
-        [
-          'South Indian Hindi Dubbed Full Movie Goldmines',
-          'Hollywood Hindi Dubbed Full Movie Official',
-          'New Hindi Dubbed Full Movie Action Comedy',
-        ],
-        [
-          'Allu Arjun Hindi Dubbed Full Movie',
-          'Thalapathy Vijay Hindi Dubbed Full Movie',
-          'Bollywood Superhit Full Movie HD',
-        ],
-        [
-          'Prabhas Hindi Dubbed Full Movie',
-          'Ravi Teja Hindi Dubbed Full Movie',
-          'Horror Thriller Hindi Dubbed Full Movie',
-        ],
-        [
-          'Ram Charan Hindi Dubbed Full Movie',
-          'Suriya Hindi Dubbed Full Movie',
-          '90s Bollywood Full Movie Hindi',
-        ],
-        [
-          'Mahesh Babu Hindi Dubbed Full Movie',
-          'Rajinikanth Hindi Dubbed Full Movie',
-          'Sci Fi Hollywood Hindi Dubbed Full Movie',
-        ],
-        [
-          'NTR Jr Hindi Dubbed Full Movie',
-          'Dhanush Hindi Dubbed Full Movie',
-          'Romantic Comedy Hindi Full Movie',
-        ],
-      ],
-      south: [
-        ['South Indian Hindi Dubbed Full Movie Goldmines'],
-        ['Allu Arjun South Hindi Dubbed Full Movie'],
-        ['Thalapathy Vijay South Hindi Dubbed Full Movie'],
-        ['Prabhas Ram Charan Hindi Dubbed Full Movie'],
-        ['Ravi Teja Suriya Hindi Dubbed Full Movie'],
-      ],
-      hollywood: [
-        ['Hollywood Hindi Dubbed Full Movie Action Thriller'],
-        ['Sci Fi Hollywood Hindi Dubbed Full Movie'],
-        ['Adventure Mystery Hollywood Hindi Dubbed Full Movie'],
-        ['Martial Arts Kung Fu Hindi Dubbed Full Movie'],
-      ],
-      action: [
-        ['Action Hindi Dubbed Full Movie Goldmines'],
-        ['South Mass Action Hindi Dubbed Full Movie'],
-        ['Bollywood Action Full Movie HD'],
-        ['Blockbuster Action Hindi Dubbed Movie'],
-      ],
-      comedy: [
-        ['Comedy Hindi Dubbed Full Movie South'],
-        ['Bollywood Comedy Full Movie HD'],
-        ['Johnny Lever Rajpal Yadav Comedy Full Movie'],
-        ['Family Comedy Hindi Dubbed Full Movie'],
-      ],
-      horror: [
-        ['Horror Thriller Hindi Dubbed Full Movie'],
-        ['South Horror Comedy Hindi Dubbed Full Movie'],
-        ['Suspense Mystery Thriller Hindi Full Movie'],
-        ['Supernatural Horror Hindi Dubbed Full Movie'],
-      ],
-      webseries: [
-        ['TVF Kota Factory Aspirants Panchayat Hindi Web Series Full Episodes'],
-        ['Asur Apharan Hindi Web Series Full Episodes Official'],
-        ['Hindi Crime Thriller Web Series Full Season Official'],
-        ['South Indian Hindi Dubbed Web Series Full Season'],
-      ],
-      thriller: [
-        ['South Suspense Crime Thriller Hindi Dubbed Full Movie'],
-        ['Mystery Psychological Thriller Hindi Dubbed Full Movie'],
-        ['Raavan Bollywood Action Crime Thriller Full Movie HD'],
-        ['Mind Bending Suspense Thriller Hindi Dubbed Movie'],
-      ],
-      anime: [
-        ['Hindi Dubbed Anime Full Movie Official'],
-        ['Anime Action Fantasy Full Movie Hindi Dubbed'],
-        ['Animated Family Adventure Full Movie Hindi Dubbed'],
-        ['Japanese Anime Full Movie Hindi Dubbed 4K'],
-      ],
-      bollywood: [
-        ['Bollywood Superhit Full Movie HD Comedy Action'],
-        ['Akshay Kumar Ajay Devgn Suniel Shetty Full Hindi Movie'],
-        ['90s Bollywood Evergreen Full Movie HD'],
-        ['New Bollywood Action Thriller Full Movie Hindi'],
-      ],
-      punjabi: [
-        ['Punjabi Comedy Full Movie HD Diljit Dosanjh Gippy Grewal'],
-        ['New Punjabi Full Movie Superhit Comedy Drama'],
-      ],
-      bhojpuri_movies: [
-        ['Bhojpuri Full Movie Superhit HD Khesari Lal Pawan Singh Nirahua'],
-        ['New Bhojpuri Action Family Full Movie HD'],
-      ],
-    };
-
-    const userSuffixes = [
-      'Hindi Dubbed Full Movie',
-      'Full Movie in Hindi HD',
-      'Hindi Web Series Full Episodes',
-      'South Hindi Movie Official',
-    ];
-
-    const pool = categoryQueryPages[cat] ?? categoryQueryPages.all;
-    const queries = userQuery
-      ? [`${userQuery} ${userSuffixes[(page - 1) % userSuffixes.length]}`]
-      : pool[(page - 1) % pool.length];
-    const minDurationSec = cat === 'webseries' ? 20 * 60 : 40 * 60;
     const mappedCategory =
       cat === 'webseries'
         ? ('Series' as const)
@@ -3177,15 +3178,9 @@ async function startServer() {
         ? ('Sci-Fi' as const)
         : cat === 'anime'
         ? ('Animation' as const)
-        : ('Hindi Dub' as const);
-    const mappedChannel =
-      cat === 'webseries'
-        ? 'OpenFrame Series'
-        : cat === 'anime'
-        ? 'OpenFrame Anime'
-        : 'OpenFrame Cinema';
+        : undefined;
 
-    const cacheKey = `movies3:${nativeYt ? 'apk' : 'web'}:${cat}:${page}:${userQuery.toLowerCase()}`;
+    const cacheKey = `movies-dual-v2:${cat}:${page}:${userQuery.toLowerCase()}`;
     const cached = ytSearchCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       res.json({ ...cached.payload, cached: true });
@@ -3193,33 +3188,7 @@ async function startServer() {
     }
 
     try {
-      const dmQuery =
-        userQuery ||
-        (cat === 'south'
-          ? 'south indian hindi dubbed full movie'
-          : cat === 'hollywood'
-          ? 'hollywood hindi dubbed full movie'
-          : cat === 'bollywood'
-          ? 'bollywood full movie'
-          : cat === 'bhojpuri_movies'
-          ? 'bhojpuri full movie'
-          : cat === 'webseries'
-          ? 'hindi web series full episode'
-          : cat === 'anime'
-          ? 'hindi dubbed anime full movie'
-          : 'hindi dubbed full movie');
-
-      const [rawBatches, dmDirectItems, hdPlayRes, vegaRes] = await Promise.all([
-        Promise.all(queries.map((q) => fetchYoutubeQueryCandidates(q, minDurationSec))),
-        fetchDailymotionFallbackItems(
-          dmQuery,
-          mappedCategory,
-          mappedChannel,
-          Math.min(600, minDurationSec),
-          page,
-          16,
-          true
-        ).catch(() => []),
+      const [hdPlayRes, vegaRes] = await Promise.all([
         fetchHdPlay4uCatalog({
           q: userQuery,
           cat,
@@ -3230,77 +3199,26 @@ async function startServer() {
           q: userQuery,
           cat,
           page,
-          forcedCategory: mappedCategory === 'Hindi Dub' ? undefined : mappedCategory,
+          forcedCategory: mappedCategory,
         }).catch(() => ({ items: [], hasMore: false, domain: '' })),
       ]);
 
-      const dedup = new Map<string, YoutubeCandidate>();
-      for (const batch of rawBatches) {
-        for (const item of batch) {
-          if (!dedup.has(item.videoId)) dedup.set(item.videoId, item);
-        }
-      }
-
-      const verifiedCandidates = nativeYt
-        ? Array.from(dedup.values()).slice(0, 28)
-        : await verifyEmbeddableCandidates(Array.from(dedup.values()).slice(0, 36));
-
-      const dmBackupPool = dmDirectItems.map((d) => d.servers[0]).filter(Boolean);
-      const ytItems = verifiedCandidates.map((c, idx) => {
-        const yearMatch = c.title.match(/\b(19\d\d|20[0-2]\d)\b/);
-        const year = yearMatch?.[1] ?? 'HD';
-        const fallbackDirect = dmBackupPool.length > 0 ? dmBackupPool[idx % dmBackupPool.length] : null;
-        return {
-          id: `yt-${c.videoId}`,
-          title: c.title,
-          year,
-          category: mappedCategory,
-          duration: c.durationLabel,
-          channel: mappedChannel,
-          servers: [
-            {
-              id: `srv-yt-${c.videoId}`,
-              label: 'Server 1 · HD Stream',
-              embedUrl: `https://www.youtube-nocookie.com/embed/${c.videoId}?rel=0&modestbranding=1&iv_load_policy=3&playsinline=1`,
-              sourceUrl: `https://www.youtube.com/watch?v=${c.videoId}`,
-              sourceHost: 'stream-hd',
-              kind: 'iframe' as const,
-              quality: 'HD',
-            },
-            ...(fallbackDirect
-              ? [
-                  {
-                    ...fallbackDirect,
-                    id: `srv-dm-bkp-${c.videoId}`,
-                    label: 'Direct Stream · No Block',
-                  },
-                ]
-              : []),
-          ],
-          downloads: [],
-          posterUrl: `https://i.ytimg.com/vi/${c.videoId}/hqdefault.jpg`,
-          fallbackGradient: 'from-rose-950/60 via-zinc-900 to-zinc-950',
-          description: `${c.title} — Full Hindi dubbed OTT stream inside OpenFrame.`,
-          addedAt: new Date().toISOString().slice(0, 10),
-          published: true,
-        };
-      });
-
       const hdPlayItems = hdPlayRes.items ?? [];
       const vegaItems = vegaRes.items ?? [];
-      const baseCombined =
-        dmDirectItems.length > 0
-          ? [...dmDirectItems.slice(0, 8), ...ytItems.slice(0, 12), ...dmDirectItems.slice(8), ...ytItems.slice(12)]
-          : ytItems;
-      const combinedItems = [...vegaItems, ...hdPlayItems, ...baseCombined];
-      const finalItems = deduplicateCinemaItems(combinedItems);
+      const interleaved: Array<(typeof hdPlayItems)[number] | (typeof vegaItems)[number]> = [];
+      const maxLen = Math.max(hdPlayItems.length, vegaItems.length);
+      for (let i = 0; i < maxLen; i++) {
+        if (i < hdPlayItems.length) interleaved.push(hdPlayItems[i]);
+        if (i < vegaItems.length) interleaved.push(vegaItems[i]);
+      }
+      const finalItems = deduplicateCinemaItems(interleaved);
 
       const payload = {
         items: finalItems,
         page,
-        hasMore: (finalItems.length > 0 && page < 15) || Boolean(hdPlayRes.hasMore) || Boolean(vegaRes.hasMore),
+        hasMore: Boolean(hdPlayRes.hasMore) || Boolean(vegaRes.hasMore),
       };
-      ytSearchCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, payload });
+      ytSearchCache.set(cacheKey, { expiresAt: Date.now() + 8 * 60 * 1000, payload });
       res.json({ ...payload, cached: false });
     } catch (err) {
       res.status(502).json({ error: getErrorMessage(err) });
@@ -3822,7 +3740,7 @@ async function startServer() {
     }
   });
 
-  // All YouTube Hub (Full YouTube Search & Category Explorer across Movies, Study, Live, Bigg Boss, Songs, Cricket, Tech)
+  // YouTube News & Songs Hub (Strictly News and Songs — Zero YouTube Movies)
   app.get('/api/youtube/all', async (req: Request, res: Response) => {
     const userQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const cat = typeof req.query.cat === 'string' ? req.query.cat.trim().toLowerCase() : 'all';
@@ -3840,62 +3758,20 @@ async function startServer() {
       }
     > = {
       all: {
-        minSec: 120,
-        outCategory: 'Hindi Dub',
-        outChannel: 'OpenFrame Stream',
+        minSec: 90,
+        outCategory: 'Hindi Songs',
+        outChannel: 'OpenFrame Music & News',
         queries: [
           [
-            'Trending Hindi Full Movies Comedy Shows',
-            'UPSC Live Class Study Hindi',
-            'New Hindi Songs Cricket Highlights',
+            'Latest Bollywood Hindi Hit Video Songs',
+            'Hindi News Live 24x7 Aaj Tak ABP India TV',
+            'Bhojpuri Superhit New Song Pawan Singh Khesari',
           ],
           [
-            'South Hindi Dubbed Full Movie Official',
-            'Bigg Boss Kapil Sharma Show CID Full Episode',
-            'Python Coding AI Tutorial Tech Hindi',
+            'Arijit Singh Jubin Nautiyal Romantic Songs',
+            'Breaking News Live India Hindi',
+            'Hindi DJ Party Nonstop Jukebox',
           ],
-          [
-            'Bollywood Full Movie HD Comedy Action',
-            'JEE NEET Class 10 Live Revision Hindi',
-            'Bhojpuri Hit Songs Nonstop',
-          ],
-        ],
-      },
-      live: {
-        liveOnly: true,
-        minSec: 0,
-        outCategory: 'Live News',
-        outChannel: 'OpenFrame Live',
-        queries: [
-          ['India Live Now News Study Cricket Comedy', 'Hindi Live Stream 24x7'],
-          ['Live Study Class UPSC Live Music Radio'],
-        ],
-      },
-      study: {
-        minSec: 240,
-        outCategory: 'Study & Live',
-        outChannel: 'OpenFrame Study',
-        queries: [
-          ['UPSC Current Affairs Live Class Hindi', 'JEE NEET Physics Chemistry One Shot', 'Python Coding Full Course'],
-          ['Class 10 12 NCERT Full Chapter Hindi', 'Spoken English Daily Course SSC Reasoning'],
-        ],
-      },
-      biggboss: {
-        minSec: 300,
-        outCategory: 'TV Shows',
-        outChannel: 'OpenFrame TV',
-        queries: [
-          ['Bigg Boss 18 19 Full Episode Colors TV', 'Bigg Boss Weekend Ka Vaar Salman Khan'],
-          ['Bigg Boss 17 16 13 Full Episode Hindi', 'Bigg Boss OTT Full Episode Grand Finale'],
-        ],
-      },
-      movies: {
-        minSec: 40 * 60,
-        outCategory: 'Hindi Dub',
-        outChannel: 'OpenFrame Cinema',
-        queries: [
-          ['South Indian Hindi Dubbed Full Movie', 'Bollywood Superhit Full Movie HD'],
-          ['Hollywood Hindi Dubbed Action Sci Fi Full Movie', 'Horror Comedy Hindi Dubbed Full Movie'],
         ],
       },
       songs: {
@@ -3905,15 +3781,6 @@ async function startServer() {
         queries: [
           ['Latest Bollywood Hindi Hit Video Songs', 'Bhojpuri Superhit New Song Pawan Singh Khesari'],
           ['Arijit Singh Jubin Nautiyal Romantic Songs', 'Hindi DJ Party Nonstop Jukebox'],
-        ],
-      },
-      cricket: {
-        minSec: 120,
-        outCategory: 'Live Cricket',
-        outChannel: 'OpenFrame Sports',
-        queries: [
-          ['India Cricket Match Highlights Full HD', 'IPL T20 Match Highlights Cricket'],
-          ['Cricket Live Match Analysis Hindi', 'ICC World Cup Best Cricket Highlights'],
         ],
       },
       news: {
@@ -3926,30 +3793,19 @@ async function startServer() {
           ['World News English Live Stream 24x7'],
         ],
       },
-      tech: {
-        minSec: 180,
-        outCategory: 'Study & Live',
-        outChannel: 'OpenFrame Tech',
-        queries: [
-          ['Tech Review AI Smartphone Tips Hindi', 'Science Documentary Space Cosmos Hindi'],
-          ['Coding Web Development AI Tools Tutorial Hindi'],
-        ],
-      },
     };
 
-    const spec = ytAllSpecs[cat] ?? ytAllSpecs.all;
-    const isBiggBossQuery = cat === 'biggboss' || /bigg?\s*boss|khatron|splitsvilla|roadies/i.test(userQuery);
-    const queries = isBiggBossQuery
-      ? []
-      : userQuery
+    const normalizedCat = cat === 'news' || cat === 'live' ? 'news' : cat === 'songs' ? 'songs' : 'all';
+    const spec = ytAllSpecs[normalizedCat] ?? ytAllSpecs.all;
+    const queries = userQuery
       ? [
-          page === 1
-            ? userQuery
-            : `${userQuery} ${['full video', 'hindi', 'live', 'latest'][page % 4]}`,
+          normalizedCat === 'news'
+            ? `${userQuery} hindi news live`
+            : `${userQuery} song`,
         ]
       : spec.queries[(page - 1) % spec.queries.length];
 
-    const cacheKey = `ytall2:${nativeYt ? 'apk' : 'web'}:${cat}:${page}:${userQuery.toLowerCase()}`;
+    const cacheKey = `ytall3:${nativeYt ? 'apk' : 'web'}:${normalizedCat}:${page}:${userQuery.toLowerCase()}`;
     const cached = ytSearchCache.get(cacheKey);
     res.setHeader('Cache-Control', 'public, max-age=240');
     if (cached && cached.expiresAt > Date.now()) {
@@ -3959,65 +3815,29 @@ async function startServer() {
 
     const inferCategoryFromTitle = (title: string): string => {
       const hay = `${title} ${userQuery}`.toLowerCase();
-      if (/upsc|ssc|jee|neet|ncert|class\s*1[02]|study|lecture|python|coding|course|tutorial|spoken\s*english|syllabus|exam/i.test(hay)) {
-        return 'Study & Live';
-      }
-      if (/bigg?\s*boss|kapil\s*sharma|\bcid\b|taarak\s*mehta|crime\s*patrol|khatron|full\s*episode/i.test(hay)) {
-        return 'TV Shows';
-      }
-      if (/bhojpuri\s*song|pawan\s*singh|khesari\s*lal/i.test(hay)) {
-        return 'Bhojpuri Songs';
-      }
-      if (/\bsong\b|jukebox|music\s*video|arijit\s*singh|lyrical/i.test(hay)) {
-        return 'Hindi Songs';
-      }
-      if (/cricket|ipl|highlights|wicket|ind\s*vs/i.test(hay)) {
-        return 'Live Cricket';
-      }
-      if (/live\s*news|breaking\s*news|aaj\s*tak|abp\s*news|ndtv/i.test(hay)) {
+      if (/live\s*news|breaking\s*news|aaj\s*tak|abp\s*news|ndtv|india\s*tv|news18|zee\s*news|wion|bbc|cnn/i.test(hay)) {
         return 'Live News';
       }
-      return spec.outCategory;
+      if (/bhojpuri|pawan\s*singh|khesari\s*lal|shilpi\s*raj|neelkamal/i.test(hay)) {
+        return 'Bhojpuri Songs';
+      }
+      return normalizedCat === 'news' ? 'Live News' : 'Hindi Songs';
     };
 
     try {
-      const [rawBatches, dmBackupItems] = await Promise.all([
-        queries.length > 0
-          ? Promise.all(
-              queries.map((q) =>
-                fetchYoutubeQueryCandidates(q, userQuery ? 60 : spec.minSec, {
-                  liveOnly: Boolean(spec.liveOnly),
-                  allowAnyDuration: Boolean(spec.liveOnly || userQuery),
-                })
-              )
-            )
-          : Promise.resolve([]),
-        isBiggBossQuery
-          ? fetchMultiQueryDirectHlsItems(
-              userQuery
-                ? [userQuery, `${userQuery} episode`, 'bigg boss 18 episode']
-                : ['bigg boss 18 episode', 'big boss 14 episode', 'bigg boss 13 episode', 'bigg boss salman khan episode'],
-              'TV Shows',
-              'OpenFrame TV',
-              360,
-              page,
-              24
-            )
-          : fetchDailymotionFallbackItems(
-              userQuery || (cat === 'study' ? 'study class hindi' : 'hindi full movie'),
-              spec.outCategory,
-              spec.outChannel,
-              120,
-              page,
-              8,
-              true
-            ).catch(() => []),
-      ]);
+      const rawBatches = await Promise.all(
+        queries.map((q) =>
+          fetchYoutubeQueryCandidates(q, userQuery ? 60 : spec.minSec, {
+            liveOnly: Boolean(spec.liveOnly),
+            allowAnyDuration: Boolean(spec.liveOnly || userQuery),
+          })
+        )
+      );
 
       const dedup = new Map<string, YoutubeCandidate>();
       for (const batch of rawBatches) {
         for (const c of batch) {
-          if (/bigg?\s*boss|khatron\s*ke\s*khiladi|colors\s*tv|splitsvilla|roadies/i.test(c.title)) {
+          if (/\bfull\s*movie\b|\bhindi\s*dubbed\b|\bweb\s*series\b|\bbigg?\s*boss\b/i.test(c.title)) {
             continue;
           }
           if (!dedup.has(c.videoId)) dedup.set(c.videoId, c);
@@ -4031,18 +3851,16 @@ async function startServer() {
           ? Array.from(dedup.values()).slice(0, 30)
           : await verifyEmbeddableCandidates(Array.from(dedup.values()).slice(0, 28));
 
-      const dmBackupPool = dmBackupItems.map((d) => d.servers[0]).filter(Boolean);
-      const ytItems = verified.map((c, idx) => {
+      const ytItems = verified.map((c) => {
         const yearMatch = c.title.match(/\b(19\d\d|20[0-2]\d)\b/);
-        const itemCategory = cat === 'all' || userQuery ? inferCategoryFromTitle(c.title) : spec.outCategory;
-        const fallbackDirect = dmBackupPool.length > 0 ? dmBackupPool[idx % dmBackupPool.length] : null;
+        const itemCategory = inferCategoryFromTitle(c.title);
         return {
           id: `yt-all-${c.videoId}`,
           title: c.title,
           year: c.isLive ? '24x7' : yearMatch?.[1] ?? 'HD',
           category: itemCategory,
           duration: c.isLive ? 'LIVE' : c.durationLabel,
-          channel: spec.outChannel,
+          channel: itemCategory === 'Live News' ? 'OpenFrame News' : 'OpenFrame Music',
           servers: [
             {
               id: `srv-yt-${c.videoId}`,
@@ -4053,31 +3871,17 @@ async function startServer() {
               kind: 'iframe' as const,
               quality: c.isLive ? 'LIVE' : 'HD',
             },
-            ...(fallbackDirect
-              ? [
-                  {
-                    ...fallbackDirect,
-                    id: `srv-dm-ytbkp-${c.videoId}`,
-                    label: 'Direct Stream · No Block',
-                  },
-                ]
-              : []),
           ],
           downloads: [],
           posterUrl: `https://i.ytimg.com/vi/${c.videoId}/hqdefault.jpg`,
           fallbackGradient: 'from-rose-950/60 via-zinc-900 to-zinc-950',
-          description: `${c.title} — Streamed inside OpenFrame.`,
+          description: `${c.title} — ${itemCategory} stream inside OpenFrame.`,
           addedAt: new Date().toISOString().slice(0, 10),
           published: true,
         };
       });
 
-      const finalItems = isBiggBossQuery
-        ? dmBackupItems
-        : nativeYt
-        ? ytItems
-        : [...ytItems, ...dmBackupItems.slice(0, 6)];
-      const payload = { items: finalItems, page, hasMore: finalItems.length > 0 && page < 20 };
+      const payload = { items: ytItems, page, hasMore: ytItems.length > 0 && page < 20 };
       ytSearchCache.set(cacheKey, { expiresAt: Date.now() + 8 * 60 * 1000, payload });
       res.json({ ...payload, cached: false });
     } catch (err) {
@@ -4085,9 +3889,9 @@ async function startServer() {
     }
   });
 
-  // Curated OTT Genre Shelves (Web Series, TV Shows, Study & Live, Crime Thrillers, Hollywood Sci-Fi, Anime & Family)
+  // Curated OTT Genre Shelves: Movies & Series strictly from HDPlay4u + VegaMovies (Zero YouTube Movies)
   app.get('/api/ott-shelves', async (_req: Request, res: Response) => {
-    const cacheKey = 'ott:shelves:v10';
+    const cacheKey = 'ott:shelves:v12';
     const cached = ottShelvesCache.get(cacheKey);
     res.setHeader('Cache-Control', 'public, max-age=180');
     if (cached && cached.expiresAt > Date.now()) {
@@ -4122,66 +3926,6 @@ async function startServer() {
           'Taarak Mehta Ka Ooltah Chashmah Full Episode',
         ],
       },
-      {
-        key: 'webSeries',
-        category: 'Series' as const,
-        channel: 'OpenFrame Series',
-        minSec: 20 * 60,
-        dmQuery: 'hindi web series episode',
-        dmMinSec: 420,
-        queries: [
-          'TVF Kota Factory Aspirants Panchayat Hindi Web Series Full Episodes',
-          'Asur Apharan Hindi Web Series Full Episodes Official',
-        ],
-      },
-      {
-        key: 'crimeThriller',
-        category: 'Hindi Dub' as const,
-        channel: 'OpenFrame Cinema',
-        minSec: 40 * 60,
-        dmQuery: 'south indian hindi dubbed full movie',
-        dmMinSec: 600,
-        queries: [
-          'South Suspense Crime Thriller Hindi Dubbed Full Movie',
-          'Mystery Psychological Thriller Hindi Dubbed Full Movie',
-        ],
-      },
-      {
-        key: 'hollywoodSciFi',
-        category: 'Sci-Fi' as const,
-        channel: 'OpenFrame Cinema',
-        minSec: 40 * 60,
-        dmQuery: 'hollywood hindi dubbed full movie',
-        dmMinSec: 600,
-        queries: [
-          'Sci Fi Hollywood Hindi Dubbed Full Movie',
-          'Hollywood Action Adventure Hindi Dubbed Full Movie',
-        ],
-      },
-      {
-        key: 'animeFamily',
-        category: 'Animation' as const,
-        channel: 'OpenFrame Anime',
-        minSec: 40 * 60,
-        dmQuery: 'hindi dubbed anime cartoon movie',
-        dmMinSec: 300,
-        queries: [
-          'Hindi Dubbed Anime Full Movie Official',
-          'Animated Family Adventure Full Movie Hindi Dubbed',
-        ],
-      },
-      {
-        key: 'bhojpuriMovies',
-        category: 'Hindi Dub' as const,
-        channel: 'OpenFrame Bhojpuri',
-        minSec: 40 * 60,
-        dmQuery: 'bhojpuri full movie',
-        dmMinSec: 900,
-        queries: [
-          'Bhojpuri Full Movie Superhit HD Khesari Lal Pawan Singh Nirahua',
-          'Bhojpuri Action Family Full Movie Dinesh Lal Yadav Ravi Kishan',
-        ],
-      },
     ];
 
     try {
@@ -4193,8 +3937,18 @@ async function startServer() {
         hdOttHitsRes,
         hdSeriesRes,
         hdSouthRes,
+        hdBollywoodRes,
         hdHollyRes,
+        hdThrillerRes,
+        hdAnimeRes,
+        hdRegionalRes,
         vegaLatestRes,
+        vegaSeriesRes,
+        vegaSouthRes,
+        vegaBollywoodRes,
+        vegaHollyRes,
+        vegaThrillerRes,
+        vegaAnimeRes,
       ] = await Promise.all([
         Promise.all(
           shelfSpecs.map(async (spec) => {
@@ -4278,8 +4032,18 @@ async function startServer() {
         fetchHdPlay4uCatalog({ cat: 'ott_hits', page: 1 }).catch(() => ({ items: [], hasMore: false, pages: 1 })),
         fetchHdPlay4uCatalog({ cat: 'webseries', page: 1, forcedCategory: 'Series' }).catch(() => ({ items: [], hasMore: false, pages: 1 })),
         fetchHdPlay4uCatalog({ cat: 'south', page: 1, forcedCategory: 'Hindi Dub' }).catch(() => ({ items: [], hasMore: false, pages: 1 })),
+        fetchHdPlay4uCatalog({ cat: 'bollywood', page: 1, forcedCategory: 'Hindi Dub' }).catch(() => ({ items: [], hasMore: false, pages: 1 })),
         fetchHdPlay4uCatalog({ cat: 'hollywood', page: 1, forcedCategory: 'Sci-Fi' }).catch(() => ({ items: [], hasMore: false, pages: 1 })),
+        fetchHdPlay4uCatalog({ cat: 'thriller', page: 1, forcedCategory: 'Hindi Dub' }).catch(() => ({ items: [], hasMore: false, pages: 1 })),
+        fetchHdPlay4uCatalog({ cat: 'anime', page: 1, forcedCategory: 'Animation' }).catch(() => ({ items: [], hasMore: false, pages: 1 })),
+        fetchHdPlay4uCatalog({ cat: 'punjabi', page: 1, forcedCategory: 'Hindi Dub' }).catch(() => ({ items: [], hasMore: false, pages: 1 })),
         fetchVegaMoviesCatalog({ cat: 'all', page: 1 }).catch(() => ({ items: [], hasMore: false, domain: '' })),
+        fetchVegaMoviesCatalog({ cat: 'webseries', page: 1, forcedCategory: 'Series' }).catch(() => ({ items: [], hasMore: false, domain: '' })),
+        fetchVegaMoviesCatalog({ cat: 'south', page: 1, forcedCategory: 'Hindi Dub' }).catch(() => ({ items: [], hasMore: false, domain: '' })),
+        fetchVegaMoviesCatalog({ cat: 'bollywood', page: 1, forcedCategory: 'Hindi Dub' }).catch(() => ({ items: [], hasMore: false, domain: '' })),
+        fetchVegaMoviesCatalog({ cat: 'hollywood', page: 1, forcedCategory: 'Sci-Fi' }).catch(() => ({ items: [], hasMore: false, domain: '' })),
+        fetchVegaMoviesCatalog({ cat: 'thriller', page: 1, forcedCategory: 'Hindi Dub' }).catch(() => ({ items: [], hasMore: false, domain: '' })),
+        fetchVegaMoviesCatalog({ cat: 'anime', page: 1, forcedCategory: 'Animation' }).catch(() => ({ items: [], hasMore: false, domain: '' })),
       ]);
 
       const payload: Record<string, unknown[]> = Object.fromEntries(resolved);
@@ -4295,52 +4059,50 @@ async function startServer() {
           }>),
         ]);
       }
+
       const vegaItems = vegaLatestRes.items ?? [];
-      if (vegaItems.length > 0) {
-        payload.vegaLatest = vegaItems;
-        const vegaSeries = vegaItems.filter((it) => it.category === 'Series');
-        if (vegaSeries.length > 0 && Array.isArray(payload.webSeries)) {
-          payload.webSeries = deduplicateCinemaItems([
-            ...vegaSeries,
-            ...(payload.webSeries as Array<{
-              id: string;
-              title: string;
-              posterUrl?: string;
-              servers: Array<{ embedUrl: string; sourceUrl: string }>;
-              category: string;
-            }>),
-          ]);
-        }
-      }
-      const hotstarMixItems = hdOttHitsRes.items ?? [];
-      if (hotstarMixItems.length > 0) {
-        payload.hotstarMix = hotstarMixItems;
-        const ottShows = hotstarMixItems.filter((it) => it.category === 'Series');
-        if (ottShows.length > 0 && Array.isArray(payload.tvShows)) {
-          payload.tvShows = deduplicateCinemaItems([
-            ...ottShows.slice(0, 6),
-            ...(payload.tvShows as Array<{
-              id: string;
-              title: string;
-              posterUrl?: string;
-              servers: Array<{ embedUrl: string; sourceUrl: string }>;
-              category: string;
-            }>),
-          ]);
-        }
-      }
-      const hdCinemaPool = deduplicateCinemaItems([
-        ...vegaItems.slice(0, 12),
-        ...(hdSouthRes.items ?? []).slice(0, 8),
-        ...(hdAllRes.items ?? []).slice(0, 14),
+      payload.vegaLatest = vegaItems;
+      payload.hotstarMix = deduplicateCinemaItems(hdOttHitsRes.items ?? []);
+      payload.hdCinema = deduplicateCinemaItems([
+        ...(hdAllRes.items ?? []),
+        ...vegaItems.slice(0, 15),
+        ...(hdSouthRes.items ?? []).slice(0, 10),
+        ...(hdBollywoodRes.items ?? []).slice(0, 10),
       ]);
-      if (hdCinemaPool.length > 0) {
-        payload.hdCinema = hdCinemaPool;
-      }
-      if ((hdSeriesRes.items ?? []).length > 0 && Array.isArray(payload.webSeries)) {
-        payload.webSeries = deduplicateCinemaItems([
-          ...(hdSeriesRes.items ?? []).slice(0, 10),
-          ...(payload.webSeries as Array<{
+      payload.webSeries = deduplicateCinemaItems([
+        ...(hdSeriesRes.items ?? []),
+        ...(vegaSeriesRes.items ?? []),
+        ...vegaItems.filter((it) => it.category === 'Series'),
+      ]);
+      payload.southHindi = deduplicateCinemaItems([
+        ...(hdSouthRes.items ?? []),
+        ...(vegaSouthRes.items ?? []),
+      ]);
+      payload.bollywoodHits = deduplicateCinemaItems([
+        ...(hdBollywoodRes.items ?? []),
+        ...(vegaBollywoodRes.items ?? []),
+      ]);
+      payload.hollywoodSciFi = deduplicateCinemaItems([
+        ...(hdHollyRes.items ?? []),
+        ...(vegaHollyRes.items ?? []),
+      ]);
+      payload.crimeThriller = deduplicateCinemaItems([
+        ...(hdThrillerRes.items ?? []),
+        ...(vegaThrillerRes.items ?? []),
+      ]);
+      payload.animeFamily = deduplicateCinemaItems([
+        ...(hdAnimeRes.items ?? []),
+        ...(vegaAnimeRes.items ?? []),
+      ]);
+      payload.bhojpuriMovies = deduplicateCinemaItems([
+        ...(hdRegionalRes.items ?? []),
+      ]);
+
+      const ottShows = (hdOttHitsRes.items ?? []).filter((it) => it.category === 'Series');
+      if (ottShows.length > 0 && Array.isArray(payload.tvShows)) {
+        payload.tvShows = deduplicateCinemaItems([
+          ...ottShows.slice(0, 6),
+          ...(payload.tvShows as Array<{
             id: string;
             title: string;
             posterUrl?: string;
@@ -4349,18 +4111,7 @@ async function startServer() {
           }>),
         ]);
       }
-      if ((hdHollyRes.items ?? []).length > 0 && Array.isArray(payload.hollywoodSciFi)) {
-        payload.hollywoodSciFi = deduplicateCinemaItems([
-          ...(hdHollyRes.items ?? []).slice(0, 10),
-          ...(payload.hollywoodSciFi as Array<{
-            id: string;
-            title: string;
-            posterUrl?: string;
-            servers: Array<{ embedUrl: string; sourceUrl: string }>;
-            category: string;
-          }>),
-        ]);
-      }
+
       payload.worldLiveTv = worldLiveTvRes.items;
       ottShelvesCache.set(cacheKey, { expiresAt: Date.now() + 5 * 60 * 1000, payload });
       res.json({ ...payload, cached: false });
@@ -4447,13 +4198,45 @@ async function startServer() {
         : 'Superhit Hindi Dubbed Full Movie Official';
     }
 
-    const cacheKey = `related2:${outCategory}:${keywords.toLowerCase()}`;
+    const cacheKey = `related3:${outCategory}:${keywords.toLowerCase()}`;
     const cached = ytSearchCache.get(cacheKey);
     res.setHeader('Cache-Control', 'public, max-age=300');
     if (cached && cached.expiresAt > Date.now()) {
       const filtered = (cached.payload.items as Array<{ id?: string }>).filter((i) => i.id !== excludeId);
       res.json({ items: filtered, cached: true });
       return;
+    }
+
+    const isCinemaOrSeries = !isSong && !isCricket && !isNews && !isTvShow && !isStudy;
+    if (isCinemaOrSeries) {
+      try {
+        const catSlug = isSeries ? 'webseries' : isAnime ? 'anime' : category === 'Sci-Fi' ? 'hollywood' : 'all';
+        const [hdByQuery, vegaByQuery, hdCat, vegaCat] = await Promise.all([
+          keywords
+            ? fetchHdPlay4uCatalog({ q: keywords, page: 1 }).catch(() => ({ items: [], hasMore: false, pages: 1 }))
+            : Promise.resolve({ items: [], hasMore: false, pages: 1 }),
+          keywords
+            ? fetchVegaMoviesCatalog({ q: keywords, page: 1 }).catch(() => ({ items: [], hasMore: false, domain: '' }))
+            : Promise.resolve({ items: [], hasMore: false, domain: '' }),
+          fetchHdPlay4uCatalog({ cat: catSlug, page: 1 }).catch(() => ({ items: [], hasMore: false, pages: 1 })),
+          fetchVegaMoviesCatalog({ cat: catSlug, page: 1 }).catch(() => ({ items: [], hasMore: false, domain: '' })),
+        ]);
+        const finalItems = deduplicateCinemaItems([
+          ...hdByQuery.items,
+          ...vegaByQuery.items,
+          ...hdCat.items,
+          ...vegaCat.items,
+        ]).filter((i) => i.id !== excludeId);
+        ytSearchCache.set(cacheKey, {
+          expiresAt: Date.now() + 8 * 60 * 1000,
+          payload: { items: finalItems, page: 1, hasMore: false },
+        });
+        res.json({ items: finalItems.slice(0, 18), cached: false });
+        return;
+      } catch (err) {
+        res.status(502).json({ error: getErrorMessage(err) });
+        return;
+      }
     }
 
     try {

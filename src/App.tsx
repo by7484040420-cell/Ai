@@ -132,16 +132,7 @@ type TvShowCat =
   | 'reality'
   | 'serials';
 type StudyCat = 'all' | 'live' | 'upsc' | 'jeeneet' | 'coding' | 'boards' | 'english';
-type YtAllCat =
-  | 'all'
-  | 'live'
-  | 'study'
-  | 'biggboss'
-  | 'movies'
-  | 'songs'
-  | 'cricket'
-  | 'news'
-  | 'tech';
+type YtAllCat = 'all' | 'songs' | 'news';
 type WorldTvCat =
   | 'all'
   | 'movies'
@@ -174,6 +165,8 @@ interface OttShelvesPayload {
   vegaLatest?: VideoItem[];
   hdCinema?: VideoItem[];
   hotstarMix?: VideoItem[];
+  southHindi?: VideoItem[];
+  bollywoodHits?: VideoItem[];
   worldLiveTv?: VideoItem[];
   studyLive?: VideoItem[];
   webSeries?: VideoItem[];
@@ -369,6 +362,13 @@ function normalizeCatalogItem(
   };
 }
 
+const isStaleYoutubeMovie = (item: Pick<VideoItem, 'id' | 'category'>) =>
+  item.id.startsWith('yt-') &&
+  (item.category === 'Hindi Dub' ||
+    item.category === 'Sci-Fi' ||
+    item.category === 'Series' ||
+    item.category === 'Animation');
+
 export default function App() {
   const [videos, setVideos] = useState<VideoItem[]>(() => {
     const starterMap = new Map(STARTER_CATALOG.map((item) => [item.id, item]));
@@ -379,7 +379,10 @@ export default function App() {
         if (Array.isArray(parsed) && parsed.length > 0) {
           const customNormalized = parsed
             .map((item) => normalizeCatalogItem(item, starterMap))
-            .filter((item): item is VideoItem => item !== null && item.servers.length > 0);
+            .filter(
+              (item): item is VideoItem =>
+                item !== null && item.servers.length > 0 && !isStaleYoutubeMovie(item)
+            );
           const customIds = new Set(customNormalized.map((v) => v.id));
           return [
             ...customNormalized,
@@ -399,7 +402,10 @@ export default function App() {
             .filter((item) => item && item.id && (item.isCustom || !STARTER_ID_SET.has(item.id)))
             .slice(0, 120)
             .map((item) => normalizeCatalogItem(item, starterMap))
-            .filter((item): item is VideoItem => item !== null && item.servers.length > 0);
+            .filter(
+              (item): item is VideoItem =>
+                item !== null && item.servers.length > 0 && !isStaleYoutubeMovie(item)
+            );
           localStorage.setItem(STORAGE_VIDEOS_KEY, JSON.stringify(customOnly));
           localStorage.removeItem('openframe_catalog_v2');
           localStorage.removeItem('openframe_catalog_v1');
@@ -909,11 +915,19 @@ export default function App() {
   const [studyLoading, setStudyLoading] = useState(false);
   const [studyError, setStudyError] = useState<string | null>(null);
 
-  // All YouTube Explorer Hub (Movies, Study, Bigg Boss, Live, Songs, Cricket, News, Tech)
+  // YouTube News & Songs Explorer Hub (Strict: News & Songs only — zero YouTube movies)
   const [ytAllCat, setYtAllCat] = useState<YtAllCat>('all');
   const [ytAllSearch, setYtAllSearch] = useState('');
   const [youtubeAllStreams, setYoutubeAllStreams] = useState<VideoItem[]>(
-    () => readApiCache<VideoItem[]>('yt-all-v1:all:') ?? []
+    () =>
+      readApiCache<VideoItem[]>('yt-all-v3:all:') ??
+      STARTER_CATALOG.filter(
+        (v) =>
+          v.category === 'Live News' ||
+          v.category === 'Cricket News' ||
+          v.category === 'Hindi Songs' ||
+          v.category === 'Bhojpuri Songs'
+      )
   );
   const [ytAllPage, setYtAllPage] = useState(1);
   const [ytAllHasMore, setYtAllHasMore] = useState(true);
@@ -931,14 +945,16 @@ export default function App() {
   const [worldTvLoading, setWorldTvLoading] = useState(false);
   const [worldTvError, setWorldTvError] = useState<string | null>(null);
 
-  // Hindi Dubbed Movies state
+  // HDPlay4u + VegaMovies Dual-Source Cinema State (zero YouTube movies)
   const [movieCategory, setMovieCategory] = useState<MovieCat>('all');
   const [movieSearch, setMovieSearch] = useState('');
   const [liveMovies, setLiveMovies] = useState<VideoItem[]>(
     () =>
-      readApiCache<VideoItem[]>('yt-movies-v3:all:') ??
+      readApiCache<VideoItem[]>('movies-dual-v5:all:') ??
       STARTER_CATALOG.filter(
-        (v) => v.category === 'Hindi Dub' || v.category === 'Sci-Fi' || v.category === 'Series'
+        (v) =>
+          !v.id.startsWith('yt-') &&
+          (v.category === 'Hindi Dub' || v.category === 'Sci-Fi' || v.category === 'Series')
       )
   );
   const [moviePage, setMoviePage] = useState(1);
@@ -965,7 +981,7 @@ export default function App() {
   const [dmMovies, setDmMovies] = useState<VideoItem[]>(
     () =>
       readApiCache<VideoItem[]>('dm-movies-v2:hindi:') ??
-      STARTER_CATALOG.filter((v) => v.id.startsWith('dm-') || v.category === 'Hindi Dub').slice(0, 48)
+      STARTER_CATALOG.filter((v) => v.id.startsWith('dm-') || (!v.id.startsWith('yt-') && v.category === 'Hindi Dub')).slice(0, 48)
   );
   const [dmPage, setDmPage] = useState(1);
   const [dmHasMore, setDmHasMore] = useState(true);
@@ -1008,21 +1024,25 @@ export default function App() {
   // Curated OTT Multi-Genre Shelves + Live Online Search State
   const [ottShelves, setOttShelves] = useState<OttShelvesPayload>(
     () =>
-      readApiCache<OttShelvesPayload>('ott-shelves:v12') ?? {
-        vegaLatest: [],
-        hdCinema: [],
+      readApiCache<OttShelvesPayload>('ott-shelves:v13') ?? {
+        vegaLatest: STARTER_CATALOG.filter((v) => v.id.startsWith('vega-')),
+        hdCinema: STARTER_CATALOG.filter((v) => v.id.startsWith('hp4u-')),
         hotstarMix: [],
+        southHindi: [],
+        bollywoodHits: [],
         worldLiveTv: [],
         studyLive: STARTER_CATALOG.filter((v) => v.category === 'Study & Live'),
-        webSeries: STARTER_CATALOG.filter((v) => v.category === 'Series'),
+        webSeries: STARTER_CATALOG.filter((v) => !v.id.startsWith('yt-') && v.category === 'Series'),
         tvShows: STARTER_CATALOG.filter((v) => v.category === 'TV Shows'),
-        crimeThriller: STARTER_CATALOG.filter((v) =>
-          /thriller|crime|mystery|suspense|horror|squad|asur|cid/i.test(
-            `${v.title} ${v.description}`
-          )
+        crimeThriller: STARTER_CATALOG.filter(
+          (v) =>
+            !v.id.startsWith('yt-') &&
+            /thriller|crime|mystery|suspense|horror|squad|dexter|signal/i.test(
+              `${v.title} ${v.description}`
+            )
         ),
-        hollywoodSciFi: STARTER_CATALOG.filter((v) => v.category === 'Sci-Fi'),
-        animeFamily: STARTER_CATALOG.filter((v) => v.category === 'Animation'),
+        hollywoodSciFi: STARTER_CATALOG.filter((v) => !v.id.startsWith('yt-') && v.category === 'Sci-Fi'),
+        animeFamily: STARTER_CATALOG.filter((v) => !v.id.startsWith('yt-') && v.category === 'Animation'),
         bhojpuriMovies: [],
       }
   );
@@ -1356,7 +1376,7 @@ export default function App() {
     page = 1,
     append = false
   ) => {
-    const cacheKey = `yt-movies-v4:${cat}:${queryText.trim().toLowerCase()}`;
+    const cacheKey = `movies-dual-v5:${cat}:${queryText.trim().toLowerCase()}`;
     if (page === 1 && !append) {
       const cached = readApiCache<VideoItem[]>(cacheKey);
       if (cached && cached.length > 0) setLiveMovies(cached);
@@ -1365,87 +1385,69 @@ export default function App() {
     setMovieError(null);
 
     let fetched: VideoItem[] = [];
-    let hasMore = page < 15;
+    let hasMore = page < 20;
 
     try {
       const params = new URLSearchParams();
       params.set('cat', cat);
       params.set('page', String(page));
       if (queryText.trim()) params.set('q', queryText.trim());
-      if (hasNativeYoutubeEngine()) params.set('nativeYt', '1');
       const res = await fetch(apiUrl(`/api/youtube/hindi-movies?${params.toString()}`), {
-        signal: AbortSignal.timeout(9500),
+        signal: AbortSignal.timeout(12000),
       });
       if (res.ok) {
         const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
-        fetched = Array.isArray(data.items) ? data.items : [];
+        fetched = Array.isArray(data.items)
+          ? data.items.filter((v) => !v.id.startsWith('yt-'))
+          : [];
         if (typeof data.hasMore === 'boolean') hasMore = data.hasMore;
       }
     } catch {
-      // Fall through cleanly to CORS client fallback
+      // Fall through cleanly to direct HDPlay4u + VegaMovies endpoints
     }
 
     if (fetched.length === 0) {
-      const catQueries: Record<MovieCat, string> = {
-        all: 'hindi dubbed full movie',
-        ott_hits: 'bollywood marvel superhit hindi dubbed full movie',
-        webseries: 'hindi web series episode',
-        south: 'south indian hindi dubbed full movie',
-        bollywood: 'bollywood superhit full movie hindi',
-        hollywood: 'hollywood hindi dubbed full movie',
-        thriller: 'hindi suspense thriller full movie',
-        action: 'hindi action full movie',
-        comedy: 'hindi comedy full movie',
-        horror: 'hindi horror full movie',
-        punjabi: 'punjabi comedy full movie hd',
-        bhojpuri_movies: 'bhojpuri full movie superhit hd',
-        anime: 'anime hindi dubbed movie',
-      };
-      const outCat =
-        cat === 'webseries'
-          ? 'Series'
-          : cat === 'hollywood'
-          ? 'Sci-Fi'
-          : cat === 'anime'
-          ? 'Animation'
-          : 'Hindi Dub';
-      const qClean = queryText.trim().toLowerCase();
-      fetched = await fetchResilientCatalogFallback({
-        query: qClean ? `${queryText.trim()} hindi full movie` : catQueries[cat],
-        category: outCat,
-        minSeconds: cat === 'webseries' ? 600 : 1200,
-        page,
-        starterFilter: (v) => {
-          const hay = `${v.title} ${v.description}`.toLowerCase();
-          if (qClean) return hay.includes(qClean);
-          if (cat === 'webseries') return v.category === 'Series';
-          if (cat === 'hollywood') return v.category === 'Sci-Fi' || /hollywood/i.test(hay);
-          if (cat === 'anime') return v.category === 'Animation';
-          if (cat === 'bollywood') return v.category === 'Hindi Dub' && /bollywood|akshay|ajay|salman|shahrukh|90s/i.test(hay);
-          if (cat === 'punjabi') return /punjabi|diljit|gippy/i.test(hay);
-          if (cat === 'bhojpuri_movies') return /bhojpuri|khesari|pawan|nirahua/i.test(hay);
-          if (cat === 'horror') return /horror|bhoot|ghost|haunted|scary/i.test(hay);
-          if (cat === 'comedy') return /comedy|funny|laugh/i.test(hay);
-          if (cat === 'thriller') return /thriller|crime|suspense|mystery/i.test(hay);
-          if (cat === 'action') return /action|fight|khiladi|allu|vijay|prabhas/i.test(hay);
-          return v.category === outCat || v.category === 'Hindi Dub' || v.category === 'Series';
-        },
-      });
-      hasMore = fetched.length > 0 && page < 15;
+      try {
+        const encoded = encodeURIComponent(queryText.trim());
+        const [hpRes, vgRes] = await Promise.allSettled([
+          fetch(apiUrl(`/api/hdplay/catalog?cat=${encodeURIComponent(cat)}&page=${page}${encoded ? `&q=${encoded}` : ''}`), {
+            signal: AbortSignal.timeout(10000),
+          }).then((r) => (r.ok ? (r.json() as Promise<{ items?: VideoItem[]; hasMore?: boolean }>) : { items: [] })),
+          fetch(apiUrl(`/api/vegamovies/catalog?cat=${encodeURIComponent(cat)}&page=${page}${encoded ? `&q=${encoded}` : ''}`), {
+            signal: AbortSignal.timeout(10000),
+          }).then((r) => (r.ok ? (r.json() as Promise<{ items?: VideoItem[]; hasMore?: boolean }>) : { items: [] })),
+        ]);
+        const hpItems = hpRes.status === 'fulfilled' && Array.isArray(hpRes.value.items) ? hpRes.value.items : [];
+        const vgItems = vgRes.status === 'fulfilled' && Array.isArray(vgRes.value.items) ? vgRes.value.items : [];
+        fetched = deduplicateCinemaItems([...hpItems, ...vgItems]).filter((v) => !v.id.startsWith('yt-'));
+        hasMore = fetched.length > 0 && page < 20;
+      } catch {
+        // Proceed to local non-YouTube starter cinema fallback
+      }
     }
 
     if (fetched.length > 0) {
       setLiveMovies((prev) => {
         const next = mergeUniqueItems(append ? prev : [], fetched);
-        writeApiCache(cacheKey, next.slice(0, 60));
+        writeApiCache(cacheKey, next.slice(0, 80));
         return next;
       });
       setMoviePage(page);
       setMovieHasMore(hasMore);
     } else if (!append) {
-      const starterBackup = STARTER_CATALOG.filter(
-        (v) => v.category === 'Hindi Dub' || v.category === 'Series' || v.category === 'Sci-Fi'
-      );
+      const qClean = queryText.trim().toLowerCase();
+      const starterBackup = STARTER_CATALOG.filter((v) => {
+        if (v.id.startsWith('yt-')) return false;
+        if (v.category !== 'Hindi Dub' && v.category !== 'Series' && v.category !== 'Sci-Fi' && v.category !== 'Animation') {
+          return false;
+        }
+        const hay = `${v.title} ${v.description}`.toLowerCase();
+        if (qClean) return hay.includes(qClean);
+        if (cat === 'webseries') return v.category === 'Series';
+        if (cat === 'hollywood') return v.category === 'Sci-Fi' || /hollywood|english/i.test(hay);
+        if (cat === 'anime') return v.category === 'Animation';
+        return true;
+      });
       setLiveMovies((prev) => (prev.length > 0 ? prev : starterBackup));
     }
     setMovieLoading(false);
@@ -1826,7 +1828,7 @@ export default function App() {
     page = 1,
     append = false
   ) => {
-    const cacheKey = `yt-all-v2:${cat}:${queryText.trim().toLowerCase()}`;
+    const cacheKey = `yt-all-v3:${cat}:${queryText.trim().toLowerCase()}`;
     if (page === 1 && !append) {
       const cached = readApiCache<VideoItem[]>(cacheKey);
       if (cached && cached.length > 0) setYoutubeAllStreams(cached);
@@ -1858,18 +1860,27 @@ export default function App() {
     if (fetched.length === 0) {
       const qClean = queryText.trim().toLowerCase();
       fetched = await fetchResilientCatalogFallback({
-        query: qClean || (cat === 'study' ? 'study live class hindi' : cat === 'biggboss' ? 'bigg boss full episode' : 'hindi full movie'),
-        category: cat === 'study' ? 'Study & Live' : cat === 'biggboss' ? 'TV Shows' : 'Hindi Dub',
-        minSeconds: 120,
+        query:
+          qClean ||
+          (cat === 'news'
+            ? 'hindi live breaking news 24x7 india'
+            : cat === 'songs'
+            ? 'hindi bhojpuri hit video song'
+            : 'hindi live news hit songs'),
+        category: cat === 'news' ? 'Live News' : 'Hindi Songs',
+        minSeconds: 60,
         page,
         starterFilter: (v) => {
+          const isNewsOrSong =
+            v.category === 'Hindi Songs' ||
+            v.category === 'Bhojpuri Songs' ||
+            v.category === 'Live News' ||
+            v.category === 'Cricket News';
+          if (!isNewsOrSong) return false;
           const hay = `${v.title} ${v.description}`.toLowerCase();
           if (qClean) return hay.includes(qClean);
-          if (cat === 'study') return v.category === 'Study & Live';
-          if (cat === 'biggboss') return /bigg boss/i.test(hay);
           if (cat === 'songs') return v.category === 'Hindi Songs' || v.category === 'Bhojpuri Songs';
-          if (cat === 'cricket') return v.category === 'Live Cricket' || v.category === 'Cricket News';
-          if (cat === 'news') return v.category === 'Live News';
+          if (cat === 'news') return v.category === 'Live News' || v.category === 'Cricket News';
           return true;
         },
       });
@@ -1885,7 +1896,7 @@ export default function App() {
       setYtAllPage(page);
       setYtAllHasMore(hasMore);
     } else if (!append && youtubeAllStreams.length === 0) {
-      setYtAllError('Tap Search to refresh All YouTube videos.');
+      setYtAllError('Tap Search to refresh YouTube News & Songs.');
     }
     setYtAllLoading(false);
   };
@@ -1895,20 +1906,15 @@ export default function App() {
       const res = await fetch(apiUrl('/api/ott-shelves'), { signal: AbortSignal.timeout(12000) });
       if (!res.ok) return;
       const data = (await res.json()) as OttShelvesPayload;
+      const onlyCinema = (items?: VideoItem[]) =>
+        Array.isArray(items) ? items.filter((v) => !v.id.startsWith('yt-')) : [];
       setOttShelves((prev) => {
         const payload: OttShelvesPayload = {
-          vegaLatest: mergeUniqueItems(
-            Array.isArray(data.vegaLatest) ? data.vegaLatest : [],
-            prev.vegaLatest ?? []
-          ),
-          hdCinema: mergeUniqueItems(
-            Array.isArray(data.hdCinema) ? data.hdCinema : [],
-            prev.hdCinema ?? []
-          ),
-          hotstarMix: mergeUniqueItems(
-            Array.isArray(data.hotstarMix) ? data.hotstarMix : [],
-            prev.hotstarMix ?? []
-          ),
+          vegaLatest: mergeUniqueItems(onlyCinema(data.vegaLatest), onlyCinema(prev.vegaLatest)),
+          hdCinema: mergeUniqueItems(onlyCinema(data.hdCinema), onlyCinema(prev.hdCinema)),
+          hotstarMix: mergeUniqueItems(onlyCinema(data.hotstarMix), onlyCinema(prev.hotstarMix)),
+          southHindi: mergeUniqueItems(onlyCinema(data.southHindi), onlyCinema(prev.southHindi)),
+          bollywoodHits: mergeUniqueItems(onlyCinema(data.bollywoodHits), onlyCinema(prev.bollywoodHits)),
           worldLiveTv: mergeUniqueItems(
             Array.isArray(data.worldLiveTv) ? data.worldLiveTv : [],
             prev.worldLiveTv ?? []
@@ -1917,32 +1923,26 @@ export default function App() {
             Array.isArray(data.studyLive) ? data.studyLive : [],
             prev.studyLive ?? []
           ),
-          webSeries: mergeUniqueItems(
-            Array.isArray(data.webSeries) ? data.webSeries : [],
-            prev.webSeries ?? []
-          ),
+          webSeries: mergeUniqueItems(onlyCinema(data.webSeries), onlyCinema(prev.webSeries)),
           tvShows: mergeUniqueItems(
             Array.isArray(data.tvShows) ? data.tvShows : [],
             prev.tvShows ?? []
           ),
           crimeThriller: mergeUniqueItems(
-            Array.isArray(data.crimeThriller) ? data.crimeThriller : [],
-            prev.crimeThriller ?? []
+            onlyCinema(data.crimeThriller),
+            onlyCinema(prev.crimeThriller)
           ),
           hollywoodSciFi: mergeUniqueItems(
-            Array.isArray(data.hollywoodSciFi) ? data.hollywoodSciFi : [],
-            prev.hollywoodSciFi ?? []
+            onlyCinema(data.hollywoodSciFi),
+            onlyCinema(prev.hollywoodSciFi)
           ),
-          animeFamily: mergeUniqueItems(
-            Array.isArray(data.animeFamily) ? data.animeFamily : [],
-            prev.animeFamily ?? []
-          ),
+          animeFamily: mergeUniqueItems(onlyCinema(data.animeFamily), onlyCinema(prev.animeFamily)),
           bhojpuriMovies: mergeUniqueItems(
-            Array.isArray(data.bhojpuriMovies) ? data.bhojpuriMovies : [],
-            prev.bhojpuriMovies ?? []
+            onlyCinema(data.bhojpuriMovies),
+            onlyCinema(prev.bhojpuriMovies)
           ),
         };
-        writeApiCache('ott-shelves:v12', payload);
+        writeApiCache('ott-shelves:v13', payload);
         return payload;
       });
     } catch {
@@ -2033,21 +2033,18 @@ export default function App() {
 
       const encoded = encodeURIComponent(clean);
       const nativeParam = hasNativeYoutubeEngine() ? '&nativeYt=1' : '';
-      const [vegaRes, hdPlayRes, ytAllRes, studyRes, movieRes, tvRes, worldTvRes, songRes, liveRes, ptRes] =
+      const [hdPlayRes, vegaRes, movieRes, studyRes, tvRes, worldTvRes, songRes, liveRes] =
         await Promise.allSettled([
-          fetch(apiUrl(`/api/vegamovies/catalog?q=${encoded}&page=1`)).then((r) =>
-            r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
-          ),
           fetch(apiUrl(`/api/hdplay/catalog?q=${encoded}&page=1`)).then((r) =>
             r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
           ),
-          fetch(apiUrl(`/api/youtube/all?q=${encoded}&page=1${nativeParam}`)).then((r) =>
+          fetch(apiUrl(`/api/vegamovies/catalog?q=${encoded}&page=1`)).then((r) =>
+            r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
+          ),
+          fetch(apiUrl(`/api/youtube/hindi-movies?q=${encoded}&page=1`)).then((r) =>
             r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
           ),
           fetch(apiUrl(`/api/study?q=${encoded}&page=1${nativeParam}`)).then((r) =>
-            r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
-          ),
-          fetch(apiUrl(`/api/youtube/hindi-movies?q=${encoded}&page=1${nativeParam}`)).then((r) =>
             r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
           ),
           fetch(apiUrl(`/api/tv-shows?q=${encoded}&page=1${nativeParam}`)).then((r) =>
@@ -2059,27 +2056,23 @@ export default function App() {
           fetch(apiUrl(`/api/youtube/songs?q=${encoded}&page=1`)).then((r) =>
             r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
           ),
-          fetch(apiUrl(`/api/live-hub?section=cricket_highlights&q=${encoded}&page=1`)).then((r) =>
-            r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
-          ),
-          fetch(apiUrl(`/api/peertube/videos?q=${encoded}&page=1`)).then((r) =>
+          fetch(apiUrl(`/api/live-hub?section=news_hindi&q=${encoded}&page=1`)).then((r) =>
             r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
           ),
         ]);
       const collected: VideoItem[] = [];
-      for (const settled of [vegaRes, hdPlayRes, movieRes, ytAllRes, studyRes, tvRes, worldTvRes, songRes, liveRes, ptRes]) {
+      for (const settled of [hdPlayRes, vegaRes, movieRes, songRes, liveRes, tvRes, studyRes, worldTvRes]) {
         if (settled.status === 'fulfilled' && Array.isArray(settled.value.items)) {
           collected.push(...settled.value.items);
         }
       }
       if (collected.length === 0) {
-        const directFallback = await fetchResilientCatalogFallback({
-          query: clean,
-          category: 'Hindi Dub',
-          minSeconds: 60,
-          page: 1,
-        });
-        collected.push(...directFallback);
+        const qLower = clean.toLowerCase();
+        collected.push(
+          ...STARTER_CATALOG.filter((v) =>
+            `${v.title} ${v.category} ${v.imdbId ?? ''} ${v.description}`.toLowerCase().includes(qLower)
+          ).slice(0, 30)
+        );
       }
       setOnlineSearchResults((prev) => mergeUniqueItems(collected, prev).slice(0, 80));
     } finally {
@@ -2212,6 +2205,8 @@ export default function App() {
       ...(ottShelves.vegaLatest ?? []),
       ...(ottShelves.hdCinema ?? []),
       ...(ottShelves.hotstarMix ?? []),
+      ...(ottShelves.southHindi ?? []),
+      ...(ottShelves.bollywoodHits ?? []),
       ...(ottShelves.worldLiveTv ?? []),
       ...(ottShelves.studyLive ?? []),
       ...(ottShelves.tvShows ?? []),
@@ -2303,18 +2298,20 @@ export default function App() {
     [videos]
   );
 
-  // Hero Spotlights: Trending Movies first (replaces Cricket), Web Series second (replaces News), then Hit Songs & TV Shows
+  // Hero Spotlights: HDPlay4u & VegaMovies cinema first, Web Series second, then Hit Songs & TV Shows
   const heroSpotlights = useMemo(() => {
     const picks: VideoItem[] = [];
     const trendingMovie =
-      publishedVideos.find((v) => v.id === 'open-tears-of-steel') ??
-      publishedVideos.find((v) => v.category === 'Hindi Dub') ??
-      liveMovies[0] ??
+      ottShelves.hdCinema?.find((v) => v.id === 'hp4u-tt33056753') ??
+      publishedVideos.find((v) => v.id === 'hp4u-tt33056753') ??
+      ottShelves.hdCinema?.[0] ??
+      ottShelves.vegaLatest?.[0] ??
+      liveMovies.find((v) => !v.id.startsWith('yt-')) ??
+      publishedVideos.find((v) => v.category === 'Hindi Dub' && !v.id.startsWith('yt-')) ??
       publishedVideos[0];
     const webSeries =
-      publishedVideos.find((v) => v.id === 'yt-series-asur-s1') ??
       ottShelves.webSeries?.[0] ??
-      publishedVideos.find((v) => v.category === 'Series');
+      publishedVideos.find((v) => v.category === 'Series' && !v.id.startsWith('yt-'));
     const hitSong =
       publishedVideos.find((v) => v.category === 'Hindi Songs') ??
       liveSongs[0] ??
@@ -2389,27 +2386,37 @@ export default function App() {
     const customTopMovies = publishedVideos.filter(
       (v) =>
         v.isCustom &&
+        !v.id.startsWith('yt-') &&
         (v.category === 'Custom' || v.category === 'Hindi Dub' || v.category === 'Sci-Fi')
     );
     const allMoviePool = mergeUniqueItems(
       [
         ...customTopMovies,
-        ...(ottShelves.vegaLatest ?? []),
         ...(ottShelves.hdCinema ?? []),
+        ...(ottShelves.vegaLatest ?? []),
         ...(ottShelves.hotstarMix ?? []),
-        ...publishedVideos.filter((v) => v.category === 'Hindi Dub' || v.category === 'Sci-Fi'),
+        ...(ottShelves.southHindi ?? []),
+        ...(ottShelves.bollywoodHits ?? []),
+        ...publishedVideos.filter(
+          (v) => !v.id.startsWith('yt-') && (v.category === 'Hindi Dub' || v.category === 'Sci-Fi')
+        ),
       ],
-      mergeUniqueItems(liveMovies, dmMovies)
-    );
-    const vegaLatestItems = (ottShelves.vegaLatest ?? []).slice(0, 24);
+      liveMovies
+    ).filter((v) => !v.id.startsWith('yt-'));
+    const hdCinemaItems = (ottShelves.hdCinema ?? [])
+      .filter((v) => !v.id.startsWith('yt-'))
+      .slice(0, 24);
+    const vegaLatestItems = (ottShelves.vegaLatest ?? [])
+      .filter((v) => !v.id.startsWith('yt-'))
+      .slice(0, 24);
     const trendingMoviesItems = allMoviePool.slice(0, 24);
     const ottHitsItems = mergeUniqueItems(
       ottShelves.hotstarMix ?? [],
       allMoviePool.slice(0, 14)
     ).slice(0, 24);
     const seriesItems = mergeUniqueItems(
-      publishedVideos.filter((v) => v.category === 'Series'),
-      ottShelves.webSeries ?? []
+      ottShelves.webSeries ?? [],
+      publishedVideos.filter((v) => !v.id.startsWith('yt-') && v.category === 'Series')
     );
     const musicItems = mergeUniqueItems(
       publishedVideos.filter((v) => v.category === 'Hindi Songs' || v.category === 'Bhojpuri Songs'),
@@ -2431,16 +2438,18 @@ export default function App() {
       newsStreams
     );
 
-    const southItems = deduplicateCinemaItems(
+    const southItems = mergeUniqueItems(
+      ottShelves.southHindi ?? [],
       allMoviePool.filter((v) =>
-        /south|allu|prabhas|vijay|kgf|pushpa|salaar|rrr|kalki|telugu|tamil|kannada|malayalam|hindi dubbed/i.test(
+        /south|allu|prabhas|vijay|kgf|pushpa|salaar|rrr|kalki|telugu|tamil|kannada|malayalam|hindi dubbed|naa saami|ismart|bhogi/i.test(
           `${v.title} ${v.description}`
         )
       )
     );
-    const bollywoodItems = deduplicateCinemaItems(
+    const bollywoodItems = mergeUniqueItems(
+      ottShelves.bollywoodHits ?? [],
       allMoviePool.filter((v) =>
-        /bollywood|jawan|pathaan|animal|akshay|salman|shahrukh|ajay|hrithik|ranbir|90s|kapoor|hindi full movie/i.test(
+        /bollywood|jawan|pathaan|animal|akshay|salman|shahrukh|ajay|hrithik|ranbir|90s|kapoor|hindi full movie|maarrich|dalimb/i.test(
           `${v.title} ${v.description}`
         )
       )
@@ -2456,22 +2465,21 @@ export default function App() {
           )
       )
     );
-    const bhojpuriItems =
-      bhojpuriMoviePool.length > 0
-        ? bhojpuriMoviePool
-        : publishedVideos.filter((v) => v.category === 'Bhojpuri Songs');
+    const bhojpuriItems = bhojpuriMoviePool;
 
     const sciFiItems = mergeUniqueItems(
-      publishedVideos.filter((v) => v.category === 'Sci-Fi'),
-      ottShelves.hollywoodSciFi ?? []
+      ottShelves.hollywoodSciFi ?? [],
+      publishedVideos.filter((v) => !v.id.startsWith('yt-') && v.category === 'Sci-Fi')
     );
     const crimeThrillerItems = mergeUniqueItems(
       ottShelves.crimeThriller ?? [],
-      publishedVideos.filter((v) => /thriller|crime|mystery|horror|squad|asur|black/i.test(v.title))
+      publishedVideos.filter(
+        (v) => !v.id.startsWith('yt-') && /thriller|crime|mystery|horror|squad|dexter|signal/i.test(v.title)
+      )
     );
     const animeItems = mergeUniqueItems(
-      publishedVideos.filter((v) => v.category === 'Animation'),
-      ottShelves.animeFamily ?? []
+      ottShelves.animeFamily ?? [],
+      publishedVideos.filter((v) => !v.id.startsWith('yt-') && v.category === 'Animation')
     );
     const classicDubItems = mergeUniqueItems(
       publishedVideos.filter(
@@ -2493,10 +2501,24 @@ export default function App() {
     );
 
     return [
+      ...(hdCinemaItems.length > 0
+        ? [
+            {
+              title: 'HDPlay4u · All Movies & Series',
+              variant: 'poster' as const,
+              items: hdCinemaItems,
+              onViewAll: () => {
+                setMovieCategory('all');
+                jumpToExplorer('movies');
+                void loadHindiMovies('all', '', 1, false);
+              },
+            },
+          ]
+        : []),
       ...(vegaLatestItems.length > 0
         ? [
             {
-              title: 'Latest Releases · Auto-Sync',
+              title: 'VegaMovies · Latest Auto-Sync',
               variant: 'poster' as const,
               items: vegaLatestItems,
               onViewAll: () => {
@@ -2691,20 +2713,6 @@ export default function App() {
             },
           ]
         : []),
-      ...(youtubeAllStreams.length > 0
-        ? [
-            {
-              title: 'All YouTube Explorer',
-              variant: 'default' as const,
-              items: youtubeAllStreams,
-              onViewAll: () => jumpToExplorer('youtube'),
-              onLoadMore: ytAllHasMore
-                ? () => void loadYoutubeAll(ytAllCat, ytAllSearch, ytAllPage + 1, true)
-                : undefined,
-              loadingMore: ytAllLoading,
-            },
-          ]
-        : []),
       {
         title: 'OpenTube Movies & Indie Cinema',
         variant: 'poster' as const,
@@ -2739,15 +2747,8 @@ export default function App() {
     studySearch,
     studyPage,
     studyLoading,
-    youtubeAllStreams,
-    ytAllHasMore,
-    ytAllCat,
-    ytAllSearch,
-    ytAllPage,
-    ytAllLoading,
     ottShelves,
     liveMovies,
-    dmMovies,
     liveSongs,
     peertubeVideos,
     iaMovies,
@@ -4320,7 +4321,7 @@ export default function App() {
                       }`}
                     >
                       <PlaySquare className="h-4 w-4" aria-hidden="true" />
-                      <span>All YouTube</span>
+                      <span>YouTube News &amp; Songs</span>
                     </button>
 
                     <button
@@ -5480,22 +5481,16 @@ export default function App() {
                   </div>
                 )}
 
-                {/* EXPLORER 4C: ALL YOUTUBE HUB (ANY YOUTUBE SEARCH, MOVIES, STUDY, LIVE, BIGG BOSS, SONGS, TECH) */}
+                {/* EXPLORER 4C: YOUTUBE NEWS & SONGS HUB (News & Songs only — Movies come from HDPlay4u & VegaMovies) */}
                 {explorerMode === 'youtube' && (
                   <div className="space-y-4">
                     <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {(
                           [
-                            ['all', 'All YouTube'],
-                            ['live', 'Live Now 24x7'],
-                            ['study', 'Study & Live'],
-                            ['biggboss', 'All Bigg Boss'],
-                            ['movies', 'All Movies'],
+                            ['all', 'All News & Songs'],
                             ['songs', 'Songs & DJ'],
-                            ['cricket', 'Cricket'],
-                            ['news', 'News'],
-                            ['tech', 'Tech & AI'],
+                            ['news', 'Live News 24x7'],
                           ] as const
                         ).map(([key, label]) => (
                           <button
@@ -5528,8 +5523,8 @@ export default function App() {
                           type="search"
                           value={ytAllSearch}
                           onChange={(e) => setYtAllSearch(e.target.value)}
-                          placeholder="Search anything on YouTube (Study, Movies, Bigg Boss)..."
-                          aria-label="Search All YouTube"
+                          placeholder="Search YouTube News & Songs (Aaj Tak, Arijit, Pawan Singh)..."
+                          aria-label="Search YouTube News and Songs"
                           className="flex-1 md:w-64 min-h-[38px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
                         />
                         <button
@@ -5542,7 +5537,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => openNativeYoutubeBackup(ytAllSearch.trim())}
-                          title="Open Full YouTube directly inside CinePulse APK as backup"
+                          title="Open YouTube inside CinePulse APK as backup"
                           className="min-h-[38px] rounded-xl border border-zinc-700 bg-zinc-900 px-3 text-xs font-semibold text-zinc-200 hover:bg-zinc-800 whitespace-nowrap"
                         >
                           Full YouTube Backup
@@ -5559,7 +5554,7 @@ export default function App() {
                     {ytAllLoading && youtubeAllStreams.length === 0 ? (
                       <div className="flex items-center justify-center gap-2 py-8 text-xs text-zinc-400">
                         <Loader2 className="h-4 w-4 animate-spin text-rose-500" aria-hidden="true" />
-                        <span>Searching across All YouTube categories...</span>
+                        <span>Loading YouTube News &amp; Songs...</span>
                       </div>
                     ) : (
                       <>
@@ -5601,7 +5596,7 @@ export default function App() {
                                 </>
                               ) : (
                                 <span>
-                                  Load More All YouTube ({youtubeAllStreams.length} loaded · Page{' '}
+                                  Load More News &amp; Songs ({youtubeAllStreams.length} loaded · Page{' '}
                                   {ytAllPage})
                                 </span>
                               )}
