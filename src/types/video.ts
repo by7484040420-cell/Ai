@@ -96,3 +96,24 @@ export interface MetadataSearchResult {
   suggestedServers: EmbedServer[];
   suggestedDownloads: DownloadOption[];
 }
+
+export interface AdConfig {
+  enabled: boolean;
+  bannerEnabled: boolean;
+  bannerTitle: string;
+  bannerText: string;
+  bannerImageUrl?: string;
+  bannerLinkUrl?: string;
+  bannerCtaText: string;
+  preRollEnabled: boolean;
+  preRollTitle: string;
+  preRollMediaUrl?: string;
+  preRollLinkUrl?: string;
+  preRollSkipSec: number;
+  footerAdEnabled: boolean;
+  footerAdText: string;
+  footerAdLinkUrl?: string;
+  customHtmlSnippet?: string;
+  updatedAt: number;
+}
+

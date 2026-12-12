@@ -17,6 +17,7 @@ import {
   Languages,
   LayoutGrid,
   Loader2,
+  Megaphone,
   MessageCircle,
   Monitor,
   Music,
@@ -28,6 +29,7 @@ import {
   Rocket,
   Search,
   Settings,
+  ShieldCheck,
   Star,
   Trash2,
   Trophy,
@@ -37,7 +39,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { AddVideoModal } from './components/AddVideoModal.tsx';
-import { AdminPanel } from './components/AdminPanel.tsx';
+import { AdminPanel, type AdminSection } from './components/AdminPanel.tsx';
 import { CinemaCarouselShelf } from './components/CinemaCarouselShelf.tsx';
 import { FeedManagerModal } from './components/FeedManagerModal.tsx';
 import { LiveDubStudio } from './components/LiveDubStudio.tsx';
@@ -56,7 +58,7 @@ import {
   type ReelUpdateEvent,
   type SystemSyncEvent,
 } from './hooks/useSocialNetwork.ts';
-import type { AppReleaseInfo, VideoCategory, VideoItem } from './types/video.ts';
+import type { AdConfig, AppReleaseInfo, VideoCategory, VideoItem } from './types/video.ts';
 import {
   apiUrl,
   applyAppUpdateReload,
@@ -456,7 +458,22 @@ export default function App() {
   const [otaStatusText, setOtaStatusText] = useState<string | null>(null);
   const [otaErrorText, setOtaErrorText] = useState<string | null>(null);
   const [liveSyncNotice, setLiveSyncNotice] = useState<string | null>(null);
+  const [adConfig, setAdConfig] = useState<AdConfig | null>(null);
+  const [adminReqSection, setAdminReqSection] = useState<{
+    section: AdminSection;
+    nonce: number;
+  } | null>(null);
   const autoOtaAttemptedBuildRef = useRef<number>(0);
+
+  const openAdminPanel = useCallback((section: AdminSection = 'editor') => {
+    setAdminReqSection({ section, nonce: Date.now() });
+    setLibrarySubTab('admin');
+    setActiveTab('library');
+    setActiveVideoId(null);
+    setNotificationsOpen(false);
+    setMoreCategoriesOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
   const [lastReelEvent, setLastReelEvent] = useState<ReelUpdateEvent | null>(null);
   const handleReelEvent = useCallback((evt: ReelUpdateEvent) => {
@@ -494,12 +511,16 @@ export default function App() {
         items?: VideoItem[];
         deletedIds?: string[];
         appRelease?: AppReleaseInfo;
+        adConfig?: AdConfig;
       };
       if (Array.isArray(data.items) || Array.isArray(data.deletedIds)) {
         mergeSharedCatalogItems(data.items ?? [], data.deletedIds);
       }
       if (data.appRelease && typeof data.appRelease.buildNumber === 'number') {
         setLatestRelease(data.appRelease);
+      }
+      if (data.adConfig) {
+        setAdConfig(data.adConfig);
       }
     } catch {
       // Ignore offline/network timeout during background sync
@@ -510,6 +531,7 @@ export default function App() {
     (evt: SystemSyncEvent) => {
       if (evt.type === 'init_sync') {
         if (evt.appRelease) setLatestRelease(evt.appRelease);
+        if (evt.adConfig) setAdConfig(evt.adConfig);
         void syncSharedFromServer();
       } else if (evt.type === 'catalog_upsert') {
         mergeSharedCatalogItems([evt.item]);
@@ -526,6 +548,8 @@ export default function App() {
       } else if (evt.type === 'app_update') {
         setLatestRelease(evt.release);
         setUpdateBannerDismissed(false);
+      } else if (evt.type === 'ads_update') {
+        setAdConfig(evt.adConfig);
       }
     },
     [mergeSharedCatalogItems, syncSharedFromServer]
@@ -2249,8 +2273,16 @@ export default function App() {
   // 9. Bhojpuri Movies & Hits
   // + Sci-Fi, Crime/Thrillers, Anime, Study, World TV, OpenTube, Classic Archive
   const slidingShelves = useMemo(() => {
+    const customTopMovies = publishedVideos.filter(
+      (v) =>
+        v.isCustom &&
+        (v.category === 'Custom' || v.category === 'Hindi Dub' || v.category === 'Sci-Fi')
+    );
     const allMoviePool = mergeUniqueItems(
-      publishedVideos.filter((v) => v.category === 'Hindi Dub' || v.category === 'Sci-Fi'),
+      [
+        ...customTopMovies,
+        ...publishedVideos.filter((v) => v.category === 'Hindi Dub' || v.category === 'Sci-Fi'),
+      ],
       mergeUniqueItems(liveMovies, dmMovies)
     );
     const trendingMoviesItems = allMoviePool.slice(0, 24);
@@ -2781,7 +2813,7 @@ export default function App() {
     <div className="min-h-screen cp-cinema-canvas text-zinc-100 pb-20 md:pb-12">
       {/* Top OTT Header matching VYRO dark layout: Brand | Rounded Search Pill | Party CTA, Bell, Profile */}
       <header className="sticky top-0 z-30 border-b border-white/[0.08] bg-[#060609]/92 backdrop-blur-xl">
-        <div className="mx-auto flex h-14 md:h-16 max-w-7xl items-center justify-between gap-2.5 md:gap-5 px-3 md:px-8">
+        <div className="mx-auto flex h-14 md:h-16 max-w-[1440px] items-center justify-between gap-2.5 md:gap-5 px-3 md:px-8">
           <div className="flex items-center gap-2 min-w-0 shrink-0">
             {canStepBack && (
               <button
@@ -2952,14 +2984,27 @@ export default function App() {
                 <div className="grid grid-cols-2 gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => {
-                      setNotificationsOpen(false);
-                      setAddModalOpen(true);
-                    }}
+                    onClick={() => openAdminPanel('editor')}
                     className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
                   >
-                    <Plus className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
-                    <span>Add Stream</span>
+                    <ShieldCheck className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+                    <span>Admin Upload</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openAdminPanel('ads')}
+                    className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+                  >
+                    <Megaphone className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                    <span>Ads Manager</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDesktopMode((v) => !v)}
+                    className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+                  >
+                    <Monitor className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+                    <span>{desktopMode ? 'Desktop Size' : 'Mobile Size'}</span>
                   </button>
                   <button
                     type="button"
@@ -2981,7 +3026,7 @@ export default function App() {
         {/* Clean Desktop Navigation Sub-Bar */}
         <nav
           aria-label="Desktop navigation"
-          className="hidden md:flex mx-auto max-w-7xl items-center justify-between border-t border-white/[0.05] px-8 h-10 text-xs font-semibold"
+          className="hidden md:flex mx-auto max-w-[1440px] items-center justify-between border-t border-white/[0.05] px-8 h-10 text-xs font-semibold"
         >
           <div className="flex items-center gap-6">
             <button
@@ -3061,26 +3106,52 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('library')}
-              className={`py-1 transition-colors ${
-                activeTab === 'library' ? 'text-rose-400' : 'text-zinc-400 hover:text-white'
+              className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'library' && librarySubTab !== 'admin'
+                  ? 'text-rose-400'
+                  : 'text-zinc-400 hover:text-white'
               }`}
             >
               Library
             </button>
+            <button
+              type="button"
+              onClick={() => openAdminPanel('editor')}
+              className={`inline-flex items-center gap-1.5 py-1 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'library' && librarySubTab === 'admin'
+                  ? 'text-rose-400'
+                  : 'text-zinc-300 hover:text-white'
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+              <span>Admin Panel</span>
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setAddModalOpen(true)}
-            className="inline-flex items-center gap-1.5 text-zinc-300 hover:text-rose-400 transition-colors"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Add Stream</span>
-          </button>
+          <div className="flex items-center gap-4 shrink-0">
+            <button
+              type="button"
+              onClick={() => setDesktopMode((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-zinc-300 hover:text-white transition-colors whitespace-nowrap shrink-0"
+              title="Toggle Desktop / Mobile Size"
+            >
+              <Monitor className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+              <span>{desktopMode ? 'Desktop View' : 'Mobile View'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAddModalOpen(true)}
+              className="inline-flex items-center gap-1.5 text-zinc-300 hover:text-rose-400 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Add Stream</span>
+            </button>
+          </div>
         </nav>
       </header>
 
-      <main className="mx-auto max-w-7xl space-y-6 px-4 pt-4 md:px-8 md:pt-7">
+      <main className="mx-auto max-w-[1440px] space-y-6 px-4 pt-4 md:px-8 md:pt-7">
         {(swUpdateReady ||
           (latestRelease &&
             !updateBannerDismissed &&
@@ -3239,7 +3310,7 @@ export default function App() {
               }`}
             >
               <Settings className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Manage &amp; Feed</span>
+              <span>Admin &amp; Ads</span>
             </button>
           </div>
         )}
@@ -3376,7 +3447,7 @@ export default function App() {
               <h3 className="font-display text-base font-semibold text-white">
                 Instant MP4 Mobile Download Ready
               </h3>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                 {partyCatalog
                   .filter(
                     (v) =>
@@ -3405,6 +3476,8 @@ export default function App() {
           <AdminPanel
             videos={videos}
             currentRelease={latestRelease}
+            adConfig={adConfig}
+            requestedSection={adminReqSection}
             onlineUsersCount={social.users.filter((u) => u.online).length}
             onSaveVideo={handleSaveAdminVideo}
             onDeleteVideo={handleRemoveVideo}
@@ -3416,6 +3489,7 @@ export default function App() {
               setSeenAppBuild(rel.buildNumber);
               setSeenBuildNumber(rel.buildNumber);
             }}
+            onAdConfigUpdated={setAdConfig}
           />
         ) : (
           <>
@@ -3425,6 +3499,7 @@ export default function App() {
                 video={activeVideo}
                 isSaved={watchlistIds.includes(activeVideo.id)}
                 dataSaver={effectiveDataSaver}
+                adConfig={adConfig}
                 relatedCatalog={partyCatalog}
                 watchlistIds={watchlistIds}
                 initialSeekSec={activeSeekSec}
@@ -3577,6 +3652,56 @@ export default function App() {
               </section>
             )}
 
+            {/* Admin-Controlled Banner Ad Slot (Hidden completely when Master Ads is OFF) */}
+            {!activeVideo && activeTab === 'browse' && adConfig?.enabled && adConfig.bannerEnabled && (
+              <aside
+                aria-label="Sponsored Banner"
+                className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-zinc-800 bg-zinc-900/75 px-4 py-3.5"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  {adConfig.bannerImageUrl && (
+                    <img
+                      src={adConfig.bannerImageUrl}
+                      alt={adConfig.bannerTitle}
+                      referrerPolicy="no-referrer"
+                      className="h-14 w-24 rounded-xl object-cover shrink-0 border border-zinc-800"
+                    />
+                  )}
+                  <div className="min-w-0 space-y-0.5">
+                    <span className="text-[11px] font-semibold text-amber-400">Sponsored</span>
+                    <p className="text-sm font-semibold text-white truncate">{adConfig.bannerTitle}</p>
+                    {adConfig.bannerText && (
+                      <p className="text-xs text-zinc-400 line-clamp-2">{adConfig.bannerText}</p>
+                    )}
+                  </div>
+                </div>
+                {adConfig.bannerLinkUrl && (
+                  <a
+                    href={adConfig.bannerLinkUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[38px] items-center justify-center rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-500 whitespace-nowrap shrink-0"
+                  >
+                    {adConfig.bannerCtaText || 'Visit Now'}
+                  </a>
+                )}
+              </aside>
+            )}
+
+            {!activeVideo &&
+              activeTab === 'browse' &&
+              adConfig?.enabled &&
+              Boolean(adConfig.customHtmlSnippet?.trim()) && (
+                <div className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950">
+                  <iframe
+                    title="Sponsored Ad Unit"
+                    sandbox="allow-scripts allow-popups"
+                    srcDoc={`<!doctype html><html><body style="margin:0;background:transparent;display:flex;align-items:center;justify-content:center;color:#e4e4e7;font-family:sans-serif;">${adConfig.customHtmlSnippet}</body></html>`}
+                    className="h-24 w-full border-0"
+                  />
+                </div>
+              )}
+
             {/* Glowing Category Tile Strip (Movies, Web Series, Songs, Shows, Cricket, News, More) */}
             <section aria-label="Categories" className="space-y-3">
               {activeTab === 'browse' && (
@@ -3720,7 +3845,25 @@ export default function App() {
                           }`}
                         >
                           <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>{desktopMode ? 'Laptop View' : 'Mobile View'}</span>
+                          <span>{desktopMode ? 'Desktop View' : 'Mobile View'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => openAdminPanel('editor')}
+                          className="cp-btn-glass inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-zinc-200"
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+                          <span>Admin Panel</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => openAdminPanel('ads')}
+                          className="cp-btn-glass inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-zinc-200"
+                        >
+                          <Megaphone className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                          <span>Ads Manager</span>
                         </button>
 
                         <button
@@ -3893,7 +4036,7 @@ export default function App() {
             ) : filteredVideos.length > 0 ? (
               <section
                 aria-label="Stream catalog grid"
-                className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4"
+                className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4"
               >
                 {filteredVideos.map((video) => (
                   <VideoCard
@@ -4397,7 +4540,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {cricketStreams.map((item) => (
                             <VideoCard
                               key={`cric-${item.id}`}
@@ -4520,7 +4663,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {newsStreams.map((item) => (
                             <VideoCard
                               key={`news-${item.id}`}
@@ -4643,7 +4786,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {tvShowStreams.map((tvItem) => (
                             <VideoCard
                               key={`tv-live-${tvItem.id}`}
@@ -4766,7 +4909,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {worldTvStreams.map((wtv) => (
                             <VideoCard
                               key={`wtv-${wtv.id}`}
@@ -4892,7 +5035,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {liveMovies.map((item) => (
                             <VideoCard
                               key={`mov-live-${item.id}`}
@@ -5020,7 +5163,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {liveSongs.map((songItem) => (
                             <VideoCard
                               key={`song-live-${songItem.id}`}
@@ -5141,7 +5284,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {studyStreams.map((studyItem) => (
                             <VideoCard
                               key={`study-live-${studyItem.id}`}
@@ -5274,7 +5417,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {youtubeAllStreams.map((ytItem) => (
                             <VideoCard
                               key={`yt-all-${ytItem.id}`}
@@ -5396,7 +5539,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {dmMovies.map((dmItem) => (
                             <VideoCard
                               key={`dm-live-${dmItem.id}`}
@@ -5516,7 +5659,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {peertubeVideos.map((ptItem) => (
                             <VideoCard
                               key={`pt-live-${ptItem.id}`}
@@ -5644,7 +5787,7 @@ export default function App() {
                       </div>
                     ) : (
                       <>
-                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 sm:gap-4">
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-4">
                           {iaMovies.map((iaItem) => (
                             <VideoCard
                               key={`ia-live-${iaItem.id}`}
@@ -5699,15 +5842,43 @@ export default function App() {
 
       {/* Quiet Footer */}
       {activeTab !== 'reels' && (
-        <footer className="mx-auto mt-12 max-w-7xl border-t border-zinc-900 px-4 py-6 text-xs text-zinc-500 md:px-8 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <p>CinePulse — Live Cricket, 24x7 News, Cinema, Songs &amp; Group Watch Party.</p>
-          <button
-            type="button"
-            onClick={() => setFeedModalOpen(true)}
-            className="text-left text-zinc-400 hover:text-zinc-200 underline underline-offset-4 whitespace-nowrap shrink-0"
-          >
-            Manage Portable JSON Feed
-          </button>
+        <footer className="mx-auto mt-12 max-w-[1440px] border-t border-zinc-900 px-4 py-6 text-xs text-zinc-500 md:px-8 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-3">
+            <p>CinePulse — Live Cricket, 24x7 News, Cinema, Songs &amp; Group Watch Party.</p>
+            {adConfig?.enabled && adConfig.footerAdEnabled && (
+              <span className="inline-flex items-center gap-1.5 text-amber-300">
+                <span>·</span>
+                {adConfig.footerAdLinkUrl ? (
+                  <a
+                    href={adConfig.footerAdLinkUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline underline-offset-4 hover:text-white"
+                  >
+                    {adConfig.footerAdText}
+                  </a>
+                ) : (
+                  <span>{adConfig.footerAdText}</span>
+                )}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-4">
+            <button
+              type="button"
+              onClick={() => openAdminPanel('editor')}
+              className="text-left text-zinc-400 hover:text-white underline underline-offset-4 whitespace-nowrap shrink-0"
+            >
+              Admin Panel &amp; Ads
+            </button>
+            <button
+              type="button"
+              onClick={() => setFeedModalOpen(true)}
+              className="text-left text-zinc-400 hover:text-zinc-200 underline underline-offset-4 whitespace-nowrap shrink-0"
+            >
+              Manage Portable JSON Feed
+            </button>
+          </div>
         </footer>
       )}
 

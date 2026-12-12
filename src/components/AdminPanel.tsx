@@ -1,20 +1,24 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   CheckCircle2,
+  CloudUpload,
   Database,
   Download,
   Edit3,
   Eye,
   EyeOff,
   Loader2,
+  Megaphone,
   Plus,
   Rocket,
   Search,
   Server,
   Star,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import type {
+  AdConfig,
   AppReleaseInfo,
   DownloadOption,
   EmbedServer,
@@ -28,12 +32,18 @@ import {
   apiUrl,
   getBackendOrigin,
   getSavedBackendOrigin,
+  getSavedCloudinaryConfig,
   setSavedBackendOrigin,
+  setSavedCloudinaryConfig,
 } from '../utils/appRuntime.ts';
+
+export type AdminSection = 'editor' | 'importer' | 'catalog' | 'ads' | 'updates';
 
 interface AdminPanelProps {
   videos: VideoItem[];
   currentRelease?: AppReleaseInfo | null;
+  adConfig?: AdConfig | null;
+  requestedSection?: { section: AdminSection; nonce: number } | null;
   onlineUsersCount?: number;
   onSaveVideo: (video: VideoItem, isEdit: boolean, publishLive?: boolean) => void;
   onDeleteVideo: (id: string) => void;
@@ -41,9 +51,8 @@ interface AdminPanelProps {
   onToggleFeatured: (id: string) => void;
   onOpenFeedManager: () => void;
   onReleasePublished?: (release: AppReleaseInfo) => void;
+  onAdConfigUpdated?: (adConfig: AdConfig) => void;
 }
-
-type AdminSection = 'importer' | 'editor' | 'catalog' | 'updates';
 
 const CATEGORIES: VideoCategory[] = [
   'Live Cricket',
@@ -85,9 +94,25 @@ function createEmptyDraft(): VideoItem {
   };
 }
 
+const DEFAULT_AD_CONFIG: AdConfig = {
+  enabled: false,
+  bannerEnabled: false,
+  bannerTitle: 'Sponsored Partner',
+  bannerText: 'Featured promotion — managed from Admin Panel.',
+  bannerCtaText: 'Visit Now',
+  preRollEnabled: false,
+  preRollTitle: 'Sponsored Pre-Roll',
+  preRollSkipSec: 5,
+  footerAdEnabled: false,
+  footerAdText: 'Sponsored Partner Link',
+  updatedAt: 0,
+};
+
 export function AdminPanel({
   videos,
   currentRelease,
+  adConfig,
+  requestedSection,
   onlineUsersCount = 0,
   onSaveVideo,
   onDeleteVideo,
@@ -95,8 +120,22 @@ export function AdminPanel({
   onToggleFeatured,
   onOpenFeedManager,
   onReleasePublished,
+  onAdConfigUpdated,
 }: AdminPanelProps) {
-  const [section, setSection] = useState<AdminSection>('importer');
+  const [section, setSection] = useState<AdminSection>(() => requestedSection?.section ?? 'editor');
+
+  useEffect(() => {
+    if (requestedSection?.section) {
+      setSection(requestedSection.section);
+    }
+  }, [requestedSection]);
+
+  // Direct Cloud Video Upload state inside Admin Panel
+  const [cloudHost, setCloudHost] = useState<'filebin' | 'cloudinary'>('filebin');
+  const [cldCloudName, setCldCloudName] = useState(() => getSavedCloudinaryConfig().cloudName);
+  const [cldPreset, setCldPreset] = useState(() => getSavedCloudinaryConfig().uploadPreset);
+  const [uploadPct, setUploadPct] = useState<number | null>(null);
+  const [uploadedHostLabel, setUploadedHostLabel] = useState<string | null>(null);
 
   // Metadata Importer state
   const [lookupQuery, setLookupQuery] = useState('');
@@ -128,7 +167,7 @@ export function AdminPanel({
   // Editor state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<VideoItem>(createEmptyDraft);
-  const [newServerLabel, setNewServerLabel] = useState('Server 1 · Embed');
+  const [newServerLabel, setNewServerLabel] = useState('Server 1 · HD Stream');
   const [newServerQuality, setNewServerQuality] = useState('1080p');
   const [newServerInput, setNewServerInput] = useState('');
   const [newDlLabel, setNewDlLabel] = useState('HD Open Release');
@@ -139,6 +178,34 @@ export function AdminPanel({
   const [editorMessage, setEditorMessage] = useState<string | null>(null);
   const [editorError, setEditorError] = useState<string | null>(null);
   const [syncLiveOnSave, setSyncLiveOnSave] = useState(true);
+
+  // Ads Manager state
+  const [adDraft, setAdDraft] = useState<AdConfig>(() => adConfig ?? DEFAULT_AD_CONFIG);
+  const [adSaving, setAdSaving] = useState(false);
+  const [adFeedback, setAdFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (adConfig) {
+      setAdDraft(adConfig);
+    }
+  }, [adConfig]);
+
+  useEffect(() => {
+    let active = true;
+    fetch(apiUrl('/api/ads/config'), { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { adConfig?: AdConfig } | null) => {
+        if (active && data?.adConfig) {
+          setAdDraft(data.adConfig);
+        }
+      })
+      .catch(() => {
+        // Keep current state cleanly
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // App Update Broadcast state
   const [relVersion, setRelVersion] = useState(
@@ -283,17 +350,229 @@ export function AdminPanel({
     setNewDlUrl('');
   };
 
+  const handleAdminMovieFileSelected = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setEditorError(null);
+    setEditorMessage(null);
+    setUploadedHostLabel(null);
+
+    const applyUploadedStream = (
+      streamUrl: string,
+      hostLabel: string,
+      posterOverride?: string,
+      durationLabel?: string
+    ) => {
+      const cleanName =
+        file.name.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[-_]+/g, ' ').trim() ||
+        'Uploaded Movie';
+      const newSrv: EmbedServer = {
+        id: `srv-up-${Date.now().toString(36)}`,
+        label: 'Direct Cloud MP4 · HD',
+        embedUrl: streamUrl,
+        sourceUrl: streamUrl,
+        sourceHost: 'cloud-cdn',
+        kind: 'video',
+        quality: '1080p',
+      };
+      const newDl: DownloadOption = {
+        id: `dl-up-${Date.now().toString(36)}`,
+        label: 'Direct Cloud MP4',
+        quality: '1080p',
+        format: file.name.toLowerCase().endsWith('.webm') ? 'WEBM' : 'MP4',
+        url: streamUrl,
+        license: 'Admin Upload',
+      };
+      setDraft((prev) => ({
+        ...prev,
+        title: prev.title.trim() ? prev.title : cleanName,
+        duration:
+          durationLabel && (prev.duration === '12m' || prev.duration === 'HD' || !prev.duration.trim())
+            ? durationLabel
+            : prev.duration,
+        posterUrl: prev.posterUrl?.trim() ? prev.posterUrl : posterOverride,
+        category: prev.category === 'Custom' ? 'Hindi Dub' : prev.category,
+        servers: [newSrv, ...prev.servers.filter((s) => s.embedUrl !== streamUrl)],
+        downloads: [newDl, ...prev.downloads.filter((d) => d.url !== streamUrl)],
+      }));
+      setUploadedHostLabel(hostLabel);
+      setEditorMessage(
+        `Video uploaded to ${hostLabel}! Review title/category below and click "Publish Live" to share with all users.`
+      );
+    };
+
+    if (cloudHost === 'cloudinary') {
+      const cn = cldCloudName.trim();
+      const preset = cldPreset.trim();
+      if (!cn || !preset) {
+        setEditorError('Enter your Cloudinary Cloud Name & Unsigned Upload Preset first.');
+        return;
+      }
+      if (file.size > 100 * 1024 * 1024) {
+        setEditorError('Cloudinary free video tier supports up to 100 MB. Switch to Built-in Free Cloud S3 for up to 200 MB.');
+        return;
+      }
+      setSavedCloudinaryConfig({ cloudName: cn, uploadPreset: preset });
+      setUploadPct(1);
+      const form = new FormData();
+      form.append('file', file);
+      form.append('upload_preset', preset);
+
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `https://api.cloudinary.com/v1_1/${encodeURIComponent(cn)}/video/upload`);
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          setUploadPct(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      };
+      xhr.onload = () => {
+        setUploadPct(null);
+        try {
+          const data = JSON.parse(xhr.responseText) as {
+            secure_url?: string;
+            duration?: number;
+            error?: { message?: string };
+          };
+          if (xhr.status >= 200 && xhr.status < 300 && data.secure_url) {
+            const thumbUrl = data.secure_url.replace(/\.(mp4|webm|mov|mkv)(\?.*)?$/i, '.jpg');
+            let durLabel: string | undefined;
+            if (typeof data.duration === 'number' && data.duration > 0) {
+              const mins = Math.floor(data.duration / 60);
+              const secs = Math.floor(data.duration % 60);
+              durLabel = `${mins}:${String(secs).padStart(2, '0')}`;
+            }
+            applyUploadedStream(
+              data.secure_url,
+              'Cloudinary Free CDN',
+              /^https:\/\//i.test(thumbUrl) ? thumbUrl : undefined,
+              durLabel
+            );
+          } else {
+            setEditorError(data.error?.message || 'Cloudinary upload rejected.');
+          }
+        } catch {
+          setEditorError('Unexpected response from Cloudinary.');
+        }
+      };
+      xhr.onerror = () => {
+        setUploadPct(null);
+        setEditorError('Network error uploading to Cloudinary.');
+      };
+      xhr.send(form);
+      return;
+    }
+
+    if (file.size > 200 * 1024 * 1024) {
+      setEditorError('Maximum free cloud upload size is 200 MB per movie file.');
+      return;
+    }
+
+    setUploadPct(1);
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', apiUrl(`/api/videos/external-upload?filename=${encodeURIComponent(file.name)}`));
+    xhr.setRequestHeader('Content-Type', file.type || 'video/mp4');
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        setUploadPct(Math.min(98, Math.round((ev.loaded / ev.total) * 100)));
+      }
+    };
+    xhr.onload = () => {
+      setUploadPct(null);
+      try {
+        const res = JSON.parse(xhr.responseText) as {
+          ok?: boolean;
+          hostName?: string;
+          streamUrl?: string;
+          error?: string;
+        };
+        if (xhr.status >= 200 && xhr.status < 300 && res.streamUrl) {
+          applyUploadedStream(res.streamUrl, res.hostName || 'External Cloud S3 CDN');
+        } else {
+          setEditorError(res.error || 'Could not upload movie to cloud server.');
+        }
+      } catch {
+        setEditorError('Unexpected response from cloud uploader.');
+      }
+    };
+    xhr.onerror = () => {
+      setUploadPct(null);
+      setEditorError('Network error while uploading movie.');
+    };
+    xhr.send(file);
+  };
+
+  const handleSaveAdsConfig = async (e: FormEvent) => {
+    e.preventDefault();
+    setAdSaving(true);
+    setAdFeedback(null);
+    try {
+      const res = await fetch(apiUrl('/api/ads/config'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ adConfig: adDraft }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        adConfig?: AdConfig;
+        onlineUsersNotified?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.adConfig) {
+        throw new Error(data.error || 'Could not save Ads settings.');
+      }
+      setAdDraft(data.adConfig);
+      onAdConfigUpdated?.(data.adConfig);
+      setAdFeedback({
+        ok: true,
+        text: data.adConfig.enabled
+          ? `Ads are now LIVE across all users (${data.onlineUsersNotified ?? 0} online connected).`
+          : 'Ads are saved and currently OFF — users see a clean ad-free app.',
+      });
+    } catch (err) {
+      setAdFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to update Ads settings.',
+      });
+    } finally {
+      setAdSaving(false);
+    }
+  };
+
   const handleSaveDraft = (e: FormEvent) => {
     e.preventDefault();
     setEditorError(null);
     setEditorMessage(null);
 
+    let nextServers = [...draft.servers];
+    if (newServerInput.trim()) {
+      const parsedPending = parseEmbedInput(newServerInput);
+      if (!parsedPending.ok) {
+        setEditorError(parsedPending.error);
+        return;
+      }
+      nextServers = [
+        ...nextServers,
+        {
+          id: `srv-${Date.now().toString(36)}`,
+          label: newServerLabel.trim() || `Server ${nextServers.length + 1}`,
+          embedUrl: parsedPending.embedUrl,
+          sourceUrl: parsedPending.sourceUrl,
+          sourceHost: parsedPending.sourceHost,
+          kind: parsedPending.kind,
+          quality: newServerQuality.trim() || 'HD',
+        },
+      ];
+      setNewServerInput('');
+    }
+
     if (!draft.title.trim()) {
-      setEditorError('Title is required.');
+      setEditorError('Movie / Show Title is required.');
       return;
     }
-    if (draft.servers.length === 0) {
-      setEditorError('Add at least one iframe or video embed server before saving.');
+    if (nextServers.length === 0) {
+      setEditorError('Upload a movie file OR paste a video/iframe link before publishing.');
       return;
     }
 
@@ -306,6 +585,7 @@ export function AdminPanel({
     onSaveVideo(
       {
         ...draft,
+        servers: nextServers,
         title: draft.title.trim(),
         year: draft.year.trim() || '2026',
         posterUrl: cleanPoster || undefined,
@@ -317,9 +597,10 @@ export function AdminPanel({
     setEditorMessage(
       editingId
         ? `Updated catalog entry${syncLiveOnSave ? ' and synced live to all users.' : '.'}`
-        : `Published new catalog entry${syncLiveOnSave ? ' live to all users.' : '.'}`
+        : `Published "${draft.title.trim()}"${syncLiveOnSave ? ' live to all users.' : '.'}`
     );
     setEditingId(null);
+    setUploadedHostLabel(null);
     setDraft(createEmptyDraft());
     setSection('catalog');
   };
@@ -488,7 +769,7 @@ export function AdminPanel({
       </div>
 
       {/* KPI Summary Strip */}
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
         <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-4">
           <p className="text-xs text-zinc-400">Total Titles</p>
           <p className="mt-1 font-mono-tabular text-2xl font-bold text-white">{videos.length}</p>
@@ -507,6 +788,16 @@ export function AdminPanel({
           <p className="text-xs text-zinc-400">Download Mirrors</p>
           <p className="mt-1 font-mono-tabular text-2xl font-bold text-white">{totalDownloads}</p>
         </div>
+        <div className="col-span-2 sm:col-span-1 rounded-xl border border-zinc-800 bg-zinc-900/70 p-4">
+          <p className="text-xs text-zinc-400">Ads Status</p>
+          <p
+            className={`mt-1 font-mono-tabular text-2xl font-bold ${
+              adDraft.enabled ? 'text-amber-400' : 'text-zinc-400'
+            }`}
+          >
+            {adDraft.enabled ? 'ON' : 'OFF'}
+          </p>
+        </div>
       </div>
 
       {/* Section Tabs */}
@@ -518,26 +809,25 @@ export function AdminPanel({
         <button
           type="button"
           role="tab"
+          aria-selected={section === 'editor'}
+          onClick={() => setSection('editor')}
+          className={`inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+            section === 'editor' ? 'bg-rose-600 text-white' : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>1. {editingId ? 'Edit Movie' : 'Upload / Add Movie'}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={section === 'importer'}
           onClick={() => setSection('importer')}
           className={`min-h-[38px] px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
             section === 'importer' ? 'bg-rose-600 text-white' : 'text-zinc-400 hover:text-zinc-200'
           }`}
         >
-          1. IMDb / API Importer
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={section === 'editor'}
-          onClick={() => {
-            setSection('editor');
-          }}
-          className={`min-h-[38px] px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-            section === 'editor' ? 'bg-rose-600 text-white' : 'text-zinc-400 hover:text-zinc-200'
-          }`}
-        >
-          2. {editingId ? 'Edit Title' : 'Add / Edit Title'}
+          2. IMDb / API Importer
         </button>
         <button
           type="button"
@@ -553,6 +843,18 @@ export function AdminPanel({
         <button
           type="button"
           role="tab"
+          aria-selected={section === 'ads'}
+          onClick={() => setSection('ads')}
+          className={`inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+            section === 'ads' ? 'bg-rose-600 text-white' : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <Megaphone className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>4. Ads Manager ({adDraft.enabled ? 'ON' : 'OFF'})</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={section === 'updates'}
           onClick={() => setSection('updates')}
           className={`inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
@@ -560,7 +862,7 @@ export function AdminPanel({
           }`}
         >
           <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>4. Push Live App Update</span>
+          <span>5. Push App Update</span>
         </button>
       </div>
 
@@ -664,7 +966,7 @@ export function AdminPanel({
         </section>
       )}
 
-      {/* TAB 2: Add / Edit Title Form */}
+      {/* TAB 1: Upload / Add / Edit Movie Form */}
       {section === 'editor' && (
         <form
           onSubmit={handleSaveDraft}
@@ -672,7 +974,7 @@ export function AdminPanel({
         >
           <div className="flex items-center justify-between gap-3 border-b border-zinc-800 pb-4">
             <h2 className="text-base font-semibold text-white">
-              {editingId ? `Editing: ${draft.title}` : 'Create New Title Entry'}
+              {editingId ? `Editing: ${draft.title}` : 'Upload Movie File or Add Stream Link'}
             </h2>
             {editingId && (
               <button
@@ -685,6 +987,100 @@ export function AdminPanel({
               >
                 Reset to New Entry
               </button>
+            )}
+          </div>
+
+          {/* Direct Movie / Video Cloud Uploader */}
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-4 space-y-3">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-0.5">
+                <p className="text-xs font-semibold text-white flex items-center gap-2">
+                  <CloudUpload className="h-4 w-4 text-rose-400" aria-hidden="true" />
+                  <span>Direct Movie Upload (MP4 / WebM / MOV)</span>
+                </p>
+                <p className="text-[11px] text-zinc-400">
+                  Select a movie or video file from your device — uploads to cloud CDN and publishes live to all users.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 p-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setCloudHost('filebin')}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
+                    cloudHost === 'filebin' ? 'bg-rose-600 text-white' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Free Cloud S3 (200 MB)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCloudHost('cloudinary')}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
+                    cloudHost === 'cloudinary' ? 'bg-rose-600 text-white' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Cloudinary CDN
+                </button>
+              </div>
+            </div>
+
+            {cloudHost === 'cloudinary' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  value={cldCloudName}
+                  onChange={(e) => setCldCloudName(e.target.value)}
+                  placeholder="Cloudinary Cloud Name"
+                  className="min-h-[38px] rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={cldPreset}
+                  onChange={(e) => setCldPreset(e.target.value)}
+                  placeholder="Unsigned Upload Preset"
+                  className="min-h-[38px] rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+                />
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3">
+              <label
+                className={`inline-flex min-h-[42px] cursor-pointer items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-600/15 px-4 text-xs font-semibold text-rose-200 hover:bg-rose-600 hover:text-white transition-colors ${
+                  uploadPct !== null ? 'pointer-events-none opacity-60' : ''
+                }`}
+              >
+                {uploadPct !== null ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Upload className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>
+                  {uploadPct !== null
+                    ? `Uploading ${uploadPct}%...`
+                    : 'Choose Movie File to Upload'}
+                </span>
+                <input
+                  type="file"
+                  accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.mkv"
+                  onChange={handleAdminMovieFileSelected}
+                  className="sr-only"
+                />
+              </label>
+
+              {uploadedHostLabel && (
+                <span className="text-xs font-medium text-emerald-400">
+                  Ready on {uploadedHostLabel}
+                </span>
+              )}
+            </div>
+
+            {uploadPct !== null && (
+              <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+                <div
+                  className="h-full bg-rose-500 transition-all duration-200"
+                  style={{ width: `${Math.max(5, uploadPct)}%` }}
+                />
+              </div>
             )}
           </div>
 
@@ -1142,6 +1538,242 @@ export function AdminPanel({
             </table>
           </div>
         </section>
+      )}
+
+      {/* TAB 4: Ads Manager (Disabled by Default Until Admin Turns ON) */}
+      {section === 'ads' && (
+        <form
+          onSubmit={handleSaveAdsConfig}
+          className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 sm:p-6 space-y-6"
+        >
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between border-b border-zinc-800 pb-4">
+            <div className="space-y-1">
+              <h2 className="text-base font-semibold text-white flex items-center gap-2">
+                <Megaphone className="h-4.5 w-4.5 text-amber-400" aria-hidden="true" />
+                <span>Ads &amp; Sponsorship Manager</span>
+              </h2>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Ads are currently{' '}
+                <strong className={adDraft.enabled ? 'text-amber-300' : 'text-zinc-200'}>
+                  {adDraft.enabled ? 'ENABLED' : 'OFF (No ads shown to users)'}
+                </strong>
+                . Turn the master switch ON whenever you are ready to run banner, pre-roll, or footer ads across all users.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={adDraft.enabled}
+              onClick={() => setAdDraft((prev) => ({ ...prev, enabled: !prev.enabled }))}
+              className={`inline-flex min-h-[42px] items-center gap-2 rounded-xl border px-4 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                adDraft.enabled
+                  ? 'border-emerald-500/60 bg-emerald-600 text-white hover:bg-emerald-500'
+                  : 'border-zinc-700 bg-zinc-950 text-zinc-300 hover:bg-zinc-800'
+              }`}
+            >
+              <span>{adDraft.enabled ? 'Master Ads: ON' : 'Master Ads: OFF'}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            {/* Slot 1: Home Banner Ad */}
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-white">1. Home Banner Ad</h3>
+                  <p className="text-[11px] text-zinc-400">Shown below the spotlight hero on Browse Home.</p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={adDraft.bannerEnabled}
+                    onChange={(e) => setAdDraft((prev) => ({ ...prev, bannerEnabled: e.target.checked }))}
+                    className="accent-rose-600 h-4 w-4"
+                  />
+                  <span>Enable Slot</span>
+                </label>
+              </div>
+
+              <div className="space-y-2.5">
+                <input
+                  type="text"
+                  value={adDraft.bannerTitle}
+                  onChange={(e) => setAdDraft((prev) => ({ ...prev, bannerTitle: e.target.value }))}
+                  placeholder="Headline (e.g. Sponsored Offer)"
+                  className="w-full min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={adDraft.bannerText}
+                  onChange={(e) => setAdDraft((prev) => ({ ...prev, bannerText: e.target.value }))}
+                  placeholder="Short description text..."
+                  className="w-full min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    type="url"
+                    value={adDraft.bannerImageUrl ?? ''}
+                    onChange={(e) => setAdDraft((prev) => ({ ...prev, bannerImageUrl: e.target.value }))}
+                    placeholder="Banner Image URL (HTTPS)"
+                    className="min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={adDraft.bannerCtaText}
+                    onChange={(e) => setAdDraft((prev) => ({ ...prev, bannerCtaText: e.target.value }))}
+                    placeholder="Button text (Visit Now)"
+                    className="min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+                  />
+                </div>
+                <input
+                  type="url"
+                  value={adDraft.bannerLinkUrl ?? ''}
+                  onChange={(e) => setAdDraft((prev) => ({ ...prev, bannerLinkUrl: e.target.value }))}
+                  placeholder="Target Link URL (https://...)"
+                  className="w-full min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Slot 2: Pre-Roll Video / Sponsor Ad */}
+            <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-white">2. Player Pre-Roll Ad</h3>
+                  <p className="text-[11px] text-zinc-400">Skippable ad overlay before movie playback.</p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={adDraft.preRollEnabled}
+                    onChange={(e) => setAdDraft((prev) => ({ ...prev, preRollEnabled: e.target.checked }))}
+                    className="accent-rose-600 h-4 w-4"
+                  />
+                  <span>Enable Slot</span>
+                </label>
+              </div>
+
+              <div className="space-y-2.5">
+                <input
+                  type="text"
+                  value={adDraft.preRollTitle}
+                  onChange={(e) => setAdDraft((prev) => ({ ...prev, preRollTitle: e.target.value }))}
+                  placeholder="Sponsor Title"
+                  className="w-full min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+                />
+                <input
+                  type="url"
+                  value={adDraft.preRollMediaUrl ?? ''}
+                  onChange={(e) => setAdDraft((prev) => ({ ...prev, preRollMediaUrl: e.target.value }))}
+                  placeholder="Pre-Roll MP4 Video or Poster Image URL (HTTPS)"
+                  className="w-full min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <input
+                    type="url"
+                    value={adDraft.preRollLinkUrl ?? ''}
+                    onChange={(e) => setAdDraft((prev) => ({ ...prev, preRollLinkUrl: e.target.value }))}
+                    placeholder="Sponsor Link (https://...)"
+                    className="sm:col-span-2 min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+                  />
+                  <div className="flex items-center gap-2">
+                    <label className="text-[11px] text-zinc-400 whitespace-nowrap">Skip (sec)</label>
+                    <input
+                      type="number"
+                      min={2}
+                      max={30}
+                      value={adDraft.preRollSkipSec}
+                      onChange={(e) =>
+                        setAdDraft((prev) => ({
+                          ...prev,
+                          preRollSkipSec: Math.min(30, Math.max(2, Number(e.target.value) || 5)),
+                        }))
+                      }
+                      className="font-mono-tabular w-full min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Slot 3: Footer Sponsor Strip & Optional Custom Network Script */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 border-t border-zinc-800 pt-4">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-white">3. Footer Sponsor Strip</h3>
+                <label className="inline-flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={adDraft.footerAdEnabled}
+                    onChange={(e) => setAdDraft((prev) => ({ ...prev, footerAdEnabled: e.target.checked }))}
+                    className="accent-rose-600 h-4 w-4"
+                  />
+                  <span>Enable Footer Slot</span>
+                </label>
+              </div>
+              <input
+                type="text"
+                value={adDraft.footerAdText}
+                onChange={(e) => setAdDraft((prev) => ({ ...prev, footerAdText: e.target.value }))}
+                placeholder="Footer sponsor text..."
+                className="w-full min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+              />
+              <input
+                type="url"
+                value={adDraft.footerAdLinkUrl ?? ''}
+                onChange={(e) => setAdDraft((prev) => ({ ...prev, footerAdLinkUrl: e.target.value }))}
+                placeholder="Footer link URL (https://...)"
+                className="w-full min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="text-xs font-semibold text-white">
+                4. Custom Ad Network Embed Tag (Optional, Sandboxed Iframe)
+              </h3>
+              <textarea
+                rows={3}
+                value={adDraft.customHtmlSnippet ?? ''}
+                onChange={(e) => setAdDraft((prev) => ({ ...prev, customHtmlSnippet: e.target.value }))}
+                placeholder="Optional AdSense / third-party banner HTML snippet (only runs inside sandboxed iframe when Master Ads is ON)..."
+                className="font-mono-tabular w-full rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800 pt-4">
+            <p className="text-xs text-zinc-400">
+              Changes sync immediately to all web &amp; APK users via WebSocket.
+            </p>
+            <button
+              type="submit"
+              disabled={adSaving}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-rose-600 px-6 py-2 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50 whitespace-nowrap"
+            >
+              {adSaving ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+              )}
+              <span>{adSaving ? 'Saving Ads...' : 'Save & Sync Ads Settings'}</span>
+            </button>
+          </div>
+
+          {adFeedback && (
+            <p
+              role="status"
+              className={`text-xs rounded-xl border px-3.5 py-2.5 ${
+                adFeedback.ok
+                  ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-200'
+                  : 'border-rose-500/40 bg-rose-950/40 text-rose-200'
+              }`}
+            >
+              {adFeedback.text}
+            </p>
+          )}
+        </form>
       )}
 
       {/* TAB 4: Push Live App & Feature Update Broadcast */}

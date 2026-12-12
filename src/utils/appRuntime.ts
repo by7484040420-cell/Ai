@@ -323,7 +323,7 @@ export function writeApiCache<T>(key: string, data: T): void {
   }
 }
 
-const DESKTOP_MODE_STORAGE_KEY = 'openframe_desktop_mode_v2';
+const DESKTOP_MODE_STORAGE_KEY = 'openframe_desktop_mode_v3';
 
 interface OpenFrameNativeBridge {
   setImmersiveMode?: (enabled: boolean) => void;
@@ -568,12 +568,13 @@ export function setNativeImmersiveMode(enabled: boolean): void {
 export function getSavedDesktopMode(): boolean {
   try {
     const saved = localStorage.getItem(DESKTOP_MODE_STORAGE_KEY);
+    if (saved === '0' || saved === 'false') return false;
     if (saved === '1' || saved === 'true') return true;
   } catch {
     // Ignore storage read failure
   }
-  // Responsive mobile-first viewport by default so buttons/touch targets work fast on phones
-  return false;
+  // Desktop widescreen layout by default
+  return true;
 }
 
 export function setSavedDesktopMode(enabled: boolean): void {
@@ -593,7 +594,7 @@ export function applyViewportMode(options: { desktopMode: boolean; isFullDisplay
     // Keep viewport width consistent during Full Display to prevent synchronous mobile reflow/hangs
     const nextContent =
       desktopMode && !isFullDisplay
-        ? 'width=1080, viewport-fit=cover'
+        ? 'width=1280, viewport-fit=cover'
         : 'width=device-width, initial-scale=1.0, viewport-fit=cover';
     if (meta.content !== nextContent) {
       meta.content = nextContent;

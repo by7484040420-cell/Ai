@@ -5666,11 +5666,32 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     updatedAt: number;
   }
 
+  interface SharedAdConfig {
+    enabled: boolean;
+    bannerEnabled: boolean;
+    bannerTitle: string;
+    bannerText: string;
+    bannerImageUrl?: string;
+    bannerLinkUrl?: string;
+    bannerCtaText: string;
+    preRollEnabled: boolean;
+    preRollTitle: string;
+    preRollMediaUrl?: string;
+    preRollLinkUrl?: string;
+    preRollSkipSec: number;
+    footerAdEnabled: boolean;
+    footerAdText: string;
+    footerAdLinkUrl?: string;
+    customHtmlSnippet?: string;
+    updatedAt: number;
+  }
+
   interface SharedPersistedState {
     catalogRevision: number;
     sharedCatalog: SharedVideoRecord[];
     deletedSharedIds: string[];
     appRelease: SharedAppRelease;
+    adConfig: SharedAdConfig;
   }
 
   const ALLOWED_SHARED_CATEGORIES = new Set([
@@ -5678,6 +5699,7 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     'Cricket News',
     'Live News',
     'TV Shows',
+    'Study & Live',
     'Hindi Dub',
     'Hindi Songs',
     'Bhojpuri Songs',
@@ -5716,6 +5738,79 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     updatedAt: Date.now(),
   };
 
+  const DEFAULT_AD_CONFIG: SharedAdConfig = {
+    enabled: false,
+    bannerEnabled: false,
+    bannerTitle: 'Sponsored Partner',
+    bannerText: 'Featured promotion — managed from Admin Panel.',
+    bannerCtaText: 'Visit Now',
+    preRollEnabled: false,
+    preRollTitle: 'Sponsored Pre-Roll',
+    preRollSkipSec: 5,
+    footerAdEnabled: false,
+    footerAdText: 'Sponsored Partner Link',
+    updatedAt: Date.now(),
+  };
+
+  function sanitizeAdConfigSync(raw: unknown): SharedAdConfig {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ...DEFAULT_AD_CONFIG };
+    }
+    const obj = raw as Record<string, unknown>;
+    const pickHttps = (val: unknown): string | undefined => {
+      if (typeof val !== 'string') return undefined;
+      const clean = val.trim();
+      if (!clean) return undefined;
+      if (/^https:\/\//i.test(clean)) return clean.slice(0, 600);
+      return undefined;
+    };
+    const pickMedia = (val: unknown): string | undefined => {
+      if (typeof val !== 'string') return undefined;
+      const clean = val.trim();
+      if (!clean) return undefined;
+      if (isSafeInternalMediaPath(clean) || /^https:\/\//i.test(clean)) {
+        return clean.slice(0, 600);
+      }
+      return undefined;
+    };
+    const skipRaw = Number(obj.preRollSkipSec);
+    return {
+      enabled: Boolean(obj.enabled),
+      bannerEnabled: Boolean(obj.bannerEnabled),
+      bannerTitle:
+        typeof obj.bannerTitle === 'string' && obj.bannerTitle.trim()
+          ? obj.bannerTitle.trim().slice(0, 90)
+          : DEFAULT_AD_CONFIG.bannerTitle,
+      bannerText:
+        typeof obj.bannerText === 'string' ? obj.bannerText.trim().slice(0, 220) : DEFAULT_AD_CONFIG.bannerText,
+      bannerImageUrl: pickHttps(obj.bannerImageUrl),
+      bannerLinkUrl: pickHttps(obj.bannerLinkUrl),
+      bannerCtaText:
+        typeof obj.bannerCtaText === 'string' && obj.bannerCtaText.trim()
+          ? obj.bannerCtaText.trim().slice(0, 32)
+          : DEFAULT_AD_CONFIG.bannerCtaText,
+      preRollEnabled: Boolean(obj.preRollEnabled),
+      preRollTitle:
+        typeof obj.preRollTitle === 'string' && obj.preRollTitle.trim()
+          ? obj.preRollTitle.trim().slice(0, 90)
+          : DEFAULT_AD_CONFIG.preRollTitle,
+      preRollMediaUrl: pickMedia(obj.preRollMediaUrl),
+      preRollLinkUrl: pickHttps(obj.preRollLinkUrl),
+      preRollSkipSec: Number.isFinite(skipRaw) ? Math.min(30, Math.max(2, Math.round(skipRaw))) : 5,
+      footerAdEnabled: Boolean(obj.footerAdEnabled),
+      footerAdText:
+        typeof obj.footerAdText === 'string' && obj.footerAdText.trim()
+          ? obj.footerAdText.trim().slice(0, 140)
+          : DEFAULT_AD_CONFIG.footerAdText,
+      footerAdLinkUrl: pickHttps(obj.footerAdLinkUrl),
+      customHtmlSnippet:
+        typeof obj.customHtmlSnippet === 'string' && obj.customHtmlSnippet.trim()
+          ? obj.customHtmlSnippet.trim().slice(0, 4000)
+          : undefined,
+      updatedAt: Number(obj.updatedAt) || Date.now(),
+    };
+  }
+
   function loadSharedState(): SharedPersistedState {
     try {
       if (fs.existsSync(SHARED_STATE_PATH)) {
@@ -5726,6 +5821,7 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
           deletedSharedIds: Array.isArray(raw.deletedSharedIds)
             ? raw.deletedSharedIds.filter((x): x is string => typeof x === 'string').slice(-200)
             : [],
+          adConfig: sanitizeAdConfigSync(raw.adConfig),
           appRelease:
             raw.appRelease &&
             typeof raw.appRelease.version === 'string' &&
@@ -5810,6 +5906,7 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
       sharedCatalog: [],
       deletedSharedIds: [],
       appRelease: DEFAULT_APP_RELEASE,
+      adConfig: { ...DEFAULT_AD_CONFIG },
     };
   }
 
@@ -6069,6 +6166,7 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
       deletedIds: sharedState.deletedSharedIds,
       catalogRevision: sharedState.catalogRevision,
       appRelease: sharedState.appRelease,
+      adConfig: sharedState.adConfig,
     });
   });
 
@@ -6183,6 +6281,56 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     });
 
     res.json({ ok: true, id, catalogRevision: sharedState.catalogRevision });
+  });
+
+  // Get & Update Admin Ads Manager Configuration (OFF by default until admin enables)
+  app.get('/api/ads/config', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ adConfig: sharedState.adConfig });
+  });
+
+  app.post('/api/ads/config', async (req: Request, res: Response) => {
+    try {
+      const incoming = (req.body?.adConfig ?? req.body ?? {}) as Record<string, unknown>;
+      const validateOptionalHttps = async (val: unknown): Promise<string | undefined> => {
+        if (typeof val !== 'string' || !val.trim()) return undefined;
+        const clean = val.trim();
+        const internal = await verifySafeInternalOrProxyPath(clean);
+        if (internal) return internal;
+        const safe = await assertSafeExternalUrl(clean);
+        if (safe.protocol !== 'https:') {
+          throw new Error('Ad URLs must use HTTPS.');
+        }
+        return safe.toString();
+      };
+
+      const bannerImageUrl = await validateOptionalHttps(incoming.bannerImageUrl);
+      const bannerLinkUrl = await validateOptionalHttps(incoming.bannerLinkUrl);
+      const preRollMediaUrl = await validateOptionalHttps(incoming.preRollMediaUrl);
+      const preRollLinkUrl = await validateOptionalHttps(incoming.preRollLinkUrl);
+      const footerAdLinkUrl = await validateOptionalHttps(incoming.footerAdLinkUrl);
+
+      const nextConfig = sanitizeAdConfigSync({
+        ...incoming,
+        bannerImageUrl,
+        bannerLinkUrl,
+        preRollMediaUrl,
+        preRollLinkUrl,
+        footerAdLinkUrl,
+        updatedAt: Date.now(),
+      });
+
+      sharedState.adConfig = nextConfig;
+      saveSharedState();
+      broadcastSocial({ type: 'ads:update', adConfig: nextConfig });
+      res.json({
+        ok: true,
+        adConfig: nextConfig,
+        onlineUsersNotified: socialUsers.size,
+      });
+    } catch (err) {
+      res.status(400).json({ error: getErrorMessage(err) });
+    }
   });
 
   // Get latest App Version & Feature Update info
@@ -7477,6 +7625,7 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
             catalogRevision: sharedState.catalogRevision,
             sharedCatalogCount: sharedState.sharedCatalog.length,
             appRelease: sharedState.appRelease,
+            adConfig: sharedState.adConfig,
           })
         );
 

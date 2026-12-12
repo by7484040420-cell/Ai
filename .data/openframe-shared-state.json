@@ -4,14 +4,30 @@
   "deletedSharedIds": [
     "test-cloud-1"
   ],
+  "adConfig": {
+    "enabled": false,
+    "bannerEnabled": false,
+    "bannerTitle": "Sponsored Partner",
+    "bannerText": "Featured promotion — managed from Admin Panel.",
+    "bannerCtaText": "Visit Now",
+    "preRollEnabled": false,
+    "preRollTitle": "Sponsored Pre-Roll",
+    "preRollSkipSec": 5,
+    "footerAdEnabled": false,
+    "footerAdText": "Sponsored Partner Link",
+    "updatedAt": 1797046984774
+  },
   "appRelease": {
-    "version": "3.2.0",
-    "buildNumber": 31,
-    "title": "CinePulse Cinema UI & Atomic Auto-Update",
-    "notes": "Auto-updating CinePulse bundle with deduplicated movies, Bhojpuri full movies, slower scrolling, and live Watch Party fixes.",
+    "version": "3.2.5",
+    "buildNumber": 36,
+    "title": "New GitHub Update Ready",
+    "notes": "Fresh build synced from by7484040420-cell/Ai (706d7ed). Tap Update to apply immediately.",
+    "otaManifestUrl": "https://raw.githubusercontent.com/by7484040420-cell/Ai/ota-dist/ota-manifest.json",
     "githubRepo": "by7484040420-cell/Ai",
     "githubBranch": "main",
+    "commitSha": "ccd2861",
+    "distHash": "ccd2861d2a726375",
     "forceUpdate": true,
-    "updatedAt": 1796900000000
+    "updatedAt": 1797046948322
   }
 }

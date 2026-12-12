@@ -27,7 +27,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { EmbedServer, VideoItem } from '../types/video.ts';
+import type { AdConfig, EmbedServer, VideoItem } from '../types/video.ts';
 import { CleanCinemaFrame } from './CleanCinemaFrame.tsx';
 import { VideoCard } from './VideoCard.tsx';
 import {
@@ -69,6 +69,7 @@ interface TheaterPlayerProps {
   video: VideoItem;
   isSaved: boolean;
   dataSaver?: boolean;
+  adConfig?: AdConfig | null;
   relatedCatalog?: VideoItem[];
   watchlistIds?: string[];
   initialSeekSec?: number;
@@ -119,6 +120,7 @@ export function TheaterPlayer({
   video,
   isSaved,
   dataSaver = false,
+  adConfig = null,
   relatedCatalog = [],
   watchlistIds = [],
   initialSeekSec,
@@ -171,6 +173,17 @@ export function TheaterPlayer({
   const [isFullDisplay, setIsFullDisplay] = useState(false);
   const [fillCover, setFillCover] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
+
+  // Admin Pre-Roll Ad state (active only when adConfig.enabled && adConfig.preRollEnabled)
+  const shouldShowPreRoll = Boolean(
+    adConfig?.enabled &&
+      adConfig?.preRollEnabled &&
+      (adConfig.preRollMediaUrl || adConfig.preRollTitle)
+  );
+  const [preRollDismissed, setPreRollDismissed] = useState(() => !shouldShowPreRoll);
+  const [preRollLeftSec, setPreRollLeftSec] = useState(() =>
+    Math.max(2, adConfig?.preRollSkipSec ?? 5)
+  );
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const controlsTimerRef = useRef<number | null>(null);
@@ -226,6 +239,8 @@ export function TheaterPlayer({
     setTranslatedCache({});
     setDubError(null);
     setCurrentTimeSec(0);
+    setPreRollDismissed(!shouldShowPreRoll);
+    setPreRollLeftSec(Math.max(2, adConfig?.preRollSkipSec ?? 5));
     stopSpeech();
 
     let revokedUrl: string | null = null;
@@ -239,7 +254,15 @@ export function TheaterPlayer({
     return () => {
       if (revokedUrl) URL.revokeObjectURL(revokedUrl);
     };
-  }, [video.id, video.servers, stopSpeech]);
+  }, [video.id, video.servers, stopSpeech, shouldShowPreRoll, adConfig?.preRollSkipSec]);
+
+  useEffect(() => {
+    if (!shouldShowPreRoll || preRollDismissed || preRollLeftSec <= 0) return;
+    const t = window.setTimeout(() => {
+      setPreRollLeftSec((s) => Math.max(0, s - 1));
+    }, 1000);
+    return () => window.clearTimeout(t);
+  }, [shouldShowPreRoll, preRollDismissed, preRollLeftSec]);
 
   const scheduleHideControls = useCallback(() => {
     if (controlsTimerRef.current !== null) {
@@ -1386,6 +1409,69 @@ export function TheaterPlayer({
               void runStreamResolver(activeServer, true);
             }}
           />
+        )}
+
+        {shouldShowPreRoll && !preRollDismissed && adConfig && (
+          <div
+            role="dialog"
+            aria-label="Sponsored Advertisement"
+            className="absolute inset-0 z-40 flex flex-col justify-between bg-zinc-950/95 p-4 sm:p-6"
+          >
+            {adConfig.preRollMediaUrl &&
+              (/\.(mp4|webm|mov)(\?.*)?$/i.test(adConfig.preRollMediaUrl) ? (
+                <video
+                  src={adConfig.preRollMediaUrl}
+                  autoPlay
+                  muted
+                  playsInline
+                  loop
+                  className="absolute inset-0 h-full w-full object-cover opacity-80"
+                />
+              ) : (
+                <img
+                  src={adConfig.preRollMediaUrl}
+                  alt={adConfig.preRollTitle}
+                  referrerPolicy="no-referrer"
+                  className="absolute inset-0 h-full w-full object-cover opacity-80"
+                />
+              ))}
+            <div className="absolute inset-0 bg-gradient-to-t from-black via-black/45 to-black/35" />
+
+            <div className="relative z-10 flex items-center justify-between gap-2">
+              <span className="rounded-md bg-amber-500/90 px-2 py-0.5 text-[11px] font-bold text-zinc-950">
+                Sponsored Ad
+              </span>
+              {preRollLeftSec > 0 ? (
+                <span className="font-mono-tabular rounded-lg border border-white/20 bg-black/75 px-3 py-1.5 text-xs font-semibold text-zinc-200">
+                  Skip Ad in {preRollLeftSec}s
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setPreRollDismissed(true)}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-500"
+                >
+                  <span>Skip Ad &amp; Play</span>
+                </button>
+              )}
+            </div>
+
+            <div className="relative z-10 flex flex-wrap items-end justify-between gap-3">
+              <p className="text-sm sm:text-base font-bold text-white drop-shadow">
+                {adConfig.preRollTitle}
+              </p>
+              {adConfig.preRollLinkUrl && (
+                <a
+                  href={adConfig.preRollLinkUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[38px] items-center rounded-lg border border-white/25 bg-white/15 px-4 text-xs font-semibold text-white backdrop-blur-md hover:bg-white/25"
+                >
+                  Visit Sponsor
+                </a>
+              )}
+            </div>
+          </div>
         )}
       </div>
 

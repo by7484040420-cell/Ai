@@ -6,7 +6,7 @@ import type {
   ReelComment,
   SocialUser,
 } from '../types/social.ts';
-import type { AppReleaseInfo, VideoItem } from '../types/video.ts';
+import type { AdConfig, AppReleaseInfo, VideoItem } from '../types/video.ts';
 import { wsUrl } from '../utils/appRuntime.ts';
 
 const PROFILE_STORAGE_KEY = 'openframe_social_me_v1';
@@ -85,11 +85,12 @@ export interface ReelUpdateEvent {
 }
 
 export type SystemSyncEvent =
-  | { type: 'init_sync'; catalogRevision: number; appRelease?: AppReleaseInfo }
+  | { type: 'init_sync'; catalogRevision: number; appRelease?: AppReleaseInfo; adConfig?: AdConfig }
   | { type: 'catalog_upsert'; item: VideoItem; catalogRevision: number }
   | { type: 'catalog_bulk'; items: VideoItem[]; catalogRevision: number }
   | { type: 'catalog_delete'; id: string; catalogRevision: number }
-  | { type: 'app_update'; release: AppReleaseInfo };
+  | { type: 'app_update'; release: AppReleaseInfo }
+  | { type: 'ads_update'; adConfig: AdConfig };
 
 export function useSocialNetwork(
   onReelEvent?: (evt: ReelUpdateEvent) => void,
@@ -427,11 +428,12 @@ export function useSocialNetwork(
               return merged;
             });
           }
-          if (typeof msg.catalogRevision === 'number' || msg.appRelease) {
+          if (typeof msg.catalogRevision === 'number' || msg.appRelease || msg.adConfig) {
             onSystemEventRef.current?.({
               type: 'init_sync',
               catalogRevision: Number(msg.catalogRevision ?? 0),
               appRelease: (msg.appRelease as AppReleaseInfo | undefined) ?? undefined,
+              adConfig: (msg.adConfig as AdConfig | undefined) ?? undefined,
             });
           }
           return;
@@ -468,6 +470,14 @@ export function useSocialNetwork(
           onSystemEventRef.current?.({
             type: 'app_update',
             release: msg.release as AppReleaseInfo,
+          });
+          return;
+        }
+
+        if (type === 'ads:update' && msg.adConfig) {
+          onSystemEventRef.current?.({
+            type: 'ads_update',
+            adConfig: msg.adConfig as AdConfig,
           });
           return;
         }
