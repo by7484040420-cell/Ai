@@ -25,6 +25,7 @@ export interface AppReleaseInfo {
   githubRepo?: string;
   githubBranch?: string;
   commitSha?: string;
+  distHash?: string;
   forceUpdate: boolean;
   updatedAt: number;
 }

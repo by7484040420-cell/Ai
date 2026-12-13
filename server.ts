@@ -7884,12 +7884,18 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
       if (!fs.existsSync(indexFile)) return '';
       const hash = crypto.createHash('sha256');
       hash.update(fs.readFileSync(indexFile));
+      for (const extra of ['sw.js', 'manifest.webmanifest']) {
+        const extraPath = path.join(distDir, extra);
+        if (fs.existsSync(extraPath)) {
+          hash.update(fs.readFileSync(extraPath));
+        }
+      }
       const assetsDir = path.join(distDir, 'assets');
       if (fs.existsSync(assetsDir)) {
         const assetNames = fs.readdirSync(assetsDir).sort();
         for (const name of assetNames) {
           const st = fs.statSync(path.join(assetsDir, name));
-          hash.update(`${name}:${st.size};`);
+          hash.update(`${name}:${st.size}:${Math.floor(st.mtimeMs)};`);
         }
       }
       return hash.digest('hex').slice(0, 16);
@@ -8401,11 +8407,15 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     }
   });
 
-  // Get latest App Version & Feature Update info
+  // Get latest App Version, Feature Update & Catalog Revision info
   app.get('/api/app-update', (_req: Request, res: Response) => {
-    syncDistBundleRelease(false);
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ release: sharedState.appRelease });
+    syncDistBundleRelease(true);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({
+      release: sharedState.appRelease,
+      catalogRevision: sharedState.catalogRevision,
+      domainConfig: sharedState.domainConfig,
+    });
   });
 
   // Live built bundle manifest for zero-reinstall Android APK OTA updates
@@ -8718,10 +8728,45 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     }
   });
 
-  // Periodic background dist/ & GitHub sync (every 60s for local dist rebuilds, every 3m for GitHub)
+  // One-click Sync All Apps Now (snapshot latest dist/ + catalog + domain and broadcast to all apps)
+  app.post('/api/app-update/auto-sync', (_req: Request, res: Response) => {
+    const distChanged = syncDistBundleRelease(false);
+    const nextBuild = distChanged
+      ? sharedState.appRelease.buildNumber
+      : sharedState.appRelease.buildNumber + 1;
+    const parts = sharedState.appRelease.version.split('.');
+    const nextVersion =
+      parts.length >= 2 ? `${parts[0]}.${parts[1]}.${nextBuild}` : sharedState.appRelease.version;
+    const nextRelease: SharedAppRelease = {
+      ...sharedState.appRelease,
+      version: nextVersion,
+      buildNumber: nextBuild,
+      title: 'CinePulse Live Sync Ready',
+      notes: 'Latest movies, live channels, and app features synced automatically across all devices.',
+      forceUpdate: true,
+      updatedAt: Date.now(),
+    };
+    sharedState.appRelease = nextRelease;
+    sharedState.catalogRevision += 1;
+    saveSharedState();
+    broadcastSocial({ type: 'app:update', release: nextRelease });
+    broadcastSocial({
+      type: 'catalog:bulk',
+      items: sharedState.sharedCatalog,
+      catalogRevision: sharedState.catalogRevision,
+    });
+    res.json({
+      ok: true,
+      release: nextRelease,
+      catalogRevision: sharedState.catalogRevision,
+      onlineUsersNotified: socialSocketsByUserId.size,
+    });
+  });
+
+  // Periodic background dist/ & GitHub sync (every 15s for local dist rebuilds, every 3m for GitHub)
   setInterval(() => {
     syncDistBundleRelease(true);
-  }, 60_000);
+  }, 15_000);
   setInterval(() => {
     if (sharedState.appRelease.githubRepo) {
       void checkGithubForUpdate(false);

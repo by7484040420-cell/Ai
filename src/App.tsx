@@ -65,6 +65,7 @@ import {
   applyAppUpdateReload,
   applyViewportMode,
   closeNativeYoutubePlayer,
+  getAppliedDistHash,
   getInstalledBuildNumber,
   getSavedDataSaverMode,
   getSavedDesktopMode,
@@ -76,6 +77,7 @@ import {
   optimizePosterUrl,
   prewarmStreamForVideo,
   readApiCache,
+  setAppliedDistHash,
   setSavedBackendOrigin,
   setSavedDataSaverMode,
   setSavedDesktopMode,
@@ -514,6 +516,9 @@ export default function App() {
     nonce: number;
   } | null>(null);
   const autoOtaAttemptedBuildRef = useRef<number>(0);
+  const autoOtaAttemptedHashRef = useRef<string>('');
+  const lastOtaAttemptTimeRef = useRef<number>(0);
+  const seenCatalogRevisionRef = useRef<number>(0);
 
   const openAdminPanel = useCallback((section: AdminSection = 'editor') => {
     setAdminReqSection({ section, nonce: Date.now() });
@@ -560,12 +565,26 @@ export default function App() {
       const data = (await res.json()) as {
         items?: VideoItem[];
         deletedIds?: string[];
+        catalogRevision?: number;
         appRelease?: AppReleaseInfo;
         adConfig?: AdConfig;
         domainConfig?: DomainConfig;
       };
       if (Array.isArray(data.items) || Array.isArray(data.deletedIds)) {
         mergeSharedCatalogItems(data.items ?? [], data.deletedIds);
+      }
+      if (typeof data.catalogRevision === 'number' && data.catalogRevision > 0) {
+        if (
+          seenCatalogRevisionRef.current > 0 &&
+          data.catalogRevision > seenCatalogRevisionRef.current
+        ) {
+          setLiveSyncNotice('New movies & channels synced automatically!');
+          window.setTimeout(() => setLiveSyncNotice(null), 4500);
+        }
+        seenCatalogRevisionRef.current = Math.max(
+          seenCatalogRevisionRef.current,
+          data.catalogRevision
+        );
       }
       if (data.appRelease && typeof data.appRelease.buildNumber === 'number') {
         setLatestRelease(data.appRelease);
@@ -599,16 +618,28 @@ export default function App() {
         }
         void syncSharedFromServer();
       } else if (evt.type === 'catalog_upsert') {
+        seenCatalogRevisionRef.current = Math.max(
+          seenCatalogRevisionRef.current,
+          evt.catalogRevision
+        );
         mergeSharedCatalogItems([evt.item]);
         setLiveSyncNotice(`New stream live: ${sanitizeDisplayTitle(evt.item.title)}`);
         window.setTimeout(() => setLiveSyncNotice(null), 5000);
       } else if (evt.type === 'catalog_bulk') {
+        seenCatalogRevisionRef.current = Math.max(
+          seenCatalogRevisionRef.current,
+          evt.catalogRevision
+        );
         mergeSharedCatalogItems(evt.items);
         if (evt.items.length > 0) {
           setLiveSyncNotice(`${evt.items.length} new streams added live!`);
           window.setTimeout(() => setLiveSyncNotice(null), 5000);
         }
       } else if (evt.type === 'catalog_delete') {
+        seenCatalogRevisionRef.current = Math.max(
+          seenCatalogRevisionRef.current,
+          evt.catalogRevision
+        );
         mergeSharedCatalogItems([], [evt.id]);
       } else if (evt.type === 'app_update') {
         setLatestRelease(evt.release);
@@ -646,17 +677,34 @@ export default function App() {
         signal: AbortSignal.timeout(7000),
       });
       if (!res.ok) return;
-      const data = (await res.json()) as { release?: AppReleaseInfo };
+      const data = (await res.json()) as {
+        release?: AppReleaseInfo;
+        catalogRevision?: number;
+        domainConfig?: DomainConfig;
+      };
       if (data.release && typeof data.release.buildNumber === 'number') {
         setLatestRelease(data.release);
         if (data.release.forceUpdate !== false) {
           setUpdateBannerDismissed(false);
         }
       }
+      if (
+        typeof data.catalogRevision === 'number' &&
+        data.catalogRevision > seenCatalogRevisionRef.current
+      ) {
+        void syncSharedFromServer();
+      }
+      if (data.domainConfig) {
+        setDomainConfig(data.domainConfig);
+        if (data.domainConfig.customAppDomain) {
+          setSharedCustomDomain(data.domainConfig.customAppDomain);
+          setSavedBackendOrigin(data.domainConfig.customAppDomain);
+        }
+      }
     } catch {
       // Ignore transient network check errors
     }
-  }, []);
+  }, [syncSharedFromServer]);
 
   useEffect(() => {
     void checkLatestReleaseNow();
@@ -666,12 +714,14 @@ export default function App() {
       }
     };
     window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('online', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     const interval = window.setInterval(() => {
       void checkLatestReleaseNow();
-    }, 120_000);
+    }, 30_000);
     return () => {
       window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('online', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       window.clearInterval(interval);
     };
@@ -692,6 +742,7 @@ export default function App() {
       if (res.ok) {
         setSeenAppBuild(latestRelease.buildNumber);
         setSeenBuildNumber(latestRelease.buildNumber);
+        if (latestRelease.distHash) setAppliedDistHash(latestRelease.distHash);
         setSwUpdateReady(false);
         setOtaUpdating(false);
         return;
@@ -704,24 +755,87 @@ export default function App() {
     if (latestRelease) {
       setSeenAppBuild(latestRelease.buildNumber);
       setSeenBuildNumber(latestRelease.buildNumber);
+      if (latestRelease.distHash) setAppliedDistHash(latestRelease.distHash);
     }
     setSwUpdateReady(false);
     await syncSharedFromServer();
     await applyAppUpdateReload();
   }, [otaUpdating, latestRelease, syncSharedFromServer]);
 
-  // Automatic (Atomic) In-App OTA Update inside Android APK whenever a newer build is live
-  useEffect(() => {
-    if (!latestRelease || latestRelease.buildNumber <= seenBuildNumber || otaUpdating) return;
-    if (!hasNativeOtaEngine()) return;
-    if (autoOtaAttemptedBuildRef.current >= latestRelease.buildNumber) return;
+  const isUserBusyInMedia = Boolean(
+    activeVideoId ||
+      partyTargetVideo ||
+      dubTargetVideo ||
+      addModalOpen ||
+      social.callState.status !== 'idle'
+  );
 
-    autoOtaAttemptedBuildRef.current = latestRelease.buildNumber;
+  // Automatic (Atomic) In-App OTA Update across ALL apps (Android APK, PWA, & Web) when idle
+  useEffect(() => {
+    if (otaUpdating) return;
+    const isNative = hasNativeOtaEngine();
+
+    if (isNative) {
+      if (!latestRelease || latestRelease.buildNumber <= seenBuildNumber) return;
+      const now = Date.now();
+      if (
+        autoOtaAttemptedBuildRef.current >= latestRelease.buildNumber &&
+        now - lastOtaAttemptTimeRef.current < 45_000
+      ) {
+        return;
+      }
+      if (isUserBusyInMedia && latestRelease.forceUpdate === false) return;
+
+      autoOtaAttemptedBuildRef.current = latestRelease.buildNumber;
+      lastOtaAttemptTimeRef.current = now;
+      const timer = window.setTimeout(() => {
+        void handleApplyAppUpdate();
+      }, 700);
+      return () => window.clearTimeout(timer);
+    }
+
+    // On a fresh Web session (no cached distHash yet and no waiting SW), the browser just loaded the latest server assets.
+    const savedHash = getAppliedDistHash();
+    if (latestRelease && !savedHash && !swUpdateReady) {
+      if (latestRelease.distHash) setAppliedDistHash(latestRelease.distHash);
+      setSeenAppBuild(latestRelease.buildNumber);
+      setSeenBuildNumber(latestRelease.buildNumber);
+      return;
+    }
+
+    const distChanged = Boolean(
+      latestRelease?.distHash && savedHash && latestRelease.distHash !== savedHash
+    );
+    const buildAhead = Boolean(latestRelease && latestRelease.buildNumber > seenBuildNumber);
+    if (!swUpdateReady && !buildAhead && !distChanged) return;
+    if (isUserBusyInMedia) return;
+
+    const targetBuild = latestRelease?.buildNumber ?? seenBuildNumber;
+    const targetHash = latestRelease?.distHash ?? '';
+    if (
+      !swUpdateReady &&
+      autoOtaAttemptedBuildRef.current >= targetBuild &&
+      (!targetHash || autoOtaAttemptedHashRef.current === targetHash)
+    ) {
+      return;
+    }
+
+    autoOtaAttemptedBuildRef.current = targetBuild;
+    if (targetHash) autoOtaAttemptedHashRef.current = targetHash;
+    lastOtaAttemptTimeRef.current = Date.now();
+
     const timer = window.setTimeout(() => {
       void handleApplyAppUpdate();
-    }, 900);
+    }, 1100);
     return () => window.clearTimeout(timer);
-  }, [latestRelease, seenBuildNumber, otaUpdating, handleApplyAppUpdate]);
+  }, [
+    latestRelease,
+    seenBuildNumber,
+    swUpdateReady,
+    otaUpdating,
+    isUserBusyInMedia,
+    handleApplyAppUpdate,
+  ]);
 
   useEffect(() => {
     setSavedDesktopMode(desktopMode);

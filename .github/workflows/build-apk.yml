@@ -36,7 +36,7 @@ jobs:
 
       - name: Build web bundle and sync Android assets
         env:
-          VITE_API_BASE_URL: ${{ vars.CINEPULSE_SERVER_URL || 'https://ais-pre-jdj7y2gsh3rumyeasmujlr-110169053172.asia-east1.run.app' }}
+          VITE_API_BASE_URL: ${{ vars.CINEPULSE_SERVER_URL || 'https://ais-pre-3ju74tt4n3me5ok7hb7bjh-110169053172.asia-east1.run.app' }}
         run: npm run cap:sync
 
       - name: Build Android Debug APK

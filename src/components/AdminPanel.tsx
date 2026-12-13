@@ -838,6 +838,41 @@ export function AdminPanel({
     }
   };
 
+  const handleAutoSyncAllApps = async () => {
+    setRelSubmitting(true);
+    setRelFeedback(null);
+    try {
+      const res = await fetch(apiUrl('/api/app-update/auto-sync'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        release?: AppReleaseInfo;
+        catalogRevision?: number;
+        onlineUsersNotified?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.release) {
+        throw new Error(data.error || 'Auto-sync broadcast failed.');
+      }
+      onReleasePublished?.(data.release);
+      setRelFeedback({
+        ok: true,
+        text: `Auto-synced Build #${data.release.buildNumber} & Catalog Rev #${
+          data.catalogRevision ?? 1
+        } to all Android APK, PWA, and Web users (${data.onlineUsersNotified ?? 0} online right now).`,
+      });
+    } catch (err) {
+      setRelFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Auto-sync broadcast failed.',
+      });
+    } finally {
+      setRelSubmitting(false);
+    }
+  };
+
   const handleEditExisting = (item: VideoItem) => {
     setEditingId(item.id);
     setDraft(item);
@@ -1910,19 +1945,30 @@ export function AdminPanel({
             <div className="space-y-1">
               <h2 className="text-base font-semibold text-white flex items-center gap-2">
                 <Rocket className="h-4.5 w-4.5 text-rose-500" aria-hidden="true" />
-                <span>Live App &amp; Feature Update Broadcast</span>
+                <span>Live Auto-Sync &amp; Feature Update Broadcast</span>
               </h2>
               <p className="text-xs text-zinc-400 leading-relaxed">
-                Push new feature announcements, UI updates, or an updated Android APK link directly to all users. Movies &amp; TV shows published in Admin or Add Stream sync automatically without any reinstall.
+                Movies added via Admin/API and any new app features automatically sync across every Android APK, PWA, and Web app with zero reinstall. Use the button below to push an instant live sync right now.
               </p>
             </div>
-            <div className="rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2 text-xs font-mono-tabular text-zinc-300 shrink-0">
-              <div>
-                Live Build: <span className="text-emerald-400 font-semibold">v{currentRelease?.version || OPENFRAME_APP_VERSION} (#{currentRelease?.buildNumber || 21})</span>
+            <div className="flex flex-col sm:items-end gap-2 shrink-0">
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2 text-xs font-mono-tabular text-zinc-300">
+                <div>
+                  Live Build: <span className="text-emerald-400 font-semibold">v{currentRelease?.version || OPENFRAME_APP_VERSION} (#{currentRelease?.buildNumber || 31})</span>
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-0.5">
+                  Online Users Connected: <span className="text-white font-semibold">{onlineUsersCount}</span>
+                </div>
               </div>
-              <div className="text-[11px] text-zinc-400 mt-0.5">
-                Online Users Connected: <span className="text-white font-semibold">{onlineUsersCount}</span>
-              </div>
+              <button
+                type="button"
+                disabled={relSubmitting}
+                onClick={() => void handleAutoSyncAllApps()}
+                className="cp-btn-emerald inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-4 text-xs font-semibold disabled:opacity-50 whitespace-nowrap"
+              >
+                <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{relSubmitting ? 'Syncing...' : 'Sync All Apps Now (Movies + UI)'}</span>
+              </button>
             </div>
           </div>
 

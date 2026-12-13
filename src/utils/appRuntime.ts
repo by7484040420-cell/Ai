@@ -1,6 +1,8 @@
 import type { AppReleaseInfo } from '../types/video.ts';
 
 export const DEFAULT_CLOUD_API_ORIGIN =
+  'https://ais-pre-3ju74tt4n3me5ok7hb7bjh-110169053172.asia-east1.run.app';
+const LEGACY_CLOUD_API_ORIGIN =
   'https://ais-pre-jdj7y2gsh3rumyeasmujlr-110169053172.asia-east1.run.app';
 export const GITHUB_OTA_FALLBACK_MANIFEST =
   'https://raw.githubusercontent.com/by7484040420-cell/Ai/ota-dist/ota-manifest.json';
@@ -10,6 +12,7 @@ const SHARED_DOMAIN_STORAGE_KEY = 'openframe_shared_domain_v1';
 const CLOUDINARY_CFG_STORAGE_KEY = 'openframe_cloudinary_v1';
 const DATA_SAVER_STORAGE_KEY = 'openframe_data_saver_v1';
 const API_CACHE_PREFIX = 'openframe_api_cache_v1:';
+const APPLIED_DIST_HASH_KEY = 'openframe_applied_dist_hash_v1';
 
 export type DataSaverMode = 'auto' | 'on' | 'off';
 
@@ -116,7 +119,10 @@ export function getBackendOrigin(): string {
   try {
     const saved = localStorage.getItem(BACKEND_ORIGIN_STORAGE_KEY)?.trim();
     if (saved && /^https?:\/\//i.test(saved)) {
-      return saved.replace(/\/+$/, '');
+      const clean = saved.replace(/\/+$/, '');
+      if (clean !== LEGACY_CLOUD_API_ORIGIN) {
+        return clean;
+      }
     }
   } catch {
     // Ignore storage read errors
@@ -481,6 +487,7 @@ export function triggerNativeOtaUpdate(
 
   const rawCandidates = [
     apiUrl('/api/ota/manifest'),
+    `${DEFAULT_CLOUD_API_ORIGIN}/api/ota/manifest`,
     release.otaManifestUrl?.trim() || '',
     GITHUB_OTA_FALLBACK_MANIFEST,
   ].filter(Boolean);
@@ -689,6 +696,25 @@ export function getSeenAppBuild(): number {
 export function setSeenAppBuild(buildNumber: number): void {
   try {
     localStorage.setItem(SEEN_BUILD_STORAGE_KEY, String(Math.max(OPENFRAME_BUILD_NUMBER, buildNumber)));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export function getAppliedDistHash(): string {
+  try {
+    return localStorage.getItem(APPLIED_DIST_HASH_KEY)?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function setAppliedDistHash(hash: string): void {
+  try {
+    const clean = hash.trim();
+    if (clean) {
+      localStorage.setItem(APPLIED_DIST_HASH_KEY, clean);
+    }
   } catch {
     // Ignore storage error
   }
