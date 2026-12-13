@@ -59,6 +59,30 @@ function formatHlsLevelLabel(height: number, bitrate: number, index: number): st
   return `Level ${index + 1}`;
 }
 
+function pickDataSaverCapLevel(
+  levels: Array<{ height?: number; bitrate?: number }>
+): number {
+  if (!levels || levels.length === 0) return -1;
+  let bestIdx = -1;
+  let bestHeight = -1;
+  let lowestIdx = 0;
+  let lowestScore = Number.POSITIVE_INFINITY;
+  levels.forEach((lvl, idx) => {
+    const h = Number(lvl.height) || 0;
+    const br = Number(lvl.bitrate) || 0;
+    const score = h > 0 ? h * 10_000 + br : br || idx + 1;
+    if (score < lowestScore) {
+      lowestScore = score;
+      lowestIdx = idx;
+    }
+    if (h > 0 && h <= 480 && h >= bestHeight) {
+      bestHeight = h;
+      bestIdx = idx;
+    }
+  });
+  return bestIdx >= 0 ? bestIdx : lowestIdx;
+}
+
 export function useHlsVideo(
   videoRef: RefObject<HTMLVideoElement | null>,
   streamUrl: string,
@@ -135,7 +159,10 @@ export function useHlsVideo(
           .sort((a, b) => (b.height - a.height) || (b.bitrate - a.bitrate));
         onLevelsRef.current?.(parsedLevels);
         if (selectedLevel >= 0) {
+          hls.autoLevelCapping = -1;
           hls.currentLevel = selectedLevel;
+        } else {
+          hls.autoLevelCapping = dataSaver ? pickDataSaverCapLevel(data.levels ?? []) : -1;
         }
       });
 
@@ -183,11 +210,13 @@ export function useHlsVideo(
     const hls = hlsRef.current;
     if (!hls) return;
     if (selectedLevel < 0) {
+      hls.autoLevelCapping = dataSaver ? pickDataSaverCapLevel(hls.levels ?? []) : -1;
       hls.currentLevel = -1;
       hls.nextLevel = -1;
     } else {
+      hls.autoLevelCapping = -1;
       hls.currentLevel = selectedLevel;
       hls.nextLevel = selectedLevel;
     }
-  }, [selectedLevel]);
+  }, [selectedLevel, dataSaver]);
 }

@@ -1,5 +1,6 @@
 export interface SocialUser {
   userId: string;
+  connectCode?: string;
   displayName: string;
   handle: string;
   avatarColor: string;

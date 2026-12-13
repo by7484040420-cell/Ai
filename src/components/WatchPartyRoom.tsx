@@ -49,9 +49,12 @@ import {
 import { CleanCinemaFrame } from './CleanCinemaFrame.tsx';
 import {
   apiUrl,
+  applyWebRtcBitrateCap,
   buildInviteUrl,
   copyTextSafe,
+  detectSlowNetwork,
   parseAppInviteLink,
+  prewarmStreamForVideo,
   resolveMediaUrl,
   setNativeImmersiveMode,
   wsUrl,
@@ -101,16 +104,26 @@ const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
   ],
 };
 
 function makeRoomCode(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let out = '';
-  for (let i = 0; i < 6; i++) {
-    out += chars[Math.floor(Math.random() * chars.length)];
+  return String(100000 + Math.floor(Math.random() * 900000));
+}
+
+function pickPreferredPartyServer(video: VideoItem | null | undefined, lowData: boolean) {
+  if (!video || !video.servers || video.servers.length === 0) return undefined;
+  const videoServers = video.servers.filter((s) => s.kind === 'video');
+  if (lowData && videoServers.length > 0) {
+    const lowNetServer =
+      videoServers.find((s) => /360|480|saver|low|sd|hdtc/i.test(s.label)) ??
+      videoServers.find((s) => !/1080|4k|2160/i.test(s.label)) ??
+      videoServers[0];
+    return lowNetServer;
   }
-  return out;
+  return videoServers[0] ?? video.servers[0];
 }
 
 function getOrCreatePeerId(): string {
@@ -133,6 +146,10 @@ export function WatchPartyRoom({
   onFullDisplayChange,
   onRoomCodeChange,
 }: WatchPartyRoomProps) {
+  const [lowDataParty, setLowDataParty] = useState<boolean>(() =>
+    Boolean(dataSaver || detectSlowNetwork())
+  );
+
   const defaultMovie = useMemo(() => {
     if (initialVideo && initialVideo.servers.length > 0) return initialVideo;
     return (
@@ -142,6 +159,11 @@ export function WatchPartyRoom({
     );
   }, [catalogVideos, initialVideo]);
 
+  const defaultServer = useMemo(
+    () => pickPreferredPartyServer(defaultMovie, lowDataParty),
+    [defaultMovie, lowDataParty]
+  );
+
   const [myPeerId] = useState<string>(getOrCreatePeerId);
   const [displayName, setDisplayName] = useState<string>(() => {
     try {
@@ -150,12 +172,12 @@ export function WatchPartyRoom({
       return 'Viewer';
     }
   });
-  const [roomCodeInput, setRoomCodeInput] = useState<string>(() =>
-    initialRoomCode ? initialRoomCode.toUpperCase() : makeRoomCode()
-  );
   const [activeRoomId, setActiveRoomId] = useState<string>(() =>
-    initialRoomCode ? initialRoomCode.toUpperCase() : roomCodeInput
+    initialRoomCode
+      ? initialRoomCode.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12) || makeRoomCode()
+      : makeRoomCode()
   );
+  const [joinCodeInput, setJoinCodeInput] = useState<string>('');
 
   // Compact drawers so Movie + Call + Live Chat are all visible on mobile without scrolling
   const [showRoomSetup, setShowRoomSetup] = useState(false);
@@ -168,15 +190,16 @@ export function WatchPartyRoom({
   const [partyError, setPartyError] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   // Authoritative synced room media state
   const [roomVideoId, setRoomVideoId] = useState<string>(defaultMovie?.id ?? 'open-sintel');
   const [roomVideoTitle, setRoomVideoTitle] = useState<string>(defaultMovie?.title ?? 'Sintel');
   const [roomEmbedUrl, setRoomEmbedUrl] = useState<string>(
-    defaultMovie?.servers[0]?.embedUrl ?? '/api/dub/demo-video.mp4'
+    defaultServer?.embedUrl ?? '/api/dub/demo-video.mp4'
   );
   const [roomKind, setRoomKind] = useState<'video' | 'iframe'>(
-    defaultMovie?.servers[0]?.kind ?? 'video'
+    defaultServer?.kind ?? 'video'
   );
 
   const [members, setMembers] = useState<PartyMember[]>([]);
@@ -219,6 +242,13 @@ export function WatchPartyRoom({
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const transportModeRef = useRef<'ws' | 'http'>('ws');
+  const httpPollTimerRef = useRef<number | null>(null);
+  const activeRoomIdRef = useRef(activeRoomId);
+  const lowDataPartyRef = useRef(lowDataParty);
+  const displayNameRef = useRef(displayName);
+  const micEnabledRef = useRef(micEnabled);
+  const camEnabledRef = useRef(camEnabled);
   const stageWrapperRef = useRef<HTMLDivElement | null>(null);
   const usedNativeFullscreenRef = useRef(false);
   const hudHideTimerRef = useRef<number | null>(null);
@@ -262,6 +292,29 @@ export function WatchPartyRoom({
   }, [members]);
 
   useEffect(() => {
+    activeRoomIdRef.current = activeRoomId;
+  }, [activeRoomId]);
+
+  useEffect(() => {
+    lowDataPartyRef.current = lowDataParty;
+    for (const pc of peerConnectionsRef.current.values()) {
+      void applyWebRtcBitrateCap(pc, lowDataParty);
+    }
+  }, [lowDataParty]);
+
+  useEffect(() => {
+    displayNameRef.current = displayName;
+  }, [displayName]);
+
+  useEffect(() => {
+    micEnabledRef.current = micEnabled;
+  }, [micEnabled]);
+
+  useEffect(() => {
+    camEnabledRef.current = camEnabled;
+  }, [camEnabled]);
+
+  useEffect(() => {
     isFullDisplayRef.current = isFullDisplay;
   }, [isFullDisplay]);
 
@@ -280,6 +333,20 @@ export function WatchPartyRoom({
       // Ignore storage errors
     }
   }, [displayName]);
+
+  // Duck movie audio gently during live voice/video calls so friends sound WhatsApp-clear
+  const hasActiveVoiceCall = micEnabled || Object.keys(remoteStreams).length > 0;
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (movieMuted) {
+      el.volume = 0;
+    } else if (hasActiveVoiceCall) {
+      el.volume = 0.28;
+    } else {
+      el.volume = 1;
+    }
+  }, [hasActiveVoiceCall, movieMuted, roomEmbedUrl, roomKind]);
 
   useEffect(() => {
     try {
@@ -351,6 +418,29 @@ export function WatchPartyRoom({
     setCamEnabled(false);
   }, [cleanupPeerConnection]);
 
+  const sendPartyAction = useCallback(
+    (payload: Record<string, unknown>): boolean => {
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify(payload));
+        return true;
+      }
+      if (transportModeRef.current === 'http') {
+        void fetch(apiUrl('/api/party/action'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            roomId: activeRoomIdRef.current,
+            peerId: myPeerId,
+            ...payload,
+          }),
+        }).catch(() => {});
+        return true;
+      }
+      return false;
+    },
+    [myPeerId]
+  );
+
   const getOrCreatePeerConnection = useCallback(
     (remotePeerId: string): RTCPeerConnection => {
       const existing = peerConnectionsRef.current.get(remotePeerId);
@@ -362,18 +452,17 @@ export function WatchPartyRoom({
         for (const track of localStreamRef.current.getTracks()) {
           pc.addTrack(track, localStreamRef.current);
         }
+        void applyWebRtcBitrateCap(pc, lowDataPartyRef.current);
       }
 
       pc.onicecandidate = (event) => {
-        if (event.candidate && wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(
-            JSON.stringify({
-              type: 'rtc:signal',
-              targetPeerId: remotePeerId,
-              signalType: 'ice',
-              payload: event.candidate,
-            })
-          );
+        if (event.candidate) {
+          sendPartyAction({
+            type: 'rtc:signal',
+            targetPeerId: remotePeerId,
+            signalType: 'ice',
+            payload: event.candidate,
+          });
         }
       };
 
@@ -396,33 +485,30 @@ export function WatchPartyRoom({
       peerConnectionsRef.current.set(remotePeerId, pc);
       return pc;
     },
-    [cleanupPeerConnection]
+    [cleanupPeerConnection, sendPartyAction]
   );
 
   const callPeer = useCallback(
     async (remotePeerId: string) => {
       try {
         const pc = getOrCreatePeerConnection(remotePeerId);
+        await applyWebRtcBitrateCap(pc, lowDataPartyRef.current);
         const offer = await pc.createOffer({
           offerToReceiveAudio: true,
           offerToReceiveVideo: true,
         });
         await pc.setLocalDescription(offer);
-        if (wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(
-            JSON.stringify({
-              type: 'rtc:signal',
-              targetPeerId: remotePeerId,
-              signalType: 'offer',
-              payload: offer,
-            })
-          );
-        }
+        sendPartyAction({
+          type: 'rtc:signal',
+          targetPeerId: remotePeerId,
+          signalType: 'offer',
+          payload: offer,
+        });
       } catch {
         // Ignore transient signaling errors
       }
     },
-    [getOrCreatePeerConnection]
+    [getOrCreatePeerConnection, sendPartyAction]
   );
 
   const syncLocalTracksToPeers = useCallback(
@@ -441,6 +527,7 @@ export function WatchPartyRoom({
               pc.addTrack(track, stream);
             }
           }
+          await applyWebRtcBitrateCap(pc, lowDataPartyRef.current);
         }
         await callPeer(member.peerId);
       }
@@ -490,48 +577,328 @@ export function WatchPartyRoom({
     if (cleaned.length >= 4 && cleaned !== activeRoomId) {
       cleanupAllRtc();
       setMessages([]);
-      setRoomCodeInput(cleaned);
+      setJoinCodeInput('');
       setActiveRoomId(cleaned);
-      setSyncNotice(`Joined Watch Party room ${cleaned}.`);
+      setSyncNotice(`Connected to Watch Party code ${cleaned}.`);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialRoomCode]);
 
-  // Connect & auto-reconnect to /ws/watch-party
+  // Connect to /ws/watch-party with automatic HTTP Fallback so Room never stalls at 0/10 (Connecting)
   useEffect(() => {
     let unmounted = false;
     let heartbeatTimer: number | null = null;
+    let wsOpenTimeout: number | null = null;
+    let wsOpened = false;
+
+    const buildJoinVideoSnapshot = () => {
+      const snapVideo = catalogVideos.find((v) => v.id === roomVideoId) ?? defaultMovie;
+      const snapServer = pickPreferredPartyServer(snapVideo, lowDataPartyRef.current);
+      if (snapVideo?.servers) {
+        prewarmStreamForVideo(snapVideo.servers);
+      }
+      return snapVideo
+        ? {
+            videoId: snapVideo.id,
+            videoTitle: snapVideo.title,
+            embedUrl: snapServer?.embedUrl ?? '/api/dub/demo-video.mp4',
+            kind: snapServer?.kind ?? 'video',
+          }
+        : undefined;
+    };
+
+    const handleIncomingPartyMessage = async (msg: Record<string, unknown>) => {
+      if (unmounted) return;
+      const type = typeof msg.type === 'string' ? msg.type : '';
+      if (type === 'pong') return;
+
+      if (type === 'party:error') {
+        setPartyError(typeof msg.error === 'string' ? msg.error : 'Unable to join room.');
+        return;
+      }
+
+      if (type === 'party:state') {
+        if (typeof msg.videoId === 'string') setRoomVideoId(msg.videoId);
+        if (typeof msg.videoTitle === 'string') setRoomVideoTitle(msg.videoTitle);
+        if (typeof msg.embedUrl === 'string') setRoomEmbedUrl(msg.embedUrl);
+        if (msg.kind === 'video' || msg.kind === 'iframe') setRoomKind(msg.kind);
+
+        const nextMembers = Array.isArray(msg.members) ? (msg.members as PartyMember[]) : [];
+        setMembers(nextMembers);
+        if (Array.isArray(msg.messages)) {
+          setMessages(msg.messages as PartyChatMessage[]);
+        }
+
+        if (typeof msg.isPlaying === 'boolean' && typeof msg.currentTime === 'number') {
+          applyVideoSyncFromServer(msg.isPlaying, msg.currentTime);
+        }
+
+        if (localStreamRef.current) {
+          for (const m of nextMembers) {
+            if (m.peerId !== myPeerId && myPeerId < m.peerId) {
+              void callPeer(m.peerId);
+            }
+          }
+        }
+        if (pendingChatQueueRef.current.length > 0) {
+          const queued = pendingChatQueueRef.current.splice(0, 20);
+          for (const qm of queued) {
+            sendPartyAction({ type: 'chat:send', id: qm.id, text: qm.text });
+          }
+        }
+        return;
+      }
+
+      if (type === 'party:presence') {
+        const nextMembers = Array.isArray(msg.members) ? (msg.members as PartyMember[]) : [];
+        setMembers(nextMembers);
+
+        const activeSet = new Set(nextMembers.map((m) => m.peerId));
+        for (const existingPeerId of Array.from(peerConnectionsRef.current.keys())) {
+          if (!activeSet.has(existingPeerId)) {
+            cleanupPeerConnection(existingPeerId);
+          }
+        }
+        if (localStreamRef.current) {
+          for (const m of nextMembers) {
+            if (
+              m.peerId !== myPeerId &&
+              myPeerId < m.peerId &&
+              !peerConnectionsRef.current.has(m.peerId)
+            ) {
+              void callPeer(m.peerId);
+            }
+          }
+        }
+        return;
+      }
+
+      if (type === 'video:sync') {
+        if (typeof msg.videoId === 'string') setRoomVideoId(msg.videoId);
+        if (typeof msg.videoTitle === 'string') setRoomVideoTitle(msg.videoTitle);
+        if (typeof msg.embedUrl === 'string') setRoomEmbedUrl(msg.embedUrl);
+        if (msg.kind === 'video' || msg.kind === 'iframe') setRoomKind(msg.kind);
+
+        if (typeof msg.byName === 'string') {
+          setSyncNotice(`${msg.byName} synced playback`);
+        }
+        if (typeof msg.isPlaying === 'boolean' && typeof msg.currentTime === 'number') {
+          applyVideoSyncFromServer(msg.isPlaying, msg.currentTime);
+        }
+        return;
+      }
+
+      if (type === 'chat:message' && msg.message) {
+        const incoming = msg.message as PartyChatMessage;
+        setMessages((prev) =>
+          prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]
+        );
+        if (isFullDisplayRef.current && !fullDisplayChatOpenRef.current) {
+          if (incoming.peerId !== myPeerId) {
+            setUnreadFullDisplayCount((c) => c + 1);
+          }
+          setToastMessages((prev) =>
+            prev.some((m) => m.id === incoming.id) ? prev : [...prev.slice(-2), incoming]
+          );
+          window.setTimeout(() => {
+            setToastMessages((prev) => prev.filter((m) => m.id !== incoming.id));
+          }, 6000);
+        }
+        setTypingPeers((prev) => {
+          if (!prev[incoming.peerId]) return prev;
+          const next = { ...prev };
+          delete next[incoming.peerId];
+          return next;
+        });
+        return;
+      }
+
+      if (type === 'chat:typing' && typeof msg.peerId === 'string') {
+        const peer = msg.peerId;
+        const name = typeof msg.name === 'string' ? msg.name : 'Someone';
+        const isTyping = Boolean(msg.isTyping);
+        setTypingPeers((prev) => {
+          const next = { ...prev };
+          if (isTyping) next[peer] = name;
+          else delete next[peer];
+          return next;
+        });
+        return;
+      }
+
+      if (type === 'rtc:signal' && typeof msg.fromPeerId === 'string') {
+        const fromPeerId = msg.fromPeerId;
+        const signalType = msg.signalType;
+        try {
+          const pc = getOrCreatePeerConnection(fromPeerId);
+          if (signalType === 'offer' && msg.payload) {
+            if (pc.signalingState !== 'stable') {
+              if (myPeerId > fromPeerId) {
+                try {
+                  await pc.setLocalDescription({ type: 'rollback' });
+                } catch {
+                  return;
+                }
+              } else {
+                return;
+              }
+            }
+            await pc.setRemoteDescription(
+              new RTCSessionDescription(msg.payload as RTCSessionDescriptionInit)
+            );
+            await flushPendingIce(pc, fromPeerId);
+            await applyWebRtcBitrateCap(pc, lowDataPartyRef.current);
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            sendPartyAction({
+              type: 'rtc:signal',
+              targetPeerId: fromPeerId,
+              signalType: 'answer',
+              payload: answer,
+            });
+          } else if (signalType === 'answer' && msg.payload) {
+            if (pc.signalingState === 'have-local-offer') {
+              await pc.setRemoteDescription(
+                new RTCSessionDescription(msg.payload as RTCSessionDescriptionInit)
+              );
+              await flushPendingIce(pc, fromPeerId);
+            }
+          } else if (signalType === 'ice' && msg.payload) {
+            const cand = msg.payload as RTCIceCandidateInit;
+            if (!pc.remoteDescription) {
+              const queue = pendingIceByPeerRef.current.get(fromPeerId) ?? [];
+              queue.push(cand);
+              pendingIceByPeerRef.current.set(fromPeerId, queue);
+            } else {
+              await pc.addIceCandidate(new RTCIceCandidate(cand));
+            }
+          }
+        } catch {
+          // Ignore stale signaling race
+        }
+      }
+    };
+
+    const startHttpFallback = async () => {
+      if (unmounted) return;
+      if (httpPollTimerRef.current !== null && transportModeRef.current === 'http') return;
+      transportModeRef.current = 'http';
+
+      const joinHttp = async () => {
+        try {
+          const res = await fetch(apiUrl('/api/party/join'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              roomId: activeRoomId,
+              peerId: myPeerId,
+              name: displayNameRef.current.trim() || 'Viewer',
+              micEnabled: micEnabledRef.current,
+              camEnabled: camEnabledRef.current,
+              videoSnapshot: buildJoinVideoSnapshot(),
+            }),
+          });
+          if (!res.ok) {
+            const errData = (await res.json().catch(() => ({}))) as { error?: string };
+            if (!unmounted && errData.error) setPartyError(errData.error);
+            return false;
+          }
+          const data = (await res.json()) as Record<string, unknown>;
+          if (!unmounted) {
+            setConnState('connected');
+            setPartyError(null);
+            await handleIncomingPartyMessage({ type: 'party:state', ...data });
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      await joinHttp();
+
+      if (httpPollTimerRef.current !== null) {
+        window.clearInterval(httpPollTimerRef.current);
+      }
+      httpPollTimerRef.current = window.setInterval(() => {
+        if (unmounted || transportModeRef.current !== 'http') return;
+        void (async () => {
+          try {
+            const url = apiUrl(
+              `/api/party/poll?roomId=${encodeURIComponent(activeRoomId)}&peerId=${encodeURIComponent(myPeerId)}`
+            );
+            const res = await fetch(url, { cache: 'no-store' });
+            if (res.status === 404) {
+              await joinHttp();
+              return;
+            }
+            if (!res.ok) return;
+            const data = (await res.json()) as {
+              members?: PartyMember[];
+              messages?: PartyChatMessage[];
+              events?: Array<Record<string, unknown>>;
+            };
+            if (unmounted) return;
+            setConnState('connected');
+            if (Array.isArray(data.members)) setMembers(data.members);
+            if (Array.isArray(data.messages)) setMessages(data.messages);
+            if (Array.isArray(data.events)) {
+              for (const ev of data.events) {
+                await handleIncomingPartyMessage(ev);
+              }
+            }
+          } catch {
+            // Keep retrying silently on mobile hiccups
+          }
+        })();
+      }, 1200);
+    };
 
     const connect = () => {
       if (unmounted) return;
+      wsOpened = false;
+      transportModeRef.current = 'ws';
       setConnState('connecting');
       setPartyError(null);
 
-      const ws = new WebSocket(wsUrl('/ws/watch-party'));
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(wsUrl('/ws/watch-party'));
+      } catch {
+        void startHttpFallback();
+        return;
+      }
       wsRef.current = ws;
 
+      if (wsOpenTimeout) window.clearTimeout(wsOpenTimeout);
+      wsOpenTimeout = window.setTimeout(() => {
+        if (!wsOpened && !unmounted) {
+          void startHttpFallback();
+        }
+      }, 2200);
+
       ws.onopen = () => {
+        wsOpened = true;
+        if (wsOpenTimeout) {
+          window.clearTimeout(wsOpenTimeout);
+          wsOpenTimeout = null;
+        }
+        if (httpPollTimerRef.current !== null) {
+          window.clearInterval(httpPollTimerRef.current);
+          httpPollTimerRef.current = null;
+        }
+        transportModeRef.current = 'ws';
         if (unmounted) return;
         setConnState('connected');
-        const snapVideo = catalogVideos.find((v) => v.id === roomVideoId) ?? defaultMovie;
-        const snapServer =
-          snapVideo?.servers.find((s) => s.kind === 'video') ?? snapVideo?.servers[0];
         ws.send(
           JSON.stringify({
             type: 'party:join',
             roomId: activeRoomId,
             peerId: myPeerId,
-            name: displayName.trim() || 'Viewer',
-            micEnabled,
-            camEnabled,
-            videoSnapshot: snapVideo
-              ? {
-                  videoId: snapVideo.id,
-                  videoTitle: snapVideo.title,
-                  embedUrl: snapServer?.embedUrl ?? '/api/dub/demo-video.mp4',
-                  kind: snapServer?.kind ?? 'video',
-                }
-              : undefined,
+            name: displayNameRef.current.trim() || 'Viewer',
+            micEnabled: micEnabledRef.current,
+            camEnabled: camEnabledRef.current,
+            videoSnapshot: buildJoinVideoSnapshot(),
           })
         );
 
@@ -543,183 +910,19 @@ export function WatchPartyRoom({
         }, 20000);
       };
 
-      ws.onmessage = async (event) => {
+      ws.onmessage = (event) => {
         let msg: Record<string, unknown>;
         try {
           msg = JSON.parse(String(event.data)) as Record<string, unknown>;
         } catch {
           return;
         }
+        void handleIncomingPartyMessage(msg);
+      };
 
-        const type = typeof msg.type === 'string' ? msg.type : '';
-        if (type === 'pong') return;
-
-        if (type === 'party:error') {
-          setPartyError(typeof msg.error === 'string' ? msg.error : 'Unable to join room.');
-          return;
-        }
-
-        if (type === 'party:state') {
-          if (typeof msg.videoId === 'string') setRoomVideoId(msg.videoId);
-          if (typeof msg.videoTitle === 'string') setRoomVideoTitle(msg.videoTitle);
-          if (typeof msg.embedUrl === 'string') setRoomEmbedUrl(msg.embedUrl);
-          if (msg.kind === 'video' || msg.kind === 'iframe') setRoomKind(msg.kind);
-
-          const nextMembers = Array.isArray(msg.members) ? (msg.members as PartyMember[]) : [];
-          setMembers(nextMembers);
-          if (Array.isArray(msg.messages)) {
-            setMessages(msg.messages as PartyChatMessage[]);
-          }
-
-          if (typeof msg.isPlaying === 'boolean' && typeof msg.currentTime === 'number') {
-            applyVideoSyncFromServer(msg.isPlaying, msg.currentTime);
-          }
-
-          if (localStreamRef.current) {
-            for (const m of nextMembers) {
-              if (m.peerId !== myPeerId && myPeerId < m.peerId) {
-                void callPeer(m.peerId);
-              }
-            }
-          }
-          if (pendingChatQueueRef.current.length > 0 && ws.readyState === WebSocket.OPEN) {
-            const queued = pendingChatQueueRef.current.splice(0, 20);
-            for (const qm of queued) {
-              ws.send(JSON.stringify({ type: 'chat:send', id: qm.id, text: qm.text }));
-            }
-          }
-          return;
-        }
-
-        if (type === 'party:presence') {
-          const nextMembers = Array.isArray(msg.members) ? (msg.members as PartyMember[]) : [];
-          setMembers(nextMembers);
-
-          const activeSet = new Set(nextMembers.map((m) => m.peerId));
-          for (const existingPeerId of Array.from(peerConnectionsRef.current.keys())) {
-            if (!activeSet.has(existingPeerId)) {
-              cleanupPeerConnection(existingPeerId);
-            }
-          }
-          if (localStreamRef.current) {
-            for (const m of nextMembers) {
-              if (
-                m.peerId !== myPeerId &&
-                myPeerId < m.peerId &&
-                !peerConnectionsRef.current.has(m.peerId)
-              ) {
-                void callPeer(m.peerId);
-              }
-            }
-          }
-          return;
-        }
-
-        if (type === 'video:sync') {
-          if (typeof msg.videoId === 'string') setRoomVideoId(msg.videoId);
-          if (typeof msg.videoTitle === 'string') setRoomVideoTitle(msg.videoTitle);
-          if (typeof msg.embedUrl === 'string') setRoomEmbedUrl(msg.embedUrl);
-          if (msg.kind === 'video' || msg.kind === 'iframe') setRoomKind(msg.kind);
-
-          if (typeof msg.byName === 'string') {
-            setSyncNotice(`${msg.byName} synced playback`);
-          }
-          if (typeof msg.isPlaying === 'boolean' && typeof msg.currentTime === 'number') {
-            applyVideoSyncFromServer(msg.isPlaying, msg.currentTime);
-          }
-          return;
-        }
-
-        if (type === 'chat:message' && msg.message) {
-          const incoming = msg.message as PartyChatMessage;
-          setMessages((prev) =>
-            prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]
-          );
-          if (isFullDisplayRef.current && !fullDisplayChatOpenRef.current) {
-            if (incoming.peerId !== myPeerId) {
-              setUnreadFullDisplayCount((c) => c + 1);
-            }
-            setToastMessages((prev) =>
-              prev.some((m) => m.id === incoming.id) ? prev : [...prev.slice(-2), incoming]
-            );
-            window.setTimeout(() => {
-              setToastMessages((prev) => prev.filter((m) => m.id !== incoming.id));
-            }, 6000);
-          }
-          setTypingPeers((prev) => {
-            if (!prev[incoming.peerId]) return prev;
-            const next = { ...prev };
-            delete next[incoming.peerId];
-            return next;
-          });
-          return;
-        }
-
-        if (type === 'chat:typing' && typeof msg.peerId === 'string') {
-          const peer = msg.peerId;
-          const name = typeof msg.name === 'string' ? msg.name : 'Someone';
-          const isTyping = Boolean(msg.isTyping);
-          setTypingPeers((prev) => {
-            const next = { ...prev };
-            if (isTyping) next[peer] = name;
-            else delete next[peer];
-            return next;
-          });
-          return;
-        }
-
-        if (type === 'rtc:signal' && typeof msg.fromPeerId === 'string') {
-          const fromPeerId = msg.fromPeerId;
-          const signalType = msg.signalType;
-          try {
-            const pc = getOrCreatePeerConnection(fromPeerId);
-            if (signalType === 'offer' && msg.payload) {
-              if (pc.signalingState !== 'stable') {
-                if (myPeerId > fromPeerId) {
-                  // Glare guard: polite peer rolls back before accepting offer
-                  try {
-                    await pc.setLocalDescription({ type: 'rollback' });
-                  } catch {
-                    return;
-                  }
-                } else {
-                  return;
-                }
-              }
-              await pc.setRemoteDescription(
-                new RTCSessionDescription(msg.payload as RTCSessionDescriptionInit)
-              );
-              await flushPendingIce(pc, fromPeerId);
-              const answer = await pc.createAnswer();
-              await pc.setLocalDescription(answer);
-              ws.send(
-                JSON.stringify({
-                  type: 'rtc:signal',
-                  targetPeerId: fromPeerId,
-                  signalType: 'answer',
-                  payload: answer,
-                })
-              );
-            } else if (signalType === 'answer' && msg.payload) {
-              if (pc.signalingState === 'have-local-offer') {
-                await pc.setRemoteDescription(
-                  new RTCSessionDescription(msg.payload as RTCSessionDescriptionInit)
-                );
-                await flushPendingIce(pc, fromPeerId);
-              }
-            } else if (signalType === 'ice' && msg.payload) {
-              const cand = msg.payload as RTCIceCandidateInit;
-              if (!pc.remoteDescription) {
-                const queue = pendingIceByPeerRef.current.get(fromPeerId) ?? [];
-                queue.push(cand);
-                pendingIceByPeerRef.current.set(fromPeerId, queue);
-              } else {
-                await pc.addIceCandidate(new RTCIceCandidate(cand));
-              }
-            }
-          } catch {
-            // Ignore stale signaling race
-          }
+      ws.onerror = () => {
+        if (!wsOpened && !unmounted) {
+          void startHttpFallback();
         }
       };
 
@@ -728,17 +931,33 @@ export function WatchPartyRoom({
           window.clearInterval(heartbeatTimer);
           heartbeatTimer = null;
         }
+        if (wsOpenTimeout) {
+          window.clearTimeout(wsOpenTimeout);
+          wsOpenTimeout = null;
+        }
         if (unmounted) return;
-        setConnState('disconnected');
-        reconnectTimerRef.current = window.setTimeout(connect, 2200);
+        void startHttpFallback();
       };
     };
 
     connect();
     return () => {
       unmounted = true;
+      if (wsOpenTimeout) window.clearTimeout(wsOpenTimeout);
       if (heartbeatTimer) window.clearInterval(heartbeatTimer);
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
+      if (httpPollTimerRef.current !== null) {
+        window.clearInterval(httpPollTimerRef.current);
+        httpPollTimerRef.current = null;
+      }
+      if (transportModeRef.current === 'http') {
+        void fetch(apiUrl('/api/party/action'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          keepalive: true,
+          body: JSON.stringify({ roomId: activeRoomId, peerId: myPeerId, type: 'party:leave' }),
+        }).catch(() => {});
+      }
       wsRef.current?.close();
       wsRef.current = null;
     };
@@ -905,11 +1124,11 @@ export function WatchPartyRoom({
         const nextRoom = partyParam.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
         cleanupAllRtc();
         setMessages([]);
-        setRoomCodeInput(nextRoom);
+        setJoinCodeInput('');
         setActiveRoomId(nextRoom);
         setCustomLinkInput('');
         setShowMediaOptions(false);
-        setSyncNotice(`Joined Watch Party room ${nextRoom}.`);
+        setSyncNotice(`Connected to Watch Party code ${nextRoom}.`);
         return;
       }
     } catch {
@@ -1064,27 +1283,20 @@ export function WatchPartyRoom({
     }
   ) => {
     if (isRemoteSyncRef.current) return;
-    if (wsRef.current?.readyState !== WebSocket.OPEN) return;
-    wsRef.current.send(
-      JSON.stringify({
-        type: 'video:sync',
-        isPlaying,
-        currentTime,
-        ...(overrideVideo ?? {}),
-      })
-    );
+    sendPartyAction({
+      type: 'video:sync',
+      isPlaying,
+      currentTime,
+      ...(overrideVideo ?? {}),
+    });
   };
 
   const broadcastMediaState = (nextMic: boolean, nextCam: boolean) => {
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(
-        JSON.stringify({
-          type: 'media:state',
-          micEnabled: nextMic,
-          camEnabled: nextCam,
-        })
-      );
-    }
+    sendPartyAction({
+      type: 'media:state',
+      micEnabled: nextMic,
+      camEnabled: nextCam,
+    });
   };
 
   const handleToggleMic = async () => {
@@ -1102,6 +1314,7 @@ export function WatchPartyRoom({
             echoCancellation: true,
             noiseSuppression: true,
             autoGainControl: true,
+            channelCount: 1,
           },
         });
         const stream = localStreamRef.current ?? new MediaStream();
@@ -1138,14 +1351,33 @@ export function WatchPartyRoom({
       try {
         const wantAudio =
           !micEnabled && (localStreamRef.current?.getAudioTracks().length ?? 0) === 0;
+        const low = lowDataPartyRef.current;
         let camStream: MediaStream;
         try {
           camStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: 'user' },
-            audio: wantAudio ? { echoCancellation: true, noiseSuppression: true } : false,
+            video: low
+              ? {
+                  facingMode: 'user',
+                  width: { ideal: 320 },
+                  height: { ideal: 240 },
+                  frameRate: { ideal: 15, max: 18 },
+                }
+              : {
+                  facingMode: 'user',
+                  width: { ideal: 480 },
+                  height: { ideal: 360 },
+                  frameRate: { ideal: 24 },
+                },
+            audio: wantAudio
+              ? {
+                  echoCancellation: true,
+                  noiseSuppression: true,
+                  autoGainControl: true,
+                  channelCount: 1,
+                }
+              : false,
           });
         } catch {
-          // Retry video-only if audio combo failed on device
           camStream = await navigator.mediaDevices.getUserMedia({
             video: true,
             audio: false,
@@ -1176,7 +1408,6 @@ export function WatchPartyRoom({
       return;
     }
 
-    // Turn camera off cleanly so hardware camera light shuts off
     if (localStreamRef.current) {
       for (const vidTrack of localStreamRef.current.getVideoTracks()) {
         vidTrack.stop();
@@ -1205,20 +1436,18 @@ export function WatchPartyRoom({
     if (!text) return;
     const msgId = `msg-${myPeerId}-${Date.now().toString(36)}`;
 
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(
-        JSON.stringify({
-          type: 'chat:send',
-          id: msgId,
-          text,
-        })
-      );
-      if (!quickEmoji) {
+    const sent = sendPartyAction({
+      type: 'chat:send',
+      id: msgId,
+      text,
+    });
+    if (sent) {
+      if (!quickEmoji && wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({ type: 'chat:typing', isTyping: false }));
       }
     } else {
       pendingChatQueueRef.current.push({ id: msgId, text });
-      setSyncNotice('Reconnecting — message queued and will send shortly.');
+      setSyncNotice('Connecting — message queued and will send shortly.');
     }
 
     if (!quickEmoji) {
@@ -1241,7 +1470,8 @@ export function WatchPartyRoom({
   const handleRoomMovieSwitch = (videoId: string) => {
     const picked = catalogVideos.find((v) => v.id === videoId);
     if (!picked) return;
-    const srv = picked.servers.find((s) => s.kind === 'video') ?? picked.servers[0];
+    prewarmStreamForVideo(picked.servers);
+    const srv = pickPreferredPartyServer(picked, lowDataParty);
     if (!srv) return;
 
     window.speechSynthesis?.cancel();
@@ -1328,32 +1558,40 @@ export function WatchPartyRoom({
     }
   };
 
+  const handleCopyCodeOnly = async () => {
+    const ok = await copyTextSafe(activeRoomId);
+    if (ok) {
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 2000);
+    }
+  };
+
   const handleCopyInvite = async () => {
     const ok = await copyTextSafe(inviteUrl);
     if (ok) {
       setCopiedLink(true);
       window.setTimeout(() => setCopiedLink(false), 2000);
     } else {
-      setSyncNotice(`Share this Room Code: ${activeRoomId}`);
+      setSyncNotice(`Share this 6-Digit Code: ${activeRoomId}`);
     }
   };
 
   const handleJoinRoomSubmit = (e: FormEvent) => {
     e.preventDefault();
     setPartyError(null);
-    const parsed = parseAppInviteLink(roomCodeInput);
+    const parsed = parseAppInviteLink(joinCodeInput);
     const cleaned =
       parsed?.partyCode ||
-      roomCodeInput.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+      joinCodeInput.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
     if (cleaned.length < 4) {
-      setPartyError('Room code must be at least 4 letters/numbers (or paste a ?party= link).');
+      setPartyError('Enter friend’s 6-digit Party Code (e.g. 482916) or paste a link.');
       return;
     }
     cleanupAllRtc();
     setMessages([]);
-    setRoomCodeInput(cleaned);
+    setJoinCodeInput('');
     setActiveRoomId(cleaned);
-    setShowRoomSetup(false);
+    setSyncNotice(`Connecting to Party Code ${cleaned}...`);
   };
 
   const typingList = Object.values(typingPeers);
@@ -1361,28 +1599,59 @@ export function WatchPartyRoom({
 
   return (
     <div className="space-y-4">
-      {/* Compact Single-Row Room Status + WhatsApp Invite + Collapsible Room Switcher */}
-      <section className="rounded-2xl border border-zinc-800 bg-zinc-900/80 px-4 py-3 space-y-3">
+      {/* Always-Visible 6-Digit Code Connect Bar + WhatsApp Invite + Low Data Mode */}
+      <section className="rounded-2xl border border-zinc-800 bg-zinc-900/85 px-4 py-3 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <Users className="h-4 w-4 text-rose-500 shrink-0" aria-hidden="true" />
-            <div className="min-w-0">
-              <p className="text-xs sm:text-sm font-semibold text-white truncate">
-                Room <span className="font-mono-tabular text-rose-400">{activeRoomId}</span> ·{' '}
-                <span className="font-mono-tabular">{members.length}/10</span>{' '}
-                <span className="text-zinc-400 font-normal">
-                  ({connState === 'connected' ? 'Live' : 'Connecting'})
-                </span>
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={handleCopyCodeOnly}
+              title="Tap to copy your 6-digit Party Code"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-950/40 px-2.5 py-1 text-xs sm:text-sm font-semibold text-white hover:bg-rose-900/50 transition-colors"
+            >
+              <span>Your Code:</span>
+              <span className="font-mono-tabular tracking-widest text-rose-300">
+                {activeRoomId}
+              </span>
+              {copiedCode ? (
+                <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+              ) : (
+                <Copy className="h-3 w-3 text-rose-300" aria-hidden="true" />
+              )}
+            </button>
+
+            <span className="text-xs font-medium text-zinc-200">
+              <span className="font-mono-tabular">{members.length}/10</span>{' '}
+              <span
+                className={
+                  connState === 'connected' ? 'text-emerald-400 font-semibold' : 'text-amber-400'
+                }
+              >
+                ({connState === 'connected' ? 'Live' : 'Connecting'})
+              </span>
+            </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setLowDataParty((v) => !v)}
+              title="Toggle low mobile data usage for movie & call"
+              className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                lowDataParty
+                  ? 'border-emerald-500/50 bg-emerald-950/60 text-emerald-300'
+                  : 'border-zinc-700 bg-zinc-950 text-zinc-300 hover:bg-zinc-800'
+              }`}
+            >
+              <span>{lowDataParty ? 'Low Data ON' : 'HD Mode'}</span>
+            </button>
+
             <a
               href={whatsappHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 whitespace-nowrap shrink-0"
             >
               <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>WhatsApp</span>
@@ -1391,7 +1660,7 @@ export function WatchPartyRoom({
             <button
               type="button"
               onClick={handleCopyInvite}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap shrink-0"
             >
               {copiedLink ? (
                 <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
@@ -1404,10 +1673,10 @@ export function WatchPartyRoom({
             <button
               type="button"
               onClick={() => setShowRoomSetup((s) => !s)}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:bg-zinc-800 whitespace-nowrap shrink-0"
             >
               <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Room</span>
+              <span>Name</span>
               {showRoomSetup ? (
                 <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
               ) : (
@@ -1417,57 +1686,97 @@ export function WatchPartyRoom({
           </div>
         </div>
 
-        {/* Collapsible Name / Room Code / Join Form */}
-        {showRoomSetup && (
-          <form
-            onSubmit={handleJoinRoomSubmit}
-            className="grid grid-cols-1 gap-2.5 sm:grid-cols-12 border-t border-zinc-800 pt-3"
+        {/* Always-Visible Friend 6-Digit Number Code Join Strip (No broken links needed!) */}
+        <form
+          onSubmit={handleJoinRoomSubmit}
+          className="flex flex-wrap items-center gap-2 border-t border-zinc-800/80 pt-2.5"
+        >
+          <input
+            type="text"
+            inputMode="numeric"
+            value={joinCodeInput}
+            onChange={(e) =>
+              setJoinCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12))
+            }
+            placeholder="Friend's 6-digit code (e.g. 482916)"
+            aria-label="Enter friend's 6-digit watch party code"
+            className="font-mono-tabular flex-1 min-w-[180px] min-h-[40px] rounded-xl border border-zinc-700 bg-zinc-950 px-3 text-xs font-semibold tracking-wider text-white placeholder:tracking-normal placeholder:font-normal placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-500 whitespace-nowrap"
           >
-            <div className="sm:col-span-4">
-              <input
-                type="text"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Your Name (e.g. Rahul / Priya)"
-                aria-label="Your display name"
-                className="w-full min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
-              />
-            </div>
-            <div className="sm:col-span-4">
-              <input
-                type="text"
-                value={roomCodeInput}
-                onChange={(e) => setRoomCodeInput(e.target.value.toUpperCase())}
-                placeholder="Room Code"
-                aria-label="Watch party room code"
-                className="font-mono-tabular w-full min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 uppercase focus:border-rose-500 focus:outline-none"
-              />
-            </div>
-            <div className="sm:col-span-4 flex items-center gap-2">
-              <button
-                type="submit"
-                className="flex-1 inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-500 whitespace-nowrap"
-              >
-                <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Join Room</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const fresh = makeRoomCode();
-                  setRoomCodeInput(fresh);
-                  cleanupAllRtc();
-                  setMessages([]);
-                  setActiveRoomId(fresh);
-                  setShowRoomSetup(false);
-                }}
-                className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-zinc-700 bg-zinc-950 px-3 text-xs font-medium text-zinc-300 hover:bg-zinc-800 whitespace-nowrap"
-              >
-                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>New</span>
-              </button>
-            </div>
-          </form>
+            <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Connect</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const fresh = makeRoomCode();
+              cleanupAllRtc();
+              setMessages([]);
+              setJoinCodeInput('');
+              setActiveRoomId(fresh);
+              setSyncNotice(`Created new 6-digit Party Code ${fresh}`);
+            }}
+            className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-zinc-700 bg-zinc-950 px-3 text-xs font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>New Code</span>
+          </button>
+        </form>
+
+        {/* Collapsible Display Name Editor */}
+        {showRoomSetup && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-zinc-800/80 pt-2.5">
+            <input
+              type="text"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              placeholder="Your Name (e.g. Rahul / Priya)"
+              aria-label="Your display name"
+              className="flex-1 min-w-[180px] min-h-[38px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 focus:border-rose-500 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const clean = displayName.trim() || 'Viewer';
+                if (wsRef.current?.readyState === WebSocket.OPEN) {
+                  wsRef.current.send(
+                    JSON.stringify({
+                      type: 'party:join',
+                      roomId: activeRoomId,
+                      peerId: myPeerId,
+                      name: clean,
+                      micEnabled,
+                      camEnabled,
+                    })
+                  );
+                } else {
+                  void fetch(apiUrl('/api/party/join'), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      roomId: activeRoomId,
+                      peerId: myPeerId,
+                      name: clean,
+                      micEnabled,
+                      camEnabled,
+                    }),
+                  })
+                    .then((r) => (r.ok ? r.json() : null))
+                    .then((d: { members?: PartyMember[] } | null) => {
+                      if (d && Array.isArray(d.members)) setMembers(d.members);
+                    })
+                    .catch(() => {});
+                }
+                setShowRoomSetup(false);
+              }}
+              className="min-h-[38px] rounded-xl bg-rose-600 px-3.5 text-xs font-semibold text-white hover:bg-rose-500"
+            >
+              Save Name
+            </button>
+          </div>
         )}
 
         {partyError && (
@@ -1520,12 +1829,13 @@ export function WatchPartyRoom({
                       videoRef={videoRef}
                       streamUrl={resolveMediaUrl(roomEmbedUrl)}
                       enabled={roomKind === 'video'}
+                      dataSaver={lowDataParty}
                     />
                     <video
                       ref={videoRef}
                       key={roomEmbedUrl}
                       src={isHlsStreamUrl(resolveMediaUrl(roomEmbedUrl)) ? undefined : resolveMediaUrl(roomEmbedUrl)}
-                      preload={dataSaver ? 'metadata' : 'auto'}
+                      preload={lowDataParty ? 'metadata' : 'auto'}
                       controls={!isFullDisplay}
                       controlsList="nodownload nofullscreen"
                       playsInline
@@ -1592,7 +1902,7 @@ export function WatchPartyRoom({
                     embedUrl={roomEmbedUrl}
                     title={roomVideoTitle}
                     posterUrl={activeCatalogItem?.posterUrl}
-                    dataSaver={dataSaver}
+                    dataSaver={lowDataParty}
                     compact
                     isFullDisplay={isFullDisplay}
                     controlsVisible={hudVisible}
@@ -2055,8 +2365,8 @@ export function WatchPartyRoom({
                         onClick={handleToggleMic}
                         className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                           micEnabled
-                            ? 'border-emerald-500 bg-emerald-600 text-white'
-                            : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                            ? 'border-emerald-400 bg-emerald-600 text-white shadow-sm'
+                            : 'border-emerald-500/40 bg-emerald-950/50 text-emerald-200 hover:bg-emerald-600 hover:text-white'
                         }`}
                       >
                         {micEnabled ? (
@@ -2072,8 +2382,8 @@ export function WatchPartyRoom({
                         onClick={handleToggleCam}
                         className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                           camEnabled
-                            ? 'border-rose-500 bg-rose-600 text-white'
-                            : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                            ? 'border-sky-400 bg-sky-600 text-white shadow-sm'
+                            : 'border-sky-500/40 bg-sky-950/50 text-sky-200 hover:bg-sky-600 hover:text-white'
                         }`}
                       >
                         {camEnabled ? (
@@ -2587,11 +2897,13 @@ function RoomHlsBinder({
   videoRef,
   streamUrl,
   enabled,
+  dataSaver = false,
 }: {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   streamUrl: string;
   enabled: boolean;
+  dataSaver?: boolean;
 }) {
-  useHlsVideo(videoRef, streamUrl, enabled);
+  useHlsVideo(videoRef, streamUrl, enabled, undefined, { dataSaver });
   return null;
 }

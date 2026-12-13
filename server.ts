@@ -7401,6 +7401,7 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
   // --- Social Reels, Follow, Direct SMS & WhatsApp-Style Calling Store ---
   interface SocialProfileRecord {
     userId: string;
+    connectCode: string;
     displayName: string;
     handle: string;
     avatarColor: string;
@@ -7450,13 +7451,44 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
   }
 
   const socialUsers = new Map<string, SocialProfileRecord>();
+  const socialCodeToUserId = new Map<string, string>();
   const socialSocketsByUserId = new Map<string, Set<WebSocket>>();
+  const socialHttpQueueByUserId = new Map<string, Array<Record<string, unknown>>>();
   const socialFollows = new Map<string, Set<string>>();
   const dmThreads = new Map<string, DirectMessageRecord[]>();
   const customReels: ReelRecord[] = [];
   const reelLikes = new Map<string, Set<string>>();
   const reelComments = new Map<string, SocialCommentRecord[]>();
   const reelsFeedCache = new Map<string, { expiresAt: number; items: ReelRecord[] }>();
+
+  function deriveConnectCodeForUser(userId: string, preferred?: unknown): string {
+    if (typeof preferred === 'string') {
+      const cleaned = preferred.replace(/\D/g, '').slice(0, 6);
+      if (cleaned.length === 6) {
+        const owner = socialCodeToUserId.get(cleaned);
+        if (!owner || owner === userId) return cleaned;
+      }
+    }
+    const existing = socialUsers.get(userId)?.connectCode;
+    if (existing && /^\d{6}$/.test(existing)) return existing;
+    let hash = 0;
+    for (let i = 0; i < userId.length; i++) {
+      hash = (hash * 31 + userId.charCodeAt(i)) >>> 0;
+    }
+    let code = String(100000 + (hash % 900000));
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const owner = socialCodeToUserId.get(code);
+      if (!owner || owner === userId) return code;
+      code = String(100000 + ((hash + attempt * 7919) % 900000));
+    }
+    return code;
+  }
+
+  function isUserActiveOnline(u: SocialProfileRecord): boolean {
+    const sockets = socialSocketsByUserId.get(u.userId);
+    if (sockets && sockets.size > 0) return true;
+    return u.online && Date.now() - u.lastSeenAt < 30_000;
+  }
 
   function getDmThreadKey(userA: string, userB: string): string {
     return userA < userB ? `${userA}::${userB}` : `${userB}::${userA}`;
@@ -7481,6 +7513,10 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
 
   function serializeSocialUsers() {
     return Array.from(socialUsers.values())
+      .map((u) => ({
+        ...u,
+        online: isUserActiveOnline(u),
+      }))
       .sort((a, b) => {
         if (a.online !== b.online) return a.online ? -1 : 1;
         return b.lastSeenAt - a.lastSeenAt;
@@ -7488,6 +7524,7 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
       .slice(0, 120)
       .map((u) => ({
         userId: u.userId,
+        connectCode: u.connectCode,
         displayName: u.displayName,
         handle: u.handle,
         avatarColor: u.avatarColor,
@@ -7498,14 +7535,33 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
       }));
   }
 
+  function queueSocialHttpEvent(userId: string, payload: unknown) {
+    if (!userId || !payload || typeof payload !== 'object') return;
+    let queue = socialHttpQueueByUserId.get(userId);
+    if (!queue) {
+      queue = [];
+      socialHttpQueueByUserId.set(userId, queue);
+    }
+    queue.push(payload as Record<string, unknown>);
+    if (queue.length > 60) {
+      queue.splice(0, queue.length - 60);
+    }
+  }
+
   function sendToUser(userId: string, payload: unknown) {
     const sockets = socialSocketsByUserId.get(userId);
-    if (!sockets || sockets.size === 0) return;
-    const encoded = JSON.stringify(payload);
-    for (const sock of sockets) {
-      if (sock.readyState === sock.OPEN) {
-        sock.send(encoded);
+    let sentOverWs = false;
+    if (sockets && sockets.size > 0) {
+      const encoded = JSON.stringify(payload);
+      for (const sock of sockets) {
+        if (sock.readyState === sock.OPEN) {
+          sock.send(encoded);
+          sentOverWs = true;
+        }
       }
+    }
+    if (!sentOverWs) {
+      queueSocialHttpEvent(userId, payload);
     }
   }
 
@@ -8335,6 +8391,10 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
           webAppUrl: customAppDomain,
           updatedAt: Date.now(),
         };
+      } else if (sharedState.appRelease.webAppUrl) {
+        const nextRelease = { ...sharedState.appRelease, updatedAt: Date.now() };
+        delete nextRelease.webAppUrl;
+        sharedState.appRelease = nextRelease;
       }
       saveSharedState();
       broadcastSocial({ type: 'domain:update', domainConfig: nextDomainConfig });
@@ -9180,7 +9240,9 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     micEnabled: boolean;
     camEnabled: boolean;
     joinedAt: number;
-    ws: WebSocket;
+    lastSeenAt: number;
+    ws: WebSocket | null;
+    pendingEvents: Array<Record<string, unknown>>;
   }
 
   interface PartyChatMessage {
@@ -9212,6 +9274,25 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     return cleaned.length >= 4 ? cleaned : 'PARTY1';
   }
 
+  function pruneInactiveHttpMembers(room: PartyRoomState): void {
+    const now = Date.now();
+    let changed = false;
+    for (const [pid, m] of room.members.entries()) {
+      if (!m.ws && now - m.lastSeenAt > 25_000) {
+        room.members.delete(pid);
+        changed = true;
+      }
+    }
+    if (room.members.size === 0) {
+      partyRooms.delete(room.roomId);
+    } else if (changed) {
+      broadcastToRoom(room, {
+        type: 'party:presence',
+        members: serializeMembers(room),
+      });
+    }
+  }
+
   function serializeMembers(room: PartyRoomState) {
     return Array.from(room.members.values()).map((m) => ({
       peerId: m.peerId,
@@ -9228,15 +9309,509 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
     return Number((room.currentTime + Math.max(0, (Date.now() - room.updatedAt) / 1000)).toFixed(2));
   }
 
-  function broadcastToRoom(room: PartyRoomState, payload: unknown, excludePeerId?: string) {
-    const encoded = JSON.stringify(payload);
-    for (const member of room.members.values()) {
-      if (excludePeerId && member.peerId === excludePeerId) continue;
-      if (member.ws.readyState === member.ws.OPEN) {
-        member.ws.send(encoded);
-      }
+  function deliverToMember(member: PartyMemberRecord, payload: Record<string, unknown>) {
+    if (member.ws && member.ws.readyState === member.ws.OPEN) {
+      member.ws.send(JSON.stringify(payload));
+      return;
+    }
+    member.pendingEvents.push(payload);
+    if (member.pendingEvents.length > 60) {
+      member.pendingEvents.splice(0, member.pendingEvents.length - 60);
     }
   }
+
+  function broadcastToRoom(room: PartyRoomState, payload: unknown, excludePeerId?: string) {
+    const msgObj = payload as Record<string, unknown>;
+    for (const member of room.members.values()) {
+      if (excludePeerId && member.peerId === excludePeerId) continue;
+      deliverToMember(member, msgObj);
+    }
+  }
+
+  // HTTP Fallback Endpoints for Watch Party (Works even when WebSocket is blocked on mobile networks!)
+  app.post('/api/party/join', (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const roomId = sanitizeRoomCode(typeof body.roomId === 'string' ? body.roomId : 'PARTY1');
+    const peerId =
+      typeof body.peerId === 'string' && body.peerId.trim()
+        ? body.peerId.trim().slice(0, 32)
+        : `peer-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const cleanName =
+      typeof body.name === 'string' && body.name.trim()
+        ? body.name.trim().slice(0, 24)
+        : 'Guest';
+
+    let room = partyRooms.get(roomId);
+    if (!room) {
+      const snap = (body.videoSnapshot ?? {}) as {
+        videoId?: string;
+        videoTitle?: string;
+        embedUrl?: string;
+        kind?: 'video' | 'iframe';
+      };
+      room = {
+        roomId,
+        videoId: typeof snap.videoId === 'string' ? snap.videoId : 'open-sintel',
+        videoTitle: typeof snap.videoTitle === 'string' ? snap.videoTitle : 'Sintel',
+        embedUrl:
+          typeof snap.embedUrl === 'string' && snap.embedUrl
+            ? snap.embedUrl
+            : '/api/dub/demo-video.mp4',
+        kind: snap.kind === 'iframe' ? 'iframe' : 'video',
+        isPlaying: false,
+        currentTime: 0,
+        updatedAt: Date.now(),
+        members: new Map(),
+        messages: [],
+      };
+      partyRooms.set(roomId, room);
+    } else {
+      pruneInactiveHttpMembers(room);
+    }
+
+    if (!room.members.has(peerId) && room.members.size >= MAX_PARTY_SIZE) {
+      res.status(409).json({ error: `Room ${roomId} is full (max ${MAX_PARTY_SIZE} people).` });
+      return;
+    }
+
+    const existing = room.members.get(peerId);
+    const color = existing?.color ?? MEMBER_COLORS[room.members.size % MEMBER_COLORS.length];
+    const memberRecord: PartyMemberRecord = {
+      peerId,
+      name: cleanName,
+      color,
+      micEnabled: Boolean(body.micEnabled),
+      camEnabled: Boolean(body.camEnabled),
+      joinedAt: existing?.joinedAt ?? Date.now(),
+      lastSeenAt: Date.now(),
+      ws: existing?.ws ?? null,
+      pendingEvents: existing?.pendingEvents ?? [],
+    };
+    room.members.set(peerId, memberRecord);
+
+    broadcastToRoom(
+      room,
+      {
+        type: 'party:presence',
+        members: serializeMembers(room),
+      },
+      peerId
+    );
+
+    res.json({
+      ok: true,
+      roomId: room.roomId,
+      peerId,
+      videoId: room.videoId,
+      videoTitle: room.videoTitle,
+      embedUrl: room.embedUrl,
+      kind: room.kind,
+      isPlaying: room.isPlaying,
+      currentTime: getDriftedTime(room),
+      members: serializeMembers(room),
+      messages: room.messages,
+    });
+  });
+
+  app.get('/api/party/poll', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const roomId = sanitizeRoomCode(typeof req.query.roomId === 'string' ? req.query.roomId : '');
+    const peerId = typeof req.query.peerId === 'string' ? req.query.peerId.trim().slice(0, 32) : '';
+    const room = partyRooms.get(roomId);
+    if (!room) {
+      res.status(404).json({ error: 'Room not found yet.' });
+      return;
+    }
+    pruneInactiveHttpMembers(room);
+    const member = peerId ? room.members.get(peerId) : undefined;
+    let events: Array<Record<string, unknown>> = [];
+    if (member) {
+      member.lastSeenAt = Date.now();
+      events = member.pendingEvents.splice(0, member.pendingEvents.length);
+    }
+    res.json({
+      ok: true,
+      roomId: room.roomId,
+      videoId: room.videoId,
+      videoTitle: room.videoTitle,
+      embedUrl: room.embedUrl,
+      kind: room.kind,
+      isPlaying: room.isPlaying,
+      currentTime: getDriftedTime(room),
+      members: serializeMembers(room),
+      messages: room.messages,
+      events,
+    });
+  });
+
+  app.post('/api/party/action', (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const roomId = sanitizeRoomCode(typeof body.roomId === 'string' ? body.roomId : '');
+    const peerId = typeof body.peerId === 'string' ? body.peerId.trim().slice(0, 32) : '';
+    const type = typeof body.type === 'string' ? body.type : '';
+    const room = partyRooms.get(roomId);
+    if (!room) {
+      res.status(404).json({ error: 'Room closed or expired.' });
+      return;
+    }
+    const sender = room.members.get(peerId);
+    if (!sender) {
+      res.status(403).json({ error: 'Not joined to room yet.' });
+      return;
+    }
+    sender.lastSeenAt = Date.now();
+
+    if (type === 'video:sync') {
+      if (typeof body.videoId === 'string' && typeof body.embedUrl === 'string') {
+        room.videoId = body.videoId;
+        room.videoTitle = typeof body.videoTitle === 'string' ? body.videoTitle : room.videoTitle;
+        room.embedUrl = body.embedUrl;
+        room.kind = body.kind === 'iframe' ? 'iframe' : 'video';
+      }
+      if (typeof body.isPlaying === 'boolean') room.isPlaying = body.isPlaying;
+      if (typeof body.currentTime === 'number' && Number.isFinite(body.currentTime)) {
+        room.currentTime = Math.max(0, body.currentTime);
+      }
+      room.updatedAt = Date.now();
+      broadcastToRoom(
+        room,
+        {
+          type: 'video:sync',
+          byName: sender.name,
+          videoId: room.videoId,
+          videoTitle: room.videoTitle,
+          embedUrl: room.embedUrl,
+          kind: room.kind,
+          isPlaying: room.isPlaying,
+          currentTime: room.currentTime,
+        },
+        peerId
+      );
+      res.json({ ok: true });
+      return;
+    }
+
+    if (type === 'chat:send') {
+      const text = typeof body.text === 'string' ? body.text.trim().slice(0, 500) : '';
+      const id =
+        typeof body.id === 'string' && body.id
+          ? body.id
+          : `msg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      if (text && !room.messages.some((m) => m.id === id)) {
+        const chatMsg: PartyChatMessage = {
+          id,
+          peerId,
+          senderName: sender.name,
+          senderColor: sender.color,
+          text,
+          createdAt: Date.now(),
+        };
+        room.messages.push(chatMsg);
+        if (room.messages.length > 80) room.messages.splice(0, room.messages.length - 80);
+        broadcastToRoom(room, { type: 'chat:message', message: chatMsg });
+      }
+      res.json({ ok: true });
+      return;
+    }
+
+    if (type === 'voice:state' || type === 'media:state') {
+      if (typeof body.micEnabled === 'boolean') sender.micEnabled = body.micEnabled;
+      if (typeof body.camEnabled === 'boolean') sender.camEnabled = body.camEnabled;
+      broadcastToRoom(room, { type: 'party:presence', members: serializeMembers(room) });
+      res.json({ ok: true });
+      return;
+    }
+
+    if (type === 'rtc:signal') {
+      const targetPeerId = typeof body.targetPeerId === 'string' ? body.targetPeerId : '';
+      const target = room.members.get(targetPeerId);
+      if (target) {
+        deliverToMember(target, {
+          type: 'rtc:signal',
+          fromPeerId: peerId,
+          signalType: body.signalType,
+          payload: body.payload,
+        });
+      }
+      res.json({ ok: true });
+      return;
+    }
+
+    if (type === 'party:leave') {
+      room.members.delete(peerId);
+      if (room.members.size === 0) {
+        partyRooms.delete(room.roomId);
+      } else {
+        broadcastToRoom(room, { type: 'party:presence', members: serializeMembers(room) });
+      }
+      res.json({ ok: true });
+      return;
+    }
+
+    res.json({ ok: true });
+  });
+
+  // HTTP Fallback & 6-Digit Connect Code Endpoints for Social Chat & WhatsApp Calling
+  function handleSocialAuthProfile(msg: Record<string, unknown>): {
+    profile: SocialProfileRecord;
+    myThreads: Record<string, DirectMessageRecord[]>;
+  } {
+    const uid =
+      sanitizeUserId(msg.userId) ||
+      `usr-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
+    const displayName =
+      typeof msg.displayName === 'string' && msg.displayName.trim()
+        ? msg.displayName.trim().slice(0, 28)
+        : 'OpenFrame User';
+    const rawHandle =
+      typeof msg.handle === 'string' && msg.handle.trim()
+        ? msg.handle.trim().slice(0, 28)
+        : `@${displayName.toLowerCase().replace(/[^a-z0-9]+/g, '') || uid.slice(0, 8)}`;
+    const avatarColor =
+      typeof msg.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(msg.avatarColor)
+        ? msg.avatarColor
+        : MEMBER_COLORS[socialUsers.size % MEMBER_COLORS.length];
+    const connectCode = deriveConnectCodeForUser(uid, msg.connectCode);
+    const profile: SocialProfileRecord = {
+      userId: uid,
+      connectCode,
+      displayName,
+      handle: rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`,
+      avatarColor,
+      online: true,
+      lastSeenAt: Date.now(),
+    };
+    socialUsers.set(uid, profile);
+    socialCodeToUserId.set(connectCode, uid);
+
+    const myThreads: Record<string, DirectMessageRecord[]> = {};
+    for (const [tKey, list] of dmThreads.entries()) {
+      const [a, b] = tKey.split('::');
+      if (a === uid || b === uid) {
+        const partnerId = a === uid ? b : a;
+        myThreads[partnerId] = list.slice(-80);
+      }
+    }
+    return { profile, myThreads };
+  }
+
+  app.post('/api/social/auth', (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const { profile, myThreads } = handleSocialAuthProfile(body);
+    broadcastSocial({ type: 'social:users', users: serializeSocialUsers() });
+    const queued = socialHttpQueueByUserId.get(profile.userId);
+    const events = queued ? queued.splice(0, queued.length) : [];
+    res.json({
+      ok: true,
+      me: {
+        ...profile,
+        followersCount: countFollowers(profile.userId),
+        followingCount: getFollowingList(profile.userId).length,
+      },
+      users: serializeSocialUsers(),
+      followingIds: getFollowingList(profile.userId),
+      threads: myThreads,
+      catalogRevision: sharedState.catalogRevision,
+      appRelease: sharedState.appRelease,
+      adConfig: sharedState.adConfig,
+      domainConfig: sharedState.domainConfig,
+      events,
+    });
+  });
+
+  app.get('/api/social/poll', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const uid = sanitizeUserId(req.query.userId);
+    if (!uid) {
+      res.status(400).json({ error: 'userId required' });
+      return;
+    }
+    const me = socialUsers.get(uid);
+    if (me) {
+      me.online = true;
+      me.lastSeenAt = Date.now();
+    }
+    const queued = socialHttpQueueByUserId.get(uid);
+    const events = queued ? queued.splice(0, queued.length) : [];
+    res.json({
+      ok: true,
+      users: serializeSocialUsers(),
+      events,
+    });
+  });
+
+  app.get('/api/social/by-code', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const code = typeof req.query.code === 'string' ? req.query.code.replace(/\D/g, '').slice(0, 6) : '';
+    if (code.length !== 6) {
+      res.status(400).json({ error: 'Enter a valid 6-digit Connect Code.' });
+      return;
+    }
+    const uid = socialCodeToUserId.get(code);
+    const profile = uid ? socialUsers.get(uid) : undefined;
+    if (!profile) {
+      res.status(404).json({ error: `No active user found with code ${code}. Ask them to open CinePulse.` });
+      return;
+    }
+    res.json({
+      ok: true,
+      user: {
+        userId: profile.userId,
+        connectCode: profile.connectCode,
+        displayName: profile.displayName,
+        handle: profile.handle,
+        avatarColor: profile.avatarColor,
+        online: isUserActiveOnline(profile),
+        lastSeenAt: profile.lastSeenAt,
+        followersCount: countFollowers(profile.userId),
+        followingCount: (socialFollows.get(profile.userId) ?? new Set()).size,
+      },
+    });
+  });
+
+  app.post('/api/social/action', (req: Request, res: Response) => {
+    const msg = (req.body ?? {}) as Record<string, unknown>;
+    const myUserId = sanitizeUserId(msg.userId);
+    const me = myUserId ? socialUsers.get(myUserId) : undefined;
+    if (!me) {
+      res.status(401).json({ error: 'User session not registered yet.' });
+      return;
+    }
+    me.online = true;
+    me.lastSeenAt = Date.now();
+    const type = typeof msg.type === 'string' ? msg.type : '';
+
+    if (type === 'social:follow') {
+      const targetUserId = sanitizeUserId(msg.targetUserId);
+      if (targetUserId && targetUserId !== myUserId) {
+        let set = socialFollows.get(myUserId);
+        if (!set) {
+          set = new Set();
+          socialFollows.set(myUserId, set);
+        }
+        const nowFollowing = !set.has(targetUserId);
+        if (nowFollowing) set.add(targetUserId);
+        else set.delete(targetUserId);
+        sendToUser(myUserId, {
+          type: 'social:follow_update',
+          followerId: myUserId,
+          targetUserId,
+          following: nowFollowing,
+          followingIds: Array.from(set),
+          targetFollowersCount: countFollowers(targetUserId),
+        });
+        sendToUser(targetUserId, {
+          type: 'social:follow_update',
+          followerId: myUserId,
+          targetUserId,
+          following: nowFollowing,
+          targetFollowersCount: countFollowers(targetUserId),
+        });
+        broadcastSocial({ type: 'social:users', users: serializeSocialUsers() });
+      }
+      res.json({ ok: true });
+      return;
+    }
+
+    if (type === 'dm:send') {
+      const toUserId = sanitizeUserId(msg.toUserId);
+      const text = typeof msg.text === 'string' ? msg.text.trim().slice(0, 800) : '';
+      const id =
+        typeof msg.id === 'string' && msg.id.trim()
+          ? msg.id.trim().slice(0, 64)
+          : `dm-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
+      if (toUserId && toUserId !== myUserId && text) {
+        const tKey = getDmThreadKey(myUserId, toUserId);
+        let thread = dmThreads.get(tKey);
+        if (!thread) {
+          thread = [];
+          dmThreads.set(tKey, thread);
+        }
+        if (!thread.some((m) => m.id === id)) {
+          const dmMsg: DirectMessageRecord = {
+            id,
+            threadKey: tKey,
+            fromUserId: myUserId,
+            toUserId,
+            text,
+            createdAt: Date.now(),
+          };
+          thread.push(dmMsg);
+          if (thread.length > 120) thread.splice(0, thread.length - 120);
+          sendToUser(myUserId, { type: 'dm:message', partnerId: toUserId, message: dmMsg });
+          sendToUser(toUserId, { type: 'dm:message', partnerId: myUserId, message: dmMsg });
+        }
+      }
+      res.json({ ok: true });
+      return;
+    }
+
+    if (type === 'call:ring') {
+      const toUserId = sanitizeUserId(msg.toUserId);
+      const callId =
+        typeof msg.callId === 'string' && msg.callId.trim()
+          ? msg.callId.trim().slice(0, 64)
+          : `call-${Date.now().toString(36)}`;
+      const mode = msg.mode === 'video' ? 'video' : 'audio';
+      const targetProfile = toUserId ? socialUsers.get(toUserId) : undefined;
+      if (!targetProfile || !isUserActiveOnline(targetProfile)) {
+        res.json({
+          ok: false,
+          unavailable: true,
+          reason: 'Friend is offline right now — ask them to open CinePulse or send a 6-digit Watch Party code!',
+        });
+        return;
+      }
+      sendToUser(toUserId, {
+        type: 'call:incoming',
+        callId,
+        mode,
+        fromUser: {
+          userId: me.userId,
+          connectCode: me.connectCode,
+          displayName: me.displayName,
+          handle: me.handle,
+          avatarColor: me.avatarColor,
+        },
+      });
+      res.json({ ok: true });
+      return;
+    }
+
+    if (type === 'call:accept' || type === 'call:decline' || type === 'call:hangup') {
+      const toUserId = sanitizeUserId(msg.toUserId);
+      const callId = typeof msg.callId === 'string' ? msg.callId.slice(0, 64) : '';
+      const mappedType =
+        type === 'call:accept'
+          ? 'call:accepted'
+          : type === 'call:decline'
+          ? 'call:declined'
+          : 'call:ended';
+      if (toUserId && callId) {
+        sendToUser(toUserId, { type: mappedType, callId, fromUserId: myUserId });
+      }
+      res.json({ ok: true });
+      return;
+    }
+
+    if (type === 'call:signal') {
+      const toUserId = sanitizeUserId(msg.toUserId);
+      const callId = typeof msg.callId === 'string' ? msg.callId.slice(0, 64) : '';
+      if (toUserId && callId) {
+        sendToUser(toUserId, {
+          type: 'call:signal',
+          callId,
+          fromUserId: myUserId,
+          signalType: msg.signalType,
+          payload: msg.payload,
+        });
+      }
+      res.json({ ok: true });
+      return;
+    }
+
+    res.json({ ok: true });
+  });
 
   server.on('upgrade', (request, socket, head) => {
     const reqUrl = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`);
@@ -9355,15 +9930,19 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
 
         myPeerId = requestedPeerId;
         joinedRoom = room;
-        const color = MEMBER_COLORS[room.members.size % MEMBER_COLORS.length];
+        const existingMember = room.members.get(myPeerId);
+        const color =
+          existingMember?.color ?? MEMBER_COLORS[room.members.size % MEMBER_COLORS.length];
         const memberRecord: PartyMemberRecord = {
           peerId: myPeerId,
           name: cleanName,
           color,
           micEnabled: Boolean(msg.micEnabled),
           camEnabled: Boolean(msg.camEnabled),
-          joinedAt: Date.now(),
+          joinedAt: existingMember?.joinedAt ?? Date.now(),
+          lastSeenAt: Date.now(),
           ws,
+          pendingEvents: existingMember?.pendingEvents ?? [],
         };
         room.members.set(myPeerId, memberRecord);
 
@@ -9489,21 +10068,21 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
       if (type === 'rtc:signal') {
         const targetPeerId = typeof msg.targetPeerId === 'string' ? msg.targetPeerId : '';
         const target = room.members.get(targetPeerId);
-        if (target && target.ws.readyState === target.ws.OPEN) {
-          target.ws.send(
-            JSON.stringify({
-              type: 'rtc:signal',
-              fromPeerId: myPeerId,
-              signalType: msg.signalType,
-              payload: msg.payload,
-            })
-          );
+        if (target) {
+          deliverToMember(target, {
+            type: 'rtc:signal',
+            fromPeerId: myPeerId,
+            signalType: msg.signalType,
+            payload: msg.payload,
+          });
         }
       }
     });
 
     ws.on('close', () => {
       if (!joinedRoom || !myPeerId) return;
+      const member = joinedRoom.members.get(myPeerId);
+      if (member && member.ws !== ws) return;
       joinedRoom.members.delete(myPeerId);
       if (joinedRoom.members.size === 0) {
         partyRooms.delete(joinedRoom.roomId);
@@ -9676,64 +10255,29 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
       }
 
       if (type === 'social:auth') {
-        const uid =
-          sanitizeUserId(msg.userId) ||
-          `usr-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
-        const displayName =
-          typeof msg.displayName === 'string' && msg.displayName.trim()
-            ? msg.displayName.trim().slice(0, 28)
-            : 'OpenFrame User';
-        const rawHandle =
-          typeof msg.handle === 'string' && msg.handle.trim()
-            ? msg.handle.trim().slice(0, 28)
-            : `@${displayName.toLowerCase().replace(/[^a-z0-9]+/g, '') || uid.slice(0, 8)}`;
-        const avatarColor =
-          typeof msg.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(msg.avatarColor)
-            ? msg.avatarColor
-            : MEMBER_COLORS[socialUsers.size % MEMBER_COLORS.length];
-
-        if (myUserId && myUserId !== uid) {
+        if (myUserId && typeof msg.userId === 'string' && myUserId !== msg.userId) {
           socialSocketsByUserId.get(myUserId)?.delete(ws);
         }
+        const { profile, myThreads } = handleSocialAuthProfile(msg);
+        myUserId = profile.userId;
 
-        myUserId = uid;
-        const profile: SocialProfileRecord = {
-          userId: uid,
-          displayName,
-          handle: rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`,
-          avatarColor,
-          online: true,
-          lastSeenAt: Date.now(),
-        };
-        socialUsers.set(uid, profile);
-
-        let userSockets = socialSocketsByUserId.get(uid);
+        let userSockets = socialSocketsByUserId.get(myUserId);
         if (!userSockets) {
           userSockets = new Set();
-          socialSocketsByUserId.set(uid, userSockets);
+          socialSocketsByUserId.set(myUserId, userSockets);
         }
         userSockets.add(ws);
-
-        // Collect all DM threads involving this user
-        const myThreads: Record<string, DirectMessageRecord[]> = {};
-        for (const [tKey, list] of dmThreads.entries()) {
-          const [a, b] = tKey.split('::');
-          if (a === uid || b === uid) {
-            const partnerId = a === uid ? b : a;
-            myThreads[partnerId] = list.slice(-80);
-          }
-        }
 
         ws.send(
           JSON.stringify({
             type: 'social:init',
             me: {
               ...profile,
-              followersCount: countFollowers(uid),
-              followingCount: getFollowingList(uid).length,
+              followersCount: countFollowers(myUserId),
+              followingCount: getFollowingList(myUserId).length,
             },
             users: serializeSocialUsers(),
-            followingIds: getFollowingList(uid),
+            followingIds: getFollowingList(myUserId),
             threads: myThreads,
             catalogRevision: sharedState.catalogRevision,
             sharedCatalogCount: sharedState.sharedCatalog.length,
@@ -9928,14 +10472,14 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
         const mode = msg.mode === 'video' ? 'video' : 'audio';
         if (!toUserId || toUserId === myUserId) return;
 
-        const targetSockets = socialSocketsByUserId.get(toUserId);
-        if (!targetSockets || targetSockets.size === 0) {
+        const targetProfile = socialUsers.get(toUserId);
+        if (!targetProfile || !isUserActiveOnline(targetProfile)) {
           ws.send(
             JSON.stringify({
               type: 'call:unavailable',
               callId,
               toUserId,
-              reason: 'Friend is offline right now — send them an SMS or share your Invite Link!',
+              reason: 'Friend is offline right now — ask them to open CinePulse or send a 6-digit Watch Party code!',
             })
           );
           return;
@@ -9947,6 +10491,7 @@ Do NOT invent lines that are not spoken. Return strictly JSON matching the schem
           mode,
           fromUser: {
             userId: me.userId,
+            connectCode: me.connectCode,
             displayName: me.displayName,
             handle: me.handle,
             avatarColor: me.avatarColor,

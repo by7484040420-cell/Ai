@@ -257,6 +257,10 @@ export function parseAppInviteLink(rawInput: string): {
   } catch {
     // Allow direct room code or friend ID entry too
   }
+  const digitsOnly = trimmed.replace(/\D/g, '');
+  if (digitsOnly.length === 6 && digitsOnly === trimmed.replace(/[\s-]+/g, '')) {
+    return { partyCode: digitsOnly };
+  }
   if (/^[A-Z0-9]{4,12}$/i.test(trimmed) && !trimmed.startsWith('of-')) {
     return { partyCode: trimmed.toUpperCase() };
   }
@@ -264,6 +268,37 @@ export function parseAppInviteLink(rawInput: string): {
     return { connectUserId: trimmed };
   }
   return null;
+}
+
+export async function applyWebRtcBitrateCap(
+  pc: RTCPeerConnection,
+  lowData: boolean
+): Promise<void> {
+  try {
+    const audioMaxBps = lowData ? 24_000 : 40_000;
+    const videoMaxBps = lowData ? 160_000 : 420_000;
+    for (const sender of pc.getSenders()) {
+      const kind = sender.track?.kind;
+      if (!kind || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') {
+        continue;
+      }
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+      if (kind === 'audio') {
+        params.encodings[0].maxBitrate = audioMaxBps;
+      } else if (kind === 'video') {
+        params.encodings[0].maxBitrate = videoMaxBps;
+        if (lowData) {
+          params.encodings[0].scaleResolutionDownBy = 1.5;
+        }
+      }
+      await sender.setParameters(params).catch(() => {});
+    }
+  } catch {
+    // Ignore unsupported browser RTCRtpSender parameter adjustments
+  }
 }
 
 export async function copyTextSafe(text: string): Promise<boolean> {

@@ -38,6 +38,9 @@ interface SocialConnectHubProps {
     peer: Pick<SocialUser, 'userId' | 'displayName' | 'handle' | 'avatarColor'>,
     mode: CallMode
   ) => void;
+  onConnectByCode?: (
+    code: string
+  ) => Promise<{ ok: boolean; error?: string; user?: SocialUser }>;
   onOpenAppInvite?: (parsed: {
     partyCode?: string;
     connectUserId?: string;
@@ -62,6 +65,7 @@ export function SocialConnectHub({
   onSendSms,
   onSendTyping,
   onStartCall,
+  onConnectByCode,
   onOpenAppInvite,
 }: SocialConnectHubProps) {
   const [filterTab, setFilterTab] = useState<'all' | 'following' | 'chats'>('all');
@@ -70,6 +74,13 @@ export function SocialConnectHub({
   const [nameInput, setNameInput] = useState(me.displayName);
   const [handleInput, setHandleInput] = useState(me.handle);
   const [inviteCopied, setInviteCopied] = useState(false);
+  const [codeCopied, setCodeCopied] = useState(false);
+  const [friendCodeInput, setFriendCodeInput] = useState('');
+  const [friendCodeLoading, setFriendCodeLoading] = useState(false);
+  const [friendCodeFeedback, setFriendCodeFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
   const [smsText, setSmsText] = useState('');
   const [linkPasteOpen, setLinkPasteOpen] = useState(false);
   const [linkPasteInput, setLinkPasteInput] = useState('');
@@ -119,7 +130,8 @@ export function SocialConnectHub({
         return (
           u.displayName.toLowerCase().includes(q) ||
           u.handle.toLowerCase().includes(q) ||
-          u.userId.toLowerCase().includes(q)
+          u.userId.toLowerCase().includes(q) ||
+          (u.connectCode && u.connectCode.includes(q))
         );
       }
       return true;
@@ -154,6 +166,38 @@ export function SocialConnectHub({
     setEditingProfile(false);
   };
 
+  const handleCopyCode = async () => {
+    const ok = await copyTextSafe(me.connectCode);
+    if (ok) {
+      setCodeCopied(true);
+      window.setTimeout(() => setCodeCopied(false), 2200);
+    }
+  };
+
+  const handleConnectByCodeSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onConnectByCode || friendCodeLoading) return;
+    setFriendCodeFeedback(null);
+    setFriendCodeLoading(true);
+    try {
+      const res = await onConnectByCode(friendCodeInput);
+      if (res.ok && res.user) {
+        setFriendCodeInput('');
+        setFriendCodeFeedback({
+          ok: true,
+          text: `Connected with ${res.user.displayName} — tap Voice or Video Call anytime!`,
+        });
+      } else {
+        setFriendCodeFeedback({
+          ok: false,
+          text: res.error || 'No friend found with that 6-digit code.',
+        });
+      }
+    } finally {
+      setFriendCodeLoading(false);
+    }
+  };
+
   const handleCopyInvite = async () => {
     await copyTextSafe(myInviteUrl);
     setInviteCopied(true);
@@ -164,7 +208,7 @@ export function SocialConnectHub({
     e.preventDefault();
     const parsed = parseAppInviteLink(linkPasteInput);
     if (!parsed) {
-      setLinkPasteFeedback('Paste a valid ?connect=... friend link, ?party=... link, or Room Code.');
+      setLinkPasteFeedback('Paste a valid ?connect=... friend link, ?party=... link, or 6-digit Code.');
       return;
     }
     setLinkPasteFeedback(null);
@@ -187,17 +231,17 @@ export function SocialConnectHub({
 
   const handleSendWatchPartyInvite = () => {
     if (!activePartner) return;
-    const roomCode = (activePartyCode || me.userId.slice(-6).toUpperCase().replace(/[^A-Z0-9]/g, 'X')).slice(0, 6);
+    const roomCode = (activePartyCode || me.connectCode).slice(0, 6);
     const partyUrl = buildInviteUrl({ party: roomCode });
     onSendSms(
       activePartner.userId,
-      `Join my CinePulse Watch Party Room ${roomCode} — tap to watch & call together: ${partyUrl}`
+      `Join my CinePulse Watch Party Code ${roomCode} — tap to watch & call together: ${partyUrl}`
     );
   };
 
   return (
     <section aria-label="Chat, Follow and WhatsApp Calling" className="space-y-4">
-      {/* Top Profile & Friend Connect Invite Strip */}
+      {/* Top Profile & 6-Digit Connect Code Strip */}
       <div className="flex flex-col gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/75 p-4 md:flex-row md:items-center md:justify-between">
         <div className="flex items-center gap-3 min-w-0">
           <div
@@ -234,18 +278,35 @@ export function SocialConnectHub({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => void handleCopyCode()}
+            title="Tap to copy your 6-digit Connect Code"
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/50 px-3.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-900/60 transition-colors whitespace-nowrap"
+          >
+            <span>My Code:</span>
+            <span className="font-mono-tabular text-sm font-bold tracking-widest text-white">
+              {me.connectCode}
+            </span>
+            {codeCopied ? (
+              <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+            ) : (
+              <Copy className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => void handleCopyInvite()}
-            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-500 transition-colors whitespace-nowrap"
+            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-rose-600 px-3.5 text-xs font-semibold text-white hover:bg-rose-500 transition-colors whitespace-nowrap"
           >
             {inviteCopied ? (
               <>
                 <Check className="h-4 w-4" aria-hidden="true" />
-                <span>Invite Link Copied</span>
+                <span>Link Copied</span>
               </>
             ) : (
               <>
                 <Share2 className="h-4 w-4" aria-hidden="true" />
-                <span>Copy Call &amp; SMS Link</span>
+                <span>Invite Link</span>
               </>
             )}
           </button>
@@ -255,17 +316,18 @@ export function SocialConnectHub({
               if (navigator.share) {
                 void navigator
                   .share({
-                    title: `Chat & Call ${me.displayName} on CinePulse`,
+                    title: `Call ${me.displayName} on CinePulse (Code: ${me.connectCode})`,
+                    text: `Enter my 6-digit CinePulse Code ${me.connectCode} in Chat & Call to talk & watch together!`,
                     url: myInviteUrl,
                   })
                   .catch(() => {
-                    void handleCopyInvite();
+                    void handleCopyCode();
                   });
               } else {
-                void handleCopyInvite();
+                void handleCopyCode();
               }
             }}
-            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-800 px-3.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 whitespace-nowrap"
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-800 px-3 text-xs font-medium text-zinc-200 hover:bg-zinc-700 whitespace-nowrap"
           >
             <Copy className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Share</span>
@@ -276,17 +338,64 @@ export function SocialConnectHub({
               setLinkPasteFeedback(null);
               setLinkPasteOpen((v) => !v);
             }}
-            className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border px-3.5 text-xs font-medium transition-colors whitespace-nowrap ${
+            className={`inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors whitespace-nowrap ${
               linkPasteOpen
                 ? 'border-rose-500 bg-rose-600 text-white'
                 : 'border-zinc-700 bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
             }`}
           >
             <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Open Invite Link</span>
+            <span>Paste Link</span>
           </button>
         </div>
       </div>
+
+      {/* Always-Visible 6-Digit Friend Code Connect Strip (No broken links needed!) */}
+      {onConnectByCode && (
+        <form
+          onSubmit={handleConnectByCodeSubmit}
+          className="rounded-2xl border border-zinc-800 bg-zinc-950/90 p-3.5 flex flex-col gap-2.5 sm:flex-row sm:items-center"
+        >
+          <div className="flex-1 min-w-0">
+            <p className="text-xs font-semibold text-white">
+              Enter Friend&apos;s 6-Digit Number Code (No Link Needed)
+            </p>
+            <p className="text-[11px] text-zinc-400">
+              Ask your friend for their 6-digit code above, enter it here, and call like WhatsApp on low data.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <input
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              maxLength={6}
+              value={friendCodeInput}
+              onChange={(e) => setFriendCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="6-digit code"
+              aria-label="Enter friend's 6-digit number code"
+              className="font-mono-tabular w-36 min-h-[42px] rounded-xl border border-zinc-700 bg-zinc-900 px-3 text-center text-sm font-bold tracking-[0.22em] text-white placeholder:tracking-normal placeholder:font-normal placeholder:text-xs placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={friendCodeLoading || friendCodeInput.length !== 6}
+              className="min-h-[42px] rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50 whitespace-nowrap transition-colors"
+            >
+              {friendCodeLoading ? 'Connecting...' : 'Connect & Call'}
+            </button>
+          </div>
+          {friendCodeFeedback && (
+            <p
+              className={`text-xs sm:w-full ${
+                friendCodeFeedback.ok ? 'text-emerald-400' : 'text-amber-400'
+              }`}
+              role="status"
+            >
+              {friendCodeFeedback.text}
+            </p>
+          )}
+        </form>
+      )}
 
       {linkPasteOpen && (
         <form
@@ -353,7 +462,7 @@ export function SocialConnectHub({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search people or @handle..."
+              placeholder="Search people, 6-digit code, or @handle..."
               className="w-full min-h-[40px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-white placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
             />
             <div className="flex items-center gap-1.5">

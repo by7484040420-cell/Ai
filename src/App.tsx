@@ -70,6 +70,7 @@ import {
   getSavedDataSaverMode,
   getSavedDesktopMode,
   getSeenAppBuild,
+  GITHUB_OTA_FALLBACK_MANIFEST,
   hasNativeOtaEngine,
   hasNativeYoutubeEngine,
   isEffectiveDataSaver,
@@ -671,38 +672,76 @@ export default function App() {
   }, []);
 
   const checkLatestReleaseNow = useCallback(async () => {
+    let appliedRelease = false;
     try {
       const res = await fetch(apiUrl('/api/app-update'), {
         cache: 'no-store',
         signal: AbortSignal.timeout(7000),
       });
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        release?: AppReleaseInfo;
-        catalogRevision?: number;
-        domainConfig?: DomainConfig;
-      };
-      if (data.release && typeof data.release.buildNumber === 'number') {
-        setLatestRelease(data.release);
-        if (data.release.forceUpdate !== false) {
-          setUpdateBannerDismissed(false);
+      if (res.ok) {
+        const data = (await res.json()) as {
+          release?: AppReleaseInfo;
+          catalogRevision?: number;
+          domainConfig?: DomainConfig;
+        };
+        if (data.release && typeof data.release.buildNumber === 'number') {
+          appliedRelease = true;
+          setLatestRelease(data.release);
+          if (data.release.forceUpdate !== false) {
+            setUpdateBannerDismissed(false);
+          }
         }
-      }
-      if (
-        typeof data.catalogRevision === 'number' &&
-        data.catalogRevision > seenCatalogRevisionRef.current
-      ) {
-        void syncSharedFromServer();
-      }
-      if (data.domainConfig) {
-        setDomainConfig(data.domainConfig);
-        if (data.domainConfig.customAppDomain) {
-          setSharedCustomDomain(data.domainConfig.customAppDomain);
-          setSavedBackendOrigin(data.domainConfig.customAppDomain);
+        if (
+          typeof data.catalogRevision === 'number' &&
+          data.catalogRevision > seenCatalogRevisionRef.current
+        ) {
+          void syncSharedFromServer();
+        }
+        if (data.domainConfig) {
+          setDomainConfig(data.domainConfig);
+          if (data.domainConfig.customAppDomain) {
+            setSharedCustomDomain(data.domainConfig.customAppDomain);
+            setSavedBackendOrigin(data.domainConfig.customAppDomain);
+          }
         }
       }
     } catch {
-      // Ignore transient network check errors
+      // Fall back to GitHub OTA manifest below
+    }
+
+    if (!appliedRelease) {
+      try {
+        const fallbackRes = await fetch(GITHUB_OTA_FALLBACK_MANIFEST, {
+          cache: 'no-store',
+          signal: AbortSignal.timeout(7000),
+        });
+        if (!fallbackRes.ok) return;
+        const m = (await fallbackRes.json()) as Partial<AppReleaseInfo> & {
+          zipUrl?: string;
+          publishedAt?: string;
+        };
+        if (typeof m.buildNumber === 'number' && typeof m.version === 'string') {
+          setLatestRelease({
+            buildNumber: m.buildNumber,
+            version: m.version,
+            title:
+              typeof m.title === 'string' && m.title
+                ? m.title
+                : `CinePulse v${m.version} Update`,
+            notes: typeof m.notes === 'string' ? m.notes : 'New CinePulse update available.',
+            otaManifestUrl: GITHUB_OTA_FALLBACK_MANIFEST,
+            apkUrl: typeof m.apkUrl === 'string' ? m.apkUrl : undefined,
+            distHash: typeof m.distHash === 'string' ? m.distHash : undefined,
+            updatedAt: Date.now(),
+            forceUpdate: m.forceUpdate !== false,
+          });
+          if (m.forceUpdate !== false) {
+            setUpdateBannerDismissed(false);
+          }
+        }
+      } catch {
+        // Ignore transient offline errors
+      }
     }
   }, [syncSharedFromServer]);
 
@@ -3711,6 +3750,7 @@ export default function App() {
             onStartCall={(peer, mode) => {
               void social.startCall(peer, mode);
             }}
+            onConnectByCode={social.connectByCode}
             onOpenAppInvite={handleOpenAppInvite}
           />
         ) : activeTab === 'party' ? (
