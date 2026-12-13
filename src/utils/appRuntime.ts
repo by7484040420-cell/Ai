@@ -6,6 +6,7 @@ export const GITHUB_OTA_FALLBACK_MANIFEST =
   'https://raw.githubusercontent.com/by7484040420-cell/Ai/ota-dist/ota-manifest.json';
 
 const BACKEND_ORIGIN_STORAGE_KEY = 'openframe_backend_url_v1';
+const SHARED_DOMAIN_STORAGE_KEY = 'openframe_shared_domain_v1';
 const CLOUDINARY_CFG_STORAGE_KEY = 'openframe_cloudinary_v1';
 const DATA_SAVER_STORAGE_KEY = 'openframe_data_saver_v1';
 const API_CACHE_PREFIX = 'openframe_api_cache_v1:';
@@ -47,6 +48,41 @@ export function setSavedCloudinaryConfig(cfg: CloudinaryUnsignedConfig): void {
   }
 }
 
+export function normalizeDomainToOrigin(rawInput: string): string {
+  const trimmed = rawInput.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withProto);
+    if (!parsed.hostname || !parsed.hostname.includes('.')) return '';
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return '';
+  }
+}
+
+export function getSharedCustomDomain(): string {
+  try {
+    return localStorage.getItem(SHARED_DOMAIN_STORAGE_KEY)?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function setSharedCustomDomain(url: string): void {
+  try {
+    const clean = normalizeDomainToOrigin(url);
+    if (clean) {
+      localStorage.setItem(SHARED_DOMAIN_STORAGE_KEY, clean);
+    } else {
+      localStorage.removeItem(SHARED_DOMAIN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage write failure
+  }
+}
+
 export function getSavedBackendOrigin(): string {
   try {
     return localStorage.getItem(BACKEND_ORIGIN_STORAGE_KEY)?.trim() ?? '';
@@ -57,8 +93,8 @@ export function getSavedBackendOrigin(): string {
 
 export function setSavedBackendOrigin(url: string): void {
   try {
-    const clean = url.trim().replace(/\/+$/, '');
-    if (clean && /^https?:\/\//i.test(clean)) {
+    const clean = normalizeDomainToOrigin(url);
+    if (clean) {
       localStorage.setItem(BACKEND_ORIGIN_STORAGE_KEY, clean);
     } else {
       localStorage.removeItem(BACKEND_ORIGIN_STORAGE_KEY);
@@ -140,10 +176,40 @@ export function wsUrl(path: string): string {
 }
 
 export function getInviteBaseOrigin(): string {
+  const custom = getSavedBackendOrigin() || getSharedCustomDomain();
+  if (custom && /^https?:\/\//i.test(custom)) {
+    return custom;
+  }
   if (typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol)) {
     return window.location.origin;
   }
   return getBackendOrigin() || 'https://localhost:3000';
+}
+
+const prewarmedKeys = new Set<string>();
+export function prewarmStreamForVideo(
+  servers?: Array<{ embedUrl?: string; sourceUrl?: string; kind?: string }>
+): void {
+  if (!servers || servers.length === 0 || typeof window === 'undefined') return;
+  const primary = servers[0];
+  const target = (primary?.embedUrl || primary?.sourceUrl || '').trim();
+  if (!target) return;
+  if (
+    !target.startsWith('/api/vegamovies/stream') &&
+    !/archive\.org|dailymotion\.com|dai\.ly/i.test(target)
+  ) {
+    return;
+  }
+  if (prewarmedKeys.has(target)) return;
+  if (prewarmedKeys.size > 160) prewarmedKeys.clear();
+  prewarmedKeys.add(target);
+  try {
+    void fetch(apiUrl(`/api/stream/prewarm?url=${encodeURIComponent(target)}`), {
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // Ignore prewarm network failure
+  }
 }
 
 export function buildInviteUrl(params: Record<string, string | undefined>): string {

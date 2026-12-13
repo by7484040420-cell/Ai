@@ -17,17 +17,21 @@
     "footerAdText": "Sponsored Partner Link",
     "updatedAt": 1797046984774
   },
+  "domainConfig": {
+    "updatedAt": 1797151519100
+  },
   "appRelease": {
-    "version": "3.2.5",
-    "buildNumber": 36,
+    "version": "3.2.41",
+    "buildNumber": 41,
     "title": "New GitHub Update Ready",
-    "notes": "Fresh build synced from by7484040420-cell/Ai (706d7ed). Tap Update to apply immediately.",
+    "notes": "Fresh build synced from by7484040420-cell/Ai (1fda040). Tap Update to apply immediately.",
+    "webAppUrl": "https://example.com",
     "otaManifestUrl": "https://raw.githubusercontent.com/by7484040420-cell/Ai/ota-dist/ota-manifest.json",
     "githubRepo": "by7484040420-cell/Ai",
     "githubBranch": "main",
-    "commitSha": "ccd2861",
-    "distHash": "ccd2861d2a726375",
+    "commitSha": "efac1d1",
+    "distHash": "efac1d1af2f5876b",
     "forceUpdate": true,
-    "updatedAt": 1797046948322
+    "updatedAt": 1797151519064
   }
 }

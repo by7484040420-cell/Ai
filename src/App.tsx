@@ -41,6 +41,7 @@ import {
 import { AddVideoModal } from './components/AddVideoModal.tsx';
 import { AdminPanel, type AdminSection } from './components/AdminPanel.tsx';
 import { CinemaCarouselShelf } from './components/CinemaCarouselShelf.tsx';
+import { DownloadQualityModal } from './components/DownloadQualityModal.tsx';
 import { FeedManagerModal } from './components/FeedManagerModal.tsx';
 import { LiveDubStudio } from './components/LiveDubStudio.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
@@ -58,7 +59,7 @@ import {
   type ReelUpdateEvent,
   type SystemSyncEvent,
 } from './hooks/useSocialNetwork.ts';
-import type { AdConfig, AppReleaseInfo, VideoCategory, VideoItem } from './types/video.ts';
+import type { AdConfig, AppReleaseInfo, DomainConfig, VideoCategory, VideoItem } from './types/video.ts';
 import {
   apiUrl,
   applyAppUpdateReload,
@@ -73,10 +74,13 @@ import {
   isEffectiveDataSaver,
   openNativeYoutubeBackup,
   optimizePosterUrl,
+  prewarmStreamForVideo,
   readApiCache,
+  setSavedBackendOrigin,
   setSavedDataSaverMode,
   setSavedDesktopMode,
   setSeenAppBuild,
+  setSharedCustomDomain,
   triggerNativeOtaUpdate,
   writeApiCache,
   type DataSaverMode,
@@ -160,6 +164,38 @@ type SongCat = 'all' | 'hindi' | 'bhojpuri' | 'arijit' | 'pawan' | 'khesari' | '
 type FreeMovieCat = 'hindi' | 'south' | 'hollywood' | 'bollywood' | 'songs' | 'bhojpuri';
 type PeerTubeCat = 'all' | 'hindi' | 'action' | 'scifi' | 'animation' | 'documentary';
 type ArchiveCollection = 'all' | 'hindi' | 'cartoons' | 'scifi' | 'world';
+type MovieSourceFilter = 'all' | 'cinema' | 'archive' | 'peertube' | 'dailymotion';
+
+const AZ_LETTERS = [
+  'ALL',
+  '0-9',
+  'A',
+  'B',
+  'C',
+  'D',
+  'E',
+  'F',
+  'G',
+  'H',
+  'I',
+  'J',
+  'K',
+  'L',
+  'M',
+  'N',
+  'O',
+  'P',
+  'Q',
+  'R',
+  'S',
+  'T',
+  'U',
+  'V',
+  'W',
+  'X',
+  'Y',
+  'Z',
+] as const;
 
 interface OttShelvesPayload {
   vegaLatest?: VideoItem[];
@@ -446,6 +482,7 @@ export default function App() {
   const [activeSeekSec, setActiveSeekSec] = useState<number | undefined>(undefined);
   const [heroIndex, setHeroIndex] = useState(0);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [heroPosterOrientation, setHeroPosterOrientation] = useState<'portrait' | 'landscape'>('portrait');
   const [heroPaused, setHeroPaused] = useState(false);
   const [dubTargetVideo, setDubTargetVideo] = useState<VideoItem | null>(null);
   const [partyTargetVideo, setPartyTargetVideo] = useState<VideoItem | null>(null);
@@ -457,6 +494,7 @@ export default function App() {
     readWatchHistory()
   );
   const [offlineFiles, setOfflineFiles] = useState<OfflineSavedFile[]>(() => listOfflineCopies());
+  const [downloadModalVideo, setDownloadModalVideo] = useState<VideoItem | null>(null);
   const [quickDownloadToast, setQuickDownloadToast] = useState<string | null>(null);
   const [latestRelease, setLatestRelease] = useState<AppReleaseInfo | null>(null);
   const [seenBuildNumber, setSeenBuildNumber] = useState<number>(() =>
@@ -470,6 +508,7 @@ export default function App() {
   const [otaErrorText, setOtaErrorText] = useState<string | null>(null);
   const [liveSyncNotice, setLiveSyncNotice] = useState<string | null>(null);
   const [adConfig, setAdConfig] = useState<AdConfig | null>(null);
+  const [domainConfig, setDomainConfig] = useState<DomainConfig | null>(null);
   const [adminReqSection, setAdminReqSection] = useState<{
     section: AdminSection;
     nonce: number;
@@ -523,6 +562,7 @@ export default function App() {
         deletedIds?: string[];
         appRelease?: AppReleaseInfo;
         adConfig?: AdConfig;
+        domainConfig?: DomainConfig;
       };
       if (Array.isArray(data.items) || Array.isArray(data.deletedIds)) {
         mergeSharedCatalogItems(data.items ?? [], data.deletedIds);
@@ -532,6 +572,13 @@ export default function App() {
       }
       if (data.adConfig) {
         setAdConfig(data.adConfig);
+      }
+      if (data.domainConfig) {
+        setDomainConfig(data.domainConfig);
+        if (data.domainConfig.customAppDomain) {
+          setSharedCustomDomain(data.domainConfig.customAppDomain);
+          setSavedBackendOrigin(data.domainConfig.customAppDomain);
+        }
       }
     } catch {
       // Ignore offline/network timeout during background sync
@@ -543,6 +590,13 @@ export default function App() {
       if (evt.type === 'init_sync') {
         if (evt.appRelease) setLatestRelease(evt.appRelease);
         if (evt.adConfig) setAdConfig(evt.adConfig);
+        if (evt.domainConfig) {
+          setDomainConfig(evt.domainConfig);
+          if (evt.domainConfig.customAppDomain) {
+            setSharedCustomDomain(evt.domainConfig.customAppDomain);
+            setSavedBackendOrigin(evt.domainConfig.customAppDomain);
+          }
+        }
         void syncSharedFromServer();
       } else if (evt.type === 'catalog_upsert') {
         mergeSharedCatalogItems([evt.item]);
@@ -561,6 +615,12 @@ export default function App() {
         setUpdateBannerDismissed(false);
       } else if (evt.type === 'ads_update') {
         setAdConfig(evt.adConfig);
+      } else if (evt.type === 'domain_update') {
+        setDomainConfig(evt.domainConfig);
+        setSharedCustomDomain(evt.domainConfig.customAppDomain || '');
+        if (evt.domainConfig.customAppDomain) {
+          setSavedBackendOrigin(evt.domainConfig.customAppDomain);
+        }
       }
     },
     [mergeSharedCatalogItems, syncSharedFromServer]
@@ -945,16 +1005,19 @@ export default function App() {
   const [worldTvLoading, setWorldTvLoading] = useState(false);
   const [worldTvError, setWorldTvError] = useState<string | null>(null);
 
-  // HDPlay4u + VegaMovies Dual-Source Cinema State (zero YouTube movies)
+  // Multi-Source 22,400+ A–Z Cinema State
   const [movieCategory, setMovieCategory] = useState<MovieCat>('all');
+  const [movieLetter, setMovieLetter] = useState<string>('ALL');
+  const [movieSource, setMovieSource] = useState<MovieSourceFilter>('all');
+  const [movieTotalCount, setMovieTotalCount] = useState<number>(22400);
   const [movieSearch, setMovieSearch] = useState('');
   const [liveMovies, setLiveMovies] = useState<VideoItem[]>(
     () =>
-      readApiCache<VideoItem[]>('movies-dual-v5:all:') ??
+      readApiCache<VideoItem[]>('movies-multi-v3:all:all:ALL:') ??
       STARTER_CATALOG.filter(
         (v) =>
           !v.id.startsWith('yt-') &&
-          (v.category === 'Hindi Dub' || v.category === 'Sci-Fi' || v.category === 'Series')
+          (v.category === 'Hindi Dub' || v.category === 'Sci-Fi' || v.category === 'Series' || v.category === 'Classic')
       )
   );
   const [moviePage, setMoviePage] = useState(1);
@@ -1009,6 +1072,7 @@ export default function App() {
 
   // Open Cinema Archive (22,400+ movies & cartoons) state
   const [iaCollection, setIaCollection] = useState<ArchiveCollection>('all');
+  const [iaLetter, setIaLetter] = useState<string>('ALL');
   const [iaSearch, setIaSearch] = useState('');
   const [iaMovies, setIaMovies] = useState<VideoItem[]>(
     () =>
@@ -1374,9 +1438,12 @@ export default function App() {
     cat: MovieCat,
     queryText: string,
     page = 1,
-    append = false
+    append = false,
+    letter: string = movieLetter,
+    source: MovieSourceFilter = movieSource
   ) => {
-    const cacheKey = `movies-dual-v5:${cat}:${queryText.trim().toLowerCase()}`;
+    const cleanLetter = letter.toUpperCase();
+    const cacheKey = `movies-multi-v3:${source}:${cat}:${cleanLetter}:${queryText.trim().toLowerCase()}`;
     if (page === 1 && !append) {
       const cached = readApiCache<VideoItem[]>(cacheKey);
       if (cached && cached.length > 0) setLiveMovies(cached);
@@ -1385,42 +1452,66 @@ export default function App() {
     setMovieError(null);
 
     let fetched: VideoItem[] = [];
-    let hasMore = page < 20;
+    let hasMore = page < 100;
+    let totalAvailable = 0;
 
     try {
       const params = new URLSearchParams();
       params.set('cat', cat);
       params.set('page', String(page));
+      params.set('letter', cleanLetter);
+      params.set('source', source);
       if (queryText.trim()) params.set('q', queryText.trim());
       const res = await fetch(apiUrl(`/api/youtube/hindi-movies?${params.toString()}`), {
-        signal: AbortSignal.timeout(12000),
+        signal: AbortSignal.timeout(14000),
       });
       if (res.ok) {
-        const data = (await res.json()) as { items?: VideoItem[]; hasMore?: boolean };
+        const data = (await res.json()) as {
+          items?: VideoItem[];
+          hasMore?: boolean;
+          totalAvailable?: number;
+        };
         fetched = Array.isArray(data.items)
           ? data.items.filter((v) => !v.id.startsWith('yt-'))
           : [];
         if (typeof data.hasMore === 'boolean') hasMore = data.hasMore;
+        if (typeof data.totalAvailable === 'number' && data.totalAvailable > 0) {
+          totalAvailable = data.totalAvailable;
+        }
       }
     } catch {
-      // Fall through cleanly to direct HDPlay4u + VegaMovies endpoints
+      // Fall through cleanly to direct multi-source endpoints
     }
 
     if (fetched.length === 0) {
       try {
         const encoded = encodeURIComponent(queryText.trim());
-        const [hpRes, vgRes] = await Promise.allSettled([
+        const [hpRes, vgRes, iaRes] = await Promise.allSettled([
           fetch(apiUrl(`/api/hdplay/catalog?cat=${encodeURIComponent(cat)}&page=${page}${encoded ? `&q=${encoded}` : ''}`), {
-            signal: AbortSignal.timeout(10000),
-          }).then((r) => (r.ok ? (r.json() as Promise<{ items?: VideoItem[]; hasMore?: boolean }>) : { items: [] })),
+            signal: AbortSignal.timeout(9000),
+          }).then((r) => (r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] })),
           fetch(apiUrl(`/api/vegamovies/catalog?cat=${encodeURIComponent(cat)}&page=${page}${encoded ? `&q=${encoded}` : ''}`), {
-            signal: AbortSignal.timeout(10000),
-          }).then((r) => (r.ok ? (r.json() as Promise<{ items?: VideoItem[]; hasMore?: boolean }>) : { items: [] })),
+            signal: AbortSignal.timeout(9000),
+          }).then((r) => (r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] })),
+          fetch(
+            apiUrl(
+              `/api/archive/movies?cat=${encodeURIComponent(cat)}&letter=${encodeURIComponent(cleanLetter)}&page=${page}&rows=24${
+                encoded ? `&q=${encoded}` : ''
+              }`
+            ),
+            { signal: AbortSignal.timeout(9000) }
+          ).then((r) =>
+            r.ok ? (r.json() as Promise<{ items?: VideoItem[]; numFound?: number }>) : { items: [] }
+          ),
         ]);
         const hpItems = hpRes.status === 'fulfilled' && Array.isArray(hpRes.value.items) ? hpRes.value.items : [];
         const vgItems = vgRes.status === 'fulfilled' && Array.isArray(vgRes.value.items) ? vgRes.value.items : [];
-        fetched = deduplicateCinemaItems([...hpItems, ...vgItems]).filter((v) => !v.id.startsWith('yt-'));
-        hasMore = fetched.length > 0 && page < 20;
+        const iaItems = iaRes.status === 'fulfilled' && Array.isArray(iaRes.value.items) ? iaRes.value.items : [];
+        if (iaRes.status === 'fulfilled' && typeof iaRes.value.numFound === 'number') {
+          totalAvailable = iaRes.value.numFound;
+        }
+        fetched = deduplicateCinemaItems([...hpItems, ...vgItems, ...iaItems]).filter((v) => !v.id.startsWith('yt-'));
+        hasMore = fetched.length > 0 && page < 100;
       } catch {
         // Proceed to local non-YouTube starter cinema fallback
       }
@@ -1434,21 +1525,33 @@ export default function App() {
       });
       setMoviePage(page);
       setMovieHasMore(hasMore);
+      if (totalAvailable > 0) setMovieTotalCount(totalAvailable);
     } else if (!append) {
       const qClean = queryText.trim().toLowerCase();
       const starterBackup = STARTER_CATALOG.filter((v) => {
         if (v.id.startsWith('yt-')) return false;
-        if (v.category !== 'Hindi Dub' && v.category !== 'Series' && v.category !== 'Sci-Fi' && v.category !== 'Animation') {
+        if (
+          v.category !== 'Hindi Dub' &&
+          v.category !== 'Series' &&
+          v.category !== 'Sci-Fi' &&
+          v.category !== 'Animation' &&
+          v.category !== 'Classic'
+        ) {
           return false;
         }
         const hay = `${v.title} ${v.description}`.toLowerCase();
+        if (cleanLetter !== 'ALL') {
+          const ch = v.title.replace(/^[^a-zA-Z0-9]+/, '').trim()[0]?.toUpperCase() ?? '';
+          if (cleanLetter === '0-9' ? !/^[0-9]$/.test(ch) : ch !== cleanLetter) return false;
+        }
         if (qClean) return hay.includes(qClean);
         if (cat === 'webseries') return v.category === 'Series';
         if (cat === 'hollywood') return v.category === 'Sci-Fi' || /hollywood|english/i.test(hay);
         if (cat === 'anime') return v.category === 'Animation';
         return true;
       });
-      setLiveMovies((prev) => (prev.length > 0 ? prev : starterBackup));
+      setLiveMovies(starterBackup);
+      setMovieHasMore(false);
     }
     setMovieLoading(false);
   };
@@ -1605,9 +1708,11 @@ export default function App() {
     queryText: string,
     page = 1,
     append = false,
-    collection: ArchiveCollection = iaCollection
+    collection: ArchiveCollection = iaCollection,
+    letter: string = iaLetter
   ) => {
-    const cacheKey = `ia-movies-v2:${collection}:${queryText.trim().toLowerCase()}`;
+    const cleanLetter = letter.toUpperCase();
+    const cacheKey = `ia-movies-v3:${collection}:${cleanLetter}:${queryText.trim().toLowerCase()}`;
     if (page === 1 && !append) {
       const cached = readApiCache<VideoItem[]>(cacheKey);
       if (cached && cached.length > 0) setIaMovies(cached);
@@ -1622,6 +1727,7 @@ export default function App() {
     try {
       const params = new URLSearchParams();
       params.set('collection', collection);
+      params.set('letter', cleanLetter);
       params.set('page', String(page));
       params.set('rows', effectiveDataSaver ? '20' : '48');
       if (queryText.trim()) params.set('q', queryText.trim());
@@ -1643,9 +1749,13 @@ export default function App() {
     }
 
     if (fetched.length === 0) {
+      const qWithLetter =
+        cleanLetter !== 'ALL' && cleanLetter !== '0-9'
+          ? `${queryText.trim()} ${cleanLetter}`.trim()
+          : queryText;
       const direct = await fetchClientArchiveMovies(
         collection,
-        queryText,
+        qWithLetter,
         page,
         effectiveDataSaver ? 20 : 36
       );
@@ -2110,9 +2220,6 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [activeTab, activeVideoId, heroPaused]);
 
-  useEffect(() => {
-    setHeroImgFailed(false);
-  }, [heroIndex]);
 
   useEffect(() => {
     if (activeTab !== 'browse' || explorerMode !== 'cricket') return;
@@ -2331,6 +2438,14 @@ export default function App() {
 
   const heroVideo =
     heroSpotlights[heroIndex % Math.max(1, heroSpotlights.length)] ?? publishedVideos[0] ?? null;
+
+  useEffect(() => {
+    setHeroImgFailed(false);
+    setHeroPosterOrientation('portrait');
+    if (heroVideo && !activeVideoId) {
+      prewarmStreamForVideo(heroVideo.servers);
+    }
+  }, [heroIndex, heroVideo, activeVideoId]);
 
   const filteredVideos = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -2888,6 +3003,7 @@ export default function App() {
   };
 
   const handleSelectVideo = (video: VideoItem, seekSec?: number) => {
+    prewarmStreamForVideo(video.servers);
     if (!videos.some((x) => x.id === video.id)) {
       setVideos((prev) => [...prev, video]);
     }
@@ -2900,35 +3016,12 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleOpenDownloadModal = (video: VideoItem) => {
+    setDownloadModalVideo(video);
+  };
+
   const handleQuickDownloadVideo = async (video: VideoItem) => {
-    setQuickDownloadToast(`Finding direct MP4 for "${sanitizeDisplayTitle(video.title)}"...`);
-    try {
-      const resolved = await resolveVideoDownload({
-        url: video.servers[0]?.sourceUrl || video.servers[0]?.embedUrl,
-        title: video.title,
-        category: video.category,
-        knownServers: video.servers,
-        knownDownloads: video.downloads,
-      });
-      if (!resolved.downloadable || !resolved.directUrl) {
-        setQuickDownloadToast(
-          resolved.reason || 'Open this movie and paste a Direct MP4 link or pick an Archive/OpenTube stream.'
-        );
-        window.setTimeout(() => setQuickDownloadToast(null), 4500);
-        return;
-      }
-      const res = await downloadToPhoneFiles({
-        directUrl: resolved.directUrl,
-        title: video.title,
-        filename: resolved.filename,
-        onProgress: (info) => setQuickDownloadToast(info.label),
-      });
-      setQuickDownloadToast(res.message);
-      window.setTimeout(() => setQuickDownloadToast(null), 4500);
-    } catch {
-      setQuickDownloadToast('Could not download this video right now.');
-      window.setTimeout(() => setQuickDownloadToast(null), 3500);
-    }
+    setDownloadModalVideo(video);
   };
 
   const handleStartWatchParty = (video: VideoItem) => {
@@ -3623,6 +3716,7 @@ export default function App() {
             videos={videos}
             currentRelease={latestRelease}
             adConfig={adConfig}
+            domainConfig={domainConfig}
             requestedSection={adminReqSection}
             onlineUsersCount={social.users.filter((u) => u.online).length}
             onSaveVideo={handleSaveAdminVideo}
@@ -3636,6 +3730,7 @@ export default function App() {
               setSeenBuildNumber(rel.buildNumber);
             }}
             onAdConfigUpdated={setAdConfig}
+            onDomainConfigUpdated={setDomainConfig}
           />
         ) : (
           <>
@@ -3658,9 +3753,10 @@ export default function App() {
                 }}
                 onStartWatchParty={handleStartWatchParty}
                 onPlayVideo={handleSelectVideo}
+                onRequestQualityDownload={handleOpenDownloadModal}
                 onOfflineVaultChanged={() => setOfflineFiles(listOfflineCopies())}
                 onFullDisplayChange={setPlayerFullDisplay}
-                hideNativeOverlay={addModalOpen || feedModalOpen || activeTab !== 'browse'}
+                hideNativeOverlay={addModalOpen || feedModalOpen || Boolean(downloadModalVideo) || activeTab !== 'browse'}
                 onClose={() => {
                   closeNativeYoutubePlayer();
                   setPlayerFullDisplay(false);
@@ -3679,25 +3775,57 @@ export default function App() {
                 className="relative overflow-hidden rounded-3xl border border-white/[0.12] bg-zinc-950 shadow-[0_26px_70px_-24px_rgba(225,29,72,0.35)] min-h-[280px] sm:min-h-[370px] lg:min-h-[410px]"
               >
                 {heroVideo.posterUrl && !heroImgFailed ? (
-                  <img
-                    src={optimizePosterUrl(heroVideo.posterUrl, effectiveDataSaver)}
-                    alt={sanitizeDisplayTitle(heroVideo.title)}
-                    loading="eager"
-                    decoding="async"
-                    referrerPolicy="no-referrer"
-                    onError={() => setHeroImgFailed(true)}
-                    className="absolute inset-0 h-full w-full object-cover"
-                  />
+                  <>
+                    {/* Soft ambient color backdrop so portrait posters never stretch or crop awkwardly */}
+                    <img
+                      src={optimizePosterUrl(heroVideo.posterUrl, effectiveDataSaver)}
+                      alt=""
+                      aria-hidden="true"
+                      loading="eager"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      className="absolute inset-0 h-full w-full object-cover scale-110 blur-2xl opacity-45"
+                    />
+                    {heroPosterOrientation === 'landscape' && (
+                      <img
+                        src={optimizePosterUrl(heroVideo.posterUrl, effectiveDataSaver)}
+                        alt={sanitizeDisplayTitle(heroVideo.title)}
+                        loading="eager"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        onError={() => setHeroImgFailed(true)}
+                        className="absolute inset-0 h-full w-full object-cover object-top"
+                      />
+                    )}
+                    {/* Invisible orientation probe for instant portrait vs landscape detection */}
+                    <img
+                      key={`probe-${heroVideo.id}-${heroVideo.posterUrl}`}
+                      src={optimizePosterUrl(heroVideo.posterUrl, effectiveDataSaver)}
+                      alt=""
+                      aria-hidden="true"
+                      referrerPolicy="no-referrer"
+                      onLoad={(e) => {
+                        const img = e.currentTarget;
+                        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                          setHeroPosterOrientation(
+                            img.naturalWidth > img.naturalHeight * 1.18 ? 'landscape' : 'portrait'
+                          );
+                        }
+                      }}
+                      onError={() => setHeroImgFailed(true)}
+                      className="sr-only"
+                    />
+                  </>
                 ) : (
                   <div
                     className={`absolute inset-0 h-full w-full bg-gradient-to-br ${heroVideo.fallbackGradient}`}
                   />
                 )}
-                <div className="absolute inset-0 bg-gradient-to-t from-[#060609] via-[#060609]/55 to-black/10" />
-                <div className="absolute inset-0 bg-gradient-to-r from-[#060609]/95 via-[#060609]/55 to-transparent" />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#060609] via-[#060609]/60 to-black/15" />
+                <div className="absolute inset-0 bg-gradient-to-r from-[#060609]/95 via-[#060609]/65 to-transparent" />
 
-                <div className="relative z-10 flex h-full min-h-[280px] sm:min-h-[370px] lg:min-h-[410px] flex-col justify-end p-5 sm:p-8 md:p-10">
-                  <div className="max-w-xl space-y-2.5 sm:space-y-3">
+                <div className="relative z-10 flex h-full min-h-[280px] sm:min-h-[370px] lg:min-h-[410px] items-end justify-between gap-4 sm:gap-8 p-5 sm:p-8 md:p-10">
+                  <div className="min-w-0 flex-1 max-w-xl space-y-2.5 sm:space-y-3">
                     <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold tracking-wider uppercase text-zinc-200">
                       <span className="inline-flex items-center gap-1.5 text-rose-400">
                         <OpenFrameEmblem className="h-3.5 w-3.5" />
@@ -3709,7 +3837,7 @@ export default function App() {
                       </span>
                     </div>
 
-                    <h1 className="text-2xl sm:text-4xl lg:text-[42px] font-extrabold tracking-tight text-white leading-[1.08] [text-wrap:balance] drop-shadow">
+                    <h1 className="text-xl sm:text-4xl lg:text-[42px] font-extrabold tracking-tight text-white leading-[1.08] [text-wrap:balance] drop-shadow line-clamp-2">
                       {sanitizeDisplayTitle(heroVideo.title)}
                     </h1>
 
@@ -3739,7 +3867,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => handleSelectVideo(heroVideo)}
-                        className="cp-btn-primary inline-flex min-h-[44px] items-center gap-2 rounded-full px-6 py-2 text-xs sm:text-sm font-bold whitespace-nowrap shrink-0"
+                        className="cp-btn-primary inline-flex min-h-[44px] items-center gap-2 rounded-full px-5 sm:px-6 py-2 text-xs sm:text-sm font-bold whitespace-nowrap shrink-0"
                       >
                         <Play className="h-4 w-4 fill-current" aria-hidden="true" />
                         <span>Watch Now</span>
@@ -3748,7 +3876,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => handleToggleSave(heroVideo.id)}
-                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-white/25 bg-black/55 px-5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-white/15 backdrop-blur-md whitespace-nowrap shrink-0 transition-colors"
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-white/25 bg-black/55 px-4 sm:px-5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-white/15 backdrop-blur-md whitespace-nowrap shrink-0 transition-colors"
                       >
                         {watchlistIds.includes(heroVideo.id) ? (
                           <Check className="h-4 w-4 text-rose-400" aria-hidden="true" />
@@ -3763,18 +3891,59 @@ export default function App() {
                         onClick={() => handleStartWatchParty(heroVideo)}
                         aria-label="Start Watch Party"
                         title="Watch together in Watch Party"
-                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-950/60 px-4 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-600 hover:text-white backdrop-blur-md whitespace-nowrap shrink-0 transition-colors"
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-950/60 px-3.5 sm:px-4 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-600 hover:text-white backdrop-blur-md whitespace-nowrap shrink-0 transition-colors"
                       >
                         <Users className="h-4 w-4" aria-hidden="true" />
                         <span className="hidden sm:inline">Party</span>
                       </button>
                     </div>
+
+                    {/* Hero Pagination Dots */}
+                    {heroSpotlights.length > 1 && (
+                      <div
+                        className="pt-1 flex items-center gap-1.5 sm:hidden"
+                        role="tablist"
+                        aria-label="Hero spotlight slides"
+                      >
+                        {heroSpotlights.map((spot, idx) => {
+                          const active = heroIndex % heroSpotlights.length === idx;
+                          return (
+                            <button
+                              key={`dot-m-${spot.id}`}
+                              type="button"
+                              onClick={() => setHeroIndex(idx)}
+                              aria-label={`Spotlight ${idx + 1}: ${sanitizeDisplayTitle(spot.title)}`}
+                              className={`h-2 rounded-full transition-all ${
+                                active ? 'w-5 bg-rose-500' : 'w-2 bg-white/35 hover:bg-white/60'
+                              }`}
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
-                  {/* Hero Pagination Dots matching reference mockup */}
+                  {/* Crisp uncropped 2:3 framed movie poster card when poster is portrait/square */}
+                  {heroVideo.posterUrl && !heroImgFailed && heroPosterOrientation === 'portrait' && (
+                    <div className="shrink-0 self-center sm:mb-4">
+                      <div className="relative aspect-[2/3] w-24 sm:w-40 md:w-48 lg:w-52 overflow-hidden rounded-2xl border border-white/20 bg-zinc-900 shadow-[0_20px_50px_rgba(0,0,0,0.85)]">
+                        <img
+                          src={optimizePosterUrl(heroVideo.posterUrl, effectiveDataSaver)}
+                          alt={sanitizeDisplayTitle(heroVideo.title)}
+                          loading="eager"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          onError={() => setHeroImgFailed(true)}
+                          className="h-full w-full object-cover object-top"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Desktop Hero Pagination Dots */}
                   {heroSpotlights.length > 1 && (
                     <div
-                      className="mt-4 sm:mt-0 sm:absolute sm:bottom-6 sm:right-7 flex items-center gap-1.5"
+                      className="hidden sm:flex sm:absolute sm:bottom-5 sm:right-7 items-center gap-1.5"
                       role="tablist"
                       aria-label="Hero spotlight slides"
                     >
@@ -5103,7 +5272,7 @@ export default function App() {
                   </div>
                 )}
 
-                {/* EXPLORER 3: HINDI DUBBED MOVIES */}
+                {/* EXPLORER 3: HINDI DUBBED MOVIES + A-Z 22,400+ CINEMA INDEX */}
                 {explorerMode === 'movies' && (
                   <div className="space-y-4">
                     <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -5131,7 +5300,7 @@ export default function App() {
                             onClick={() => {
                               setMovieCategory(key);
                               setMovieSearch('');
-                              void loadHindiMovies(key, '', 1, false);
+                              void loadHindiMovies(key, '', 1, false, movieLetter, movieSource);
                             }}
                             className={`min-h-[34px] rounded-lg border px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                               movieCategory === key
@@ -5147,7 +5316,7 @@ export default function App() {
                       <form
                         onSubmit={(e) => {
                           e.preventDefault();
-                          void loadHindiMovies(movieCategory, movieSearch, 1, false);
+                          void loadHindiMovies(movieCategory, movieSearch, 1, false, movieLetter, movieSource);
                         }}
                         className="flex items-center gap-2 w-full md:w-auto"
                       >
@@ -5155,7 +5324,7 @@ export default function App() {
                           type="search"
                           value={movieSearch}
                           onChange={(e) => setMovieSearch(e.target.value)}
-                          placeholder="Search actor or Hindi movie (e.g. Allu Arjun, Horror)..."
+                          placeholder="Search A–Z actor or movie (e.g. Allu Arjun, Horror)..."
                           aria-label="Search Hindi dubbed movies"
                           className="flex-1 md:w-64 min-h-[38px] rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
                         />
@@ -5169,6 +5338,67 @@ export default function App() {
                       </form>
                     </div>
 
+                    {/* Multi-Source + Live Catalog Counter */}
+                    <div className="flex flex-col gap-2.5 rounded-2xl border border-white/[0.08] bg-zinc-950/60 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(
+                            [
+                              ['all', `All Sources (${Math.max(6000, movieTotalCount).toLocaleString()}+)`],
+                              ['cinema', 'Cinema HD'],
+                              ['archive', 'Archive 22k+ (480p–4K)'],
+                              ['peertube', 'OpenTube (HD/4K MP4)'],
+                              ['dailymotion', 'Free Stream'],
+                            ] as const
+                          ).map(([srcKey, srcLabel]) => (
+                            <button
+                              key={srcKey}
+                              type="button"
+                              onClick={() => {
+                                setMovieSource(srcKey);
+                                void loadHindiMovies(movieCategory, movieSearch, 1, false, movieLetter, srcKey);
+                              }}
+                              className={`min-h-[32px] rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                movieSource === srcKey
+                                  ? 'border-amber-500/60 bg-amber-500/20 text-amber-200'
+                                  : 'border-zinc-800 bg-zinc-900/90 text-zinc-400 hover:text-zinc-200'
+                              }`}
+                            >
+                              {srcLabel}
+                            </button>
+                          ))}
+                        </div>
+
+                        <span className="font-mono-tabular text-[11px] text-zinc-400">
+                          {liveMovies.length} loaded · {Math.max(6000, movieTotalCount).toLocaleString()}+ A–Z indexed
+                        </span>
+                      </div>
+
+                      {/* A–Z Alphabet Index Bar */}
+                      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-1" role="navigation" aria-label="A to Z movie index">
+                        {AZ_LETTERS.map((ltr) => {
+                          const active = movieLetter === ltr;
+                          return (
+                            <button
+                              key={`mov-az-${ltr}`}
+                              type="button"
+                              onClick={() => {
+                                setMovieLetter(ltr);
+                                void loadHindiMovies(movieCategory, movieSearch, 1, false, ltr, movieSource);
+                              }}
+                              className={`min-h-[30px] min-w-[30px] rounded-lg px-2 text-[11px] font-mono-tabular font-bold transition-colors shrink-0 ${
+                                active
+                                  ? 'bg-rose-600 text-white shadow'
+                                  : 'bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-white'
+                              }`}
+                            >
+                              {ltr === 'ALL' ? 'A–Z' : ltr}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     {movieError && (
                       <p className="text-xs text-amber-400" role="alert">
                         {movieError}
@@ -5178,7 +5408,22 @@ export default function App() {
                     {movieLoading && liveMovies.length === 0 ? (
                       <div className="flex items-center justify-center gap-2 py-8 text-xs text-zinc-400">
                         <Loader2 className="h-4 w-4 animate-spin text-rose-500" aria-hidden="true" />
-                        <span>Loading Hindi dubbed full movies...</span>
+                        <span>Loading A–Z movies across all sources...</span>
+                      </div>
+                    ) : liveMovies.length === 0 ? (
+                      <div className="rounded-2xl border border-zinc-800 bg-zinc-950/60 p-6 text-center text-xs text-zinc-400 space-y-2">
+                        <p>No movies matched &quot;{movieSearch || movieLetter}&quot; in this filter.</p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMovieLetter('ALL');
+                            setMovieSearch('');
+                            void loadHindiMovies(movieCategory, '', 1, false, 'ALL', movieSource);
+                          }}
+                          className="cp-btn-primary inline-flex min-h-[36px] items-center rounded-xl px-4 text-xs font-semibold"
+                        >
+                          Reset A–Z Filter
+                        </button>
                       </div>
                     ) : (
                       <>
@@ -5198,6 +5443,7 @@ export default function App() {
                                 handleToggleSave(id);
                               }}
                               onWatchParty={handleStartWatchParty}
+                              onDownload={handleOpenDownloadModal}
                             />
                           ))}
                         </div>
@@ -5212,7 +5458,9 @@ export default function App() {
                                   movieCategory,
                                   movieSearch,
                                   moviePage + 1,
-                                  true
+                                  true,
+                                  movieLetter,
+                                  movieSource
                                 )
                               }
                               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800 px-5 py-2.5 text-xs font-semibold text-white hover:bg-zinc-700 disabled:opacity-50"
@@ -5224,7 +5472,7 @@ export default function App() {
                                 </>
                               ) : (
                                 <span>
-                                  Load More Hindi Movies ({liveMovies.length} loaded · Page{' '}
+                                  Load More Movies ({liveMovies.length} loaded · Page{' '}
                                   {moviePage})
                                 </span>
                               )}
@@ -5696,6 +5944,7 @@ export default function App() {
                                 handleToggleSave(id);
                               }}
                               onWatchParty={handleStartWatchParty}
+                              onDownload={handleOpenDownloadModal}
                             />
                           ))}
                         </div>
@@ -5816,6 +6065,7 @@ export default function App() {
                                 handleToggleSave(id);
                               }}
                               onWatchParty={handleStartWatchParty}
+                              onDownload={handleOpenDownloadModal}
                             />
                           ))}
                         </div>
@@ -5851,7 +6101,7 @@ export default function App() {
                   </div>
                 )}
 
-                {/* EXPLORER 7: 22,400+ CINEMA ARCHIVE */}
+                {/* EXPLORER 7: 22,400+ CINEMA ARCHIVE (A–Z + HD/4K MP4 DOWNLOAD) */}
                 {explorerMode === 'archive' && (
                   <div className="space-y-4">
                     <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -5871,7 +6121,7 @@ export default function App() {
                             onClick={() => {
                               setIaCollection(key);
                               setIaSearch('');
-                              void loadArchiveMovies('', 1, false, key);
+                              void loadArchiveMovies('', 1, false, key, iaLetter);
                             }}
                             className={`min-h-[34px] rounded-lg border px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                               iaCollection === key
@@ -5887,7 +6137,7 @@ export default function App() {
                       <form
                         onSubmit={(e) => {
                           e.preventDefault();
-                          void loadArchiveMovies(iaSearch, 1, false, iaCollection);
+                          void loadArchiveMovies(iaSearch, 1, false, iaCollection, iaLetter);
                         }}
                         className="flex items-center gap-2 w-full md:w-auto"
                       >
@@ -5907,6 +6157,30 @@ export default function App() {
                           {iaLoading ? 'Loading...' : 'Search'}
                         </button>
                       </form>
+                    </div>
+
+                    {/* A–Z Alphabet Index Bar for 22,400+ Cinema Archive */}
+                    <div className="flex items-center gap-1 overflow-x-auto no-scrollbar rounded-xl border border-white/[0.06] bg-zinc-950/60 p-2" role="navigation" aria-label="Archive A to Z index">
+                      {AZ_LETTERS.map((ltr) => {
+                        const active = iaLetter === ltr;
+                        return (
+                          <button
+                            key={`ia-az-${ltr}`}
+                            type="button"
+                            onClick={() => {
+                              setIaLetter(ltr);
+                              void loadArchiveMovies(iaSearch, 1, false, iaCollection, ltr);
+                            }}
+                            className={`min-h-[30px] min-w-[30px] rounded-lg px-2 text-[11px] font-mono-tabular font-bold transition-colors shrink-0 ${
+                              active
+                                ? 'bg-rose-600 text-white shadow'
+                                : 'bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-white'
+                            }`}
+                          >
+                            {ltr === 'ALL' ? 'A–Z' : ltr}
+                          </button>
+                        );
+                      })}
                     </div>
 
                     {iaNumFound > 0 && (
@@ -5944,6 +6218,7 @@ export default function App() {
                                 handleToggleSave(id);
                               }}
                               onWatchParty={handleStartWatchParty}
+                              onDownload={handleOpenDownloadModal}
                             />
                           ))}
                         </div>
@@ -5954,7 +6229,7 @@ export default function App() {
                               type="button"
                               disabled={iaLoading}
                               onClick={() =>
-                                void loadArchiveMovies(iaSearch, iaPage + 1, true, iaCollection)
+                                void loadArchiveMovies(iaSearch, iaPage + 1, true, iaCollection, iaLetter)
                               }
                               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800 px-5 py-2.5 text-xs font-semibold text-white hover:bg-zinc-700 disabled:opacity-50"
                             >
@@ -6253,6 +6528,12 @@ export default function App() {
             </div>
           </div>
         )}
+
+      <DownloadQualityModal
+        video={downloadModalVideo}
+        onClose={() => setDownloadModalVideo(null)}
+        onOfflineVaultChanged={() => setOfflineFiles(listOfflineCopies())}
+      />
 
       <OfflineIndicator />
     </div>

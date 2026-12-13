@@ -117,3 +117,9 @@ export interface AdConfig {
   updatedAt: number;
 }
 
+export interface DomainConfig {
+  customAppDomain?: string;
+  customMirrorDomain?: string;
+  updatedAt: number;
+}
+

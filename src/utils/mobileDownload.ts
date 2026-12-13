@@ -67,10 +67,30 @@ export function buildMobileAttachmentUrl(directUrl: string, title: string): stri
   );
 }
 
+export interface DownloadQualityOption {
+  id: string;
+  label: string;
+  quality: string;
+  resolutionRank: number;
+  format: string;
+  sizeLabel?: string;
+  directUrl: string;
+  proxyDownloadUrl: string;
+  filename: string;
+}
+
+export interface DownloadQualityOptionsResponse {
+  downloadable: boolean;
+  title: string;
+  options: DownloadQualityOption[];
+  reason?: string;
+}
+
 function isDirectDownloadFileUrl(url: string): boolean {
   if (!url) return false;
   if (url === '/api/dub/demo-video.mp4') return true;
   if (/^\/api\/party\/media\/[a-f0-9-]+\.(mp4|webm)$/i.test(url)) return true;
+  if (url.startsWith('/api/vegamovies/stream?')) return true;
   if (url.startsWith('/api/stream/proxy?')) {
     try {
       const parsed = new URL(url, 'http://local');
@@ -81,6 +101,130 @@ function isDirectDownloadFileUrl(url: string): boolean {
     }
   }
   return /\.(mp4|webm|m4v|mov)(\?.*)?$/i.test(url);
+}
+
+function inferLocalRank(qText: string): { quality: string; rank: number } {
+  const lower = qText.toLowerCase();
+  if (/2160|4k|uhd/.test(lower)) return { quality: '4K · 2160p', rank: 2160 };
+  if (/1080|fhd|full\s*hd/.test(lower)) return { quality: '1080p Full HD', rank: 1080 };
+  if (/720/.test(lower)) return { quality: '720p HD', rank: 720 };
+  if (/480|\bsd\b/.test(lower)) return { quality: '480p SD', rank: 480 };
+  if (/360|512kb/.test(lower)) return { quality: '360p Saver', rank: 360 };
+  const gbMatch = lower.match(/(\d+(?:\.\d+)?)\s*gb/);
+  if (gbMatch) {
+    const gb = Number(gbMatch[1]);
+    if (gb >= 3.2) return { quality: '4K · 2160p', rank: 2160 };
+    if (gb >= 1.4) return { quality: '1080p Full HD', rank: 1080 };
+    return { quality: '720p HD', rank: 720 };
+  }
+  const mbMatch = lower.match(/(\d+(?:\.\d+)?)\s*mb/);
+  if (mbMatch) {
+    const mb = Number(mbMatch[1]);
+    if (mb >= 800) return { quality: '720p HD', rank: 720 };
+    if (mb >= 350) return { quality: '480p SD', rank: 480 };
+    return { quality: '360p Saver', rank: 360 };
+  }
+  if (/\bhd\b/.test(lower)) return { quality: '720p HD', rank: 720 };
+  return { quality: qText.trim() || '720p HD', rank: 720 };
+}
+
+export async function fetchDownloadQualityOptions(video: VideoItem): Promise<DownloadQualityOptionsResponse> {
+  const cleanTitle = sanitizeDisplayTitle(video.title || 'cinepulse-video');
+  const slug = sanitizeDownloadSlug(cleanTitle);
+
+  const localMap = new Map<string, DownloadQualityOption>();
+  const pushLocal = (directUrl: string, label: string, qualityHint: string, format = 'MP4', sizeLabel?: string) => {
+    if (!directUrl || !isSafeDownloadSource(directUrl) || localMap.has(directUrl)) return;
+    const { quality, rank } = inferLocalRank(qualityHint);
+    const ext = format.toLowerCase() === 'webm' || /\.webm(\?|$)/i.test(directUrl) ? 'webm' : 'mp4';
+    localMap.set(directUrl, {
+      id: `local-opt-${localMap.size + 1}-${rank}`,
+      label,
+      quality,
+      resolutionRank: rank,
+      format: format.toUpperCase(),
+      sizeLabel,
+      directUrl,
+      proxyDownloadUrl: buildMobileAttachmentUrl(directUrl, `${cleanTitle}-${quality}`),
+      filename: `${slug}-${quality.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.${ext}`,
+    });
+  };
+
+  for (const dl of video.downloads ?? []) {
+    if (isDirectDownloadFileUrl(dl.url)) {
+      pushLocal(dl.url, dl.label, dl.quality || dl.label, dl.format || 'MP4', dl.size);
+    }
+  }
+  for (const srv of video.servers ?? []) {
+    if (srv.kind === 'video' && isDirectDownloadFileUrl(srv.embedUrl)) {
+      pushLocal(srv.embedUrl, srv.label, `${srv.quality || ''} ${srv.label}`);
+    }
+  }
+
+  try {
+    const qs = new URLSearchParams();
+    const primaryUrl = video.servers[0]?.sourceUrl || video.servers[0]?.embedUrl || '';
+    if (primaryUrl) qs.set('url', primaryUrl);
+    qs.set('title', cleanTitle);
+    if (video.category) qs.set('category', video.category);
+    if (video.servers.length > 0) {
+      qs.set(
+        'servers',
+        JSON.stringify(
+          video.servers.slice(0, 6).map((s) => ({
+            embedUrl: s.embedUrl,
+            sourceUrl: s.sourceUrl,
+            kind: s.kind,
+            quality: s.quality,
+            label: s.label,
+          }))
+        )
+      );
+    }
+
+    const res = await fetch(apiUrl(`/api/media/download-options?${qs.toString()}`), {
+      signal: AbortSignal.timeout(14000),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as DownloadQualityOptionsResponse;
+      const merged = new Map<string, DownloadQualityOption>();
+      for (const opt of [...(data.options ?? []), ...Array.from(localMap.values())]) {
+        if (!merged.has(opt.directUrl)) merged.set(opt.directUrl, opt);
+      }
+      const list = Array.from(merged.values()).sort((a, b) => b.resolutionRank - a.resolutionRank);
+      if (list.length > 0) {
+        return {
+          downloadable: true,
+          title: cleanTitle,
+          options: list,
+        };
+      }
+      return {
+        downloadable: false,
+        title: cleanTitle,
+        options: [],
+        reason: data.reason,
+      };
+    }
+  } catch {
+    // Fall back to locally known direct MP4s
+  }
+
+  const fallbackList = Array.from(localMap.values()).sort((a, b) => b.resolutionRank - a.resolutionRank);
+  if (fallbackList.length > 0) {
+    return {
+      downloadable: true,
+      title: cleanTitle,
+      options: fallbackList,
+    };
+  }
+
+  return {
+    downloadable: false,
+    title: cleanTitle,
+    options: [],
+    reason: 'Direct MP4 download is not published for this iframe stream. Try Archive 22k+ or OpenTube movies for 480p / 720p HD / 1080p / 4K downloads.',
+  };
 }
 
 export async function resolveVideoDownload(params: {
@@ -266,41 +410,56 @@ export async function downloadToPhoneFiles(params: {
     };
   }
 
-  // Web & Mobile Browser / PWA: streamed Blob download with live % indicator
+  // Web & Mobile Browser / PWA: verify source via quick preflight check, then stream straight to browser Downloads (zero RAM limit)
+  onProgress?.({
+    status: 'downloading',
+    percent: 35,
+    label: 'Verifying download stream...',
+  });
+
   try {
-    onProgress?.({
-      status: 'downloading',
-      percent: 5,
-      label: 'Starting file download...',
-    });
-    const { blob } = await fetchStreamAsBlob(attachmentUrl, onProgress);
-    const objectUrl = URL.createObjectURL(blob);
-    triggerAnchorDownload(objectUrl, filename);
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 15000);
-    onProgress?.({
-      status: 'completed',
-      percent: 100,
-      label: `Saved ${filename}`,
-    });
-    return {
-      ok: true,
-      filename,
-      message: `Saved "${filename}" to your device Downloads folder.`,
-    };
+    const checkRes = await fetch(
+      apiUrl(`/api/media/download-check?url=${encodeURIComponent(directUrl)}`),
+      { signal: AbortSignal.timeout(7000) }
+    );
+    if (checkRes.ok) {
+      const checkData = (await checkRes.json()) as { ok?: boolean; error?: string };
+      if (checkData.ok === false) {
+        onProgress?.({
+          status: 'error',
+          percent: 0,
+          label: checkData.error || 'Download link unavailable for this quality.',
+        });
+        return {
+          ok: false,
+          filename,
+          message:
+            checkData.error ||
+            'This quality mirror is temporarily unavailable. Try another resolution option.',
+        };
+      }
+    }
   } catch {
-    // Fallback direct attachment trigger if stream read is blocked
-    triggerAnchorDownload(attachmentUrl, filename);
-    onProgress?.({
-      status: 'started',
-      percent: 100,
-      label: 'Download triggered in browser',
-    });
-    return {
-      ok: true,
-      filename,
-      message: `Downloading "${filename}" via browser manager.`,
-    };
+    // Proceed with direct streaming anchor if preflight timed out on slow network
   }
+
+  onProgress?.({
+    status: 'downloading',
+    percent: 85,
+    label: 'Starting browser download...',
+  });
+  triggerAnchorDownload(attachmentUrl, filename);
+
+  onProgress?.({
+    status: 'completed',
+    percent: 100,
+    label: `Downloading "${filename}" in your browser`,
+  });
+  return {
+    ok: true,
+    filename,
+    message: `Download started for "${filename}" — check your device Downloads.`,
+  };
 }
 
 export function listOfflineCopies(): OfflineSavedFile[] {

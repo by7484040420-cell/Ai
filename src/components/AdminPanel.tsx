@@ -7,6 +7,7 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  Globe,
   Loader2,
   Megaphone,
   Plus,
@@ -20,6 +21,7 @@ import {
 import type {
   AdConfig,
   AppReleaseInfo,
+  DomainConfig,
   DownloadOption,
   EmbedServer,
   MetadataSearchResult,
@@ -33,16 +35,19 @@ import {
   getBackendOrigin,
   getSavedBackendOrigin,
   getSavedCloudinaryConfig,
+  normalizeDomainToOrigin,
   setSavedBackendOrigin,
   setSavedCloudinaryConfig,
+  setSharedCustomDomain,
 } from '../utils/appRuntime.ts';
 
-export type AdminSection = 'editor' | 'importer' | 'catalog' | 'ads' | 'updates';
+export type AdminSection = 'editor' | 'importer' | 'catalog' | 'ads' | 'updates' | 'domain';
 
 interface AdminPanelProps {
   videos: VideoItem[];
   currentRelease?: AppReleaseInfo | null;
   adConfig?: AdConfig | null;
+  domainConfig?: DomainConfig | null;
   requestedSection?: { section: AdminSection; nonce: number } | null;
   onlineUsersCount?: number;
   onSaveVideo: (video: VideoItem, isEdit: boolean, publishLive?: boolean) => void;
@@ -52,6 +57,7 @@ interface AdminPanelProps {
   onOpenFeedManager: () => void;
   onReleasePublished?: (release: AppReleaseInfo) => void;
   onAdConfigUpdated?: (adConfig: AdConfig) => void;
+  onDomainConfigUpdated?: (domainConfig: DomainConfig) => void;
 }
 
 const CATEGORIES: VideoCategory[] = [
@@ -112,6 +118,7 @@ export function AdminPanel({
   videos,
   currentRelease,
   adConfig,
+  domainConfig,
   requestedSection,
   onlineUsersCount = 0,
   onSaveVideo,
@@ -121,6 +128,7 @@ export function AdminPanel({
   onOpenFeedManager,
   onReleasePublished,
   onAdConfigUpdated,
+  onDomainConfigUpdated,
 }: AdminPanelProps) {
   const [section, setSection] = useState<AdminSection>(() => requestedSection?.section ?? 'editor');
 
@@ -228,9 +236,116 @@ export function AdminPanel({
   const [githubSyncing, setGithubSyncing] = useState(false);
   const [githubFeedback, setGithubFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [backendOriginInput, setBackendOriginInput] = useState(
-    () => getSavedBackendOrigin() || getBackendOrigin()
+    () => domainConfig?.customAppDomain || getSavedBackendOrigin() || getBackendOrigin()
   );
   const [backendSavedMsg, setBackendSavedMsg] = useState<string | null>(null);
+
+  // Custom Domain Name state
+  const [customAppDomainInput, setCustomAppDomainInput] = useState(
+    () => domainConfig?.customAppDomain || getSavedBackendOrigin() || ''
+  );
+  const [customMirrorDomainInput, setCustomMirrorDomainInput] = useState(
+    () => domainConfig?.customMirrorDomain || ''
+  );
+  const [domainSaving, setDomainSaving] = useState(false);
+  const [domainVerifying, setDomainVerifying] = useState(false);
+  const [domainFeedback, setDomainFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (domainConfig) {
+      if (domainConfig.customAppDomain) {
+        setCustomAppDomainInput(domainConfig.customAppDomain);
+        setBackendOriginInput(domainConfig.customAppDomain);
+      }
+      if (domainConfig.customMirrorDomain !== undefined) {
+        setCustomMirrorDomainInput(domainConfig.customMirrorDomain || '');
+      }
+    }
+  }, [domainConfig]);
+
+  useEffect(() => {
+    let active = true;
+    fetch(apiUrl('/api/domain/config'), { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { domainConfig?: DomainConfig } | null) => {
+        if (active && data?.domainConfig) {
+          if (data.domainConfig.customAppDomain) {
+            setCustomAppDomainInput(data.domainConfig.customAppDomain);
+            setBackendOriginInput(data.domainConfig.customAppDomain);
+          }
+          if (data.domainConfig.customMirrorDomain) {
+            setCustomMirrorDomainInput(data.domainConfig.customMirrorDomain);
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSaveCustomDomain = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (domainSaving) return;
+    setDomainSaving(true);
+    setDomainFeedback(null);
+    try {
+      const res = await fetch(apiUrl('/api/domain/config'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customAppDomain: customAppDomainInput.trim(),
+          customMirrorDomain: customMirrorDomainInput.trim(),
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        domainConfig?: DomainConfig;
+        error?: string;
+      };
+      if (!res.ok || !data.domainConfig) {
+        setDomainFeedback({ ok: false, text: data.error || 'Could not save custom domain.' });
+        return;
+      }
+      const savedOrigin = data.domainConfig.customAppDomain || '';
+      setSharedCustomDomain(savedOrigin);
+      setSavedBackendOrigin(savedOrigin);
+      if (savedOrigin) setBackendOriginInput(savedOrigin);
+      onDomainConfigUpdated?.(data.domainConfig);
+      setDomainFeedback({
+        ok: true,
+        text: savedOrigin
+          ? `Custom domain saved (${savedOrigin})! Share links, Watch Party invites & Android APK sync now use your domain.`
+          : 'Custom domain cleared. Reverted to default app server URL.',
+      });
+    } catch {
+      setDomainFeedback({ ok: false, text: 'Network error saving domain settings.' });
+    } finally {
+      setDomainSaving(false);
+    }
+  };
+
+  const handleVerifyCustomDomain = async () => {
+    const clean = normalizeDomainToOrigin(customAppDomainInput);
+    if (!clean) {
+      setDomainFeedback({ ok: false, text: 'Enter a valid domain first (e.g. movies.yourdomain.com).' });
+      return;
+    }
+    setDomainVerifying(true);
+    setDomainFeedback(null);
+    try {
+      const res = await fetch(apiUrl(`/api/domain/verify?domain=${encodeURIComponent(clean)}`));
+      const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+      setDomainFeedback({
+        ok: Boolean(data.ok),
+        text: data.message || data.error || 'Could not verify domain.',
+      });
+    } catch {
+      setDomainFeedback({ ok: false, text: 'DNS verification request timed out.' });
+    } finally {
+      setDomainVerifying(false);
+    }
+  };
 
   // Catalog filter
   const [adminSearch, setAdminSearch] = useState('');
@@ -863,6 +978,18 @@ export function AdminPanel({
         >
           <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
           <span>5. Push App Update</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={section === 'domain'}
+          onClick={() => setSection('domain')}
+          className={`inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+            section === 'domain' ? 'bg-rose-600 text-white' : 'text-zinc-400 hover:text-zinc-200'
+          }`}
+        >
+          <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>6. Custom Domain</span>
         </button>
       </div>
 
@@ -1980,6 +2107,118 @@ export function AdminPanel({
               </button>
             </div>
             {backendSavedMsg && <p className="text-xs text-emerald-400">{backendSavedMsg}</p>}
+          </div>
+        </section>
+      )}
+
+      {/* TAB 6: Custom Domain Name Configuration */}
+      {section === 'domain' && (
+        <section className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 sm:p-6 space-y-5">
+          <div className="space-y-1">
+            <h2 className="text-base font-semibold text-white flex items-center gap-2">
+              <Globe className="h-4 w-4 text-rose-400" aria-hidden="true" />
+              <span>Custom Domain Name (Web, Share Links &amp; Android APK)</span>
+            </h2>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              Add your own domain name (for example <span className="font-mono-tabular text-zinc-200">movies.yourdomain.com</span>) so Watch Party invites, share links, and your Android APK connect under your own domain.
+            </p>
+          </div>
+
+          <form onSubmit={handleSaveCustomDomain} className="space-y-4">
+            <div className="space-y-1.5">
+              <label htmlFor="custom-app-domain" className="block text-xs font-medium text-zinc-300">
+                Your Custom App Domain Name
+              </label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  id="custom-app-domain"
+                  type="text"
+                  value={customAppDomainInput}
+                  onChange={(e) => setCustomAppDomainInput(e.target.value)}
+                  placeholder="movies.yourdomain.com or https://movies.yourdomain.com"
+                  className="flex-1 min-h-[42px] rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={domainVerifying || !customAppDomainInput.trim()}
+                  onClick={() => void handleVerifyCustomDomain()}
+                  className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-800 px-4 text-xs font-semibold text-zinc-100 hover:bg-zinc-700 disabled:opacity-50 whitespace-nowrap"
+                >
+                  {domainVerifying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                  <span>Verify DNS</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="custom-mirror-domain" className="block text-xs font-medium text-zinc-300">
+                Optional Custom Media Mirror Domain (Optional)
+              </label>
+              <input
+                id="custom-mirror-domain"
+                type="text"
+                value={customMirrorDomainInput}
+                onChange={(e) => setCustomMirrorDomainInput(e.target.value)}
+                placeholder="https://cdn-mirror.yourdomain.com (leave empty for default)"
+                className="w-full min-h-[42px] rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="submit"
+                disabled={domainSaving}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-rose-600 px-5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+              >
+                {domainSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                <span>{domainSaving ? 'Saving...' : 'Save Custom Domain'}</span>
+              </button>
+
+              {(customAppDomainInput || customMirrorDomainInput) && (
+                <button
+                  type="button"
+                  disabled={domainSaving}
+                  onClick={() => {
+                    setCustomAppDomainInput('');
+                    setCustomMirrorDomainInput('');
+                    setSharedCustomDomain('');
+                    setSavedBackendOrigin('');
+                  }}
+                  className="inline-flex min-h-[42px] items-center rounded-xl border border-zinc-800 bg-zinc-950 px-4 text-xs font-medium text-zinc-300 hover:bg-zinc-800"
+                >
+                  Clear Fields
+                </button>
+              )}
+            </div>
+
+            {domainFeedback && (
+              <p
+                role="status"
+                className={`text-xs rounded-xl border px-3.5 py-2.5 ${
+                  domainFeedback.ok
+                    ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-200'
+                    : 'border-amber-500/40 bg-amber-950/40 text-amber-200'
+                }`}
+              >
+                {domainFeedback.text}
+              </p>
+            )}
+          </form>
+
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-4 space-y-2 text-xs text-zinc-400">
+            <p className="font-semibold text-zinc-200">How to connect your domain live (DNS Setup):</p>
+            <ol className="list-decimal list-inside space-y-1 leading-relaxed">
+              <li>
+                Open your domain DNS panel (Cloudflare, GoDaddy, or Namecheap) and add a{' '}
+                <span className="font-mono-tabular text-zinc-200">CNAME</span> record pointing your domain to{' '}
+                <span className="font-mono-tabular text-emerald-300">
+                  {typeof window !== 'undefined' ? window.location.host : 'your-server-host'}
+                </span>
+                .
+              </li>
+              <li>Enable SSL / Full HTTPS proxy (Cloudflare Orange Cloud or Cloud Run custom domain mapping).</li>
+              <li>Enter your domain above and tap <strong className="text-zinc-200">Save Custom Domain</strong> &amp; <strong className="text-zinc-200">Verify DNS</strong>.</li>
+            </ol>
           </div>
         </section>
       )}

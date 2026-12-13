@@ -65,7 +65,12 @@ import {
   type DownloadProgressInfo,
 } from '../utils/mobileDownload.ts';
 import { recordWatchHistory } from '../utils/watchHistory.ts';
-import { isHlsStreamUrl, useHlsVideo } from '../utils/useHlsVideo.ts';
+import {
+  isHlsStreamUrl,
+  isSlowNetworkConnection,
+  useHlsVideo,
+  type HlsQualityLevel,
+} from '../utils/useHlsVideo.ts';
 
 interface TheaterPlayerProps {
   video: VideoItem;
@@ -80,6 +85,7 @@ interface TheaterPlayerProps {
   onOpenAiDub: (video: VideoItem) => void;
   onStartWatchParty: (video: VideoItem) => void;
   onPlayVideo?: (video: VideoItem) => void;
+  onRequestQualityDownload?: (video: VideoItem) => void;
   onOfflineVaultChanged?: () => void;
   onFullDisplayChange?: (active: boolean) => void;
   hideNativeOverlay?: boolean;
@@ -131,6 +137,7 @@ export function TheaterPlayer({
   onOpenAiDub,
   onStartWatchParty,
   onPlayVideo,
+  onRequestQualityDownload,
   onOfflineVaultChanged,
   onFullDisplayChange,
   hideNativeOverlay = false,
@@ -187,6 +194,14 @@ export function TheaterPlayer({
     Math.max(2, adConfig?.preRollSkipSec ?? 5)
   );
 
+  // Adaptive & Manual Quality State (HLS + Multi-Quality MP4)
+  const [hlsLevels, setHlsLevels] = useState<HlsQualityLevel[]>([]);
+  const [selectedHlsLevel, setSelectedHlsLevel] = useState<number>(-1);
+  const [activeHlsLevel, setActiveHlsLevel] = useState<number>(-1);
+  const [qualityAutoMode, setQualityAutoMode] = useState<boolean>(true);
+  const [isBuffering, setIsBuffering] = useState<boolean>(false);
+  const [qualityMenuOpen, setQualityMenuOpen] = useState<boolean>(false);
+
   const stageRef = useRef<HTMLDivElement | null>(null);
   const controlsTimerRef = useRef<number | null>(null);
   const usedNativeFullscreenRef = useRef(false);
@@ -196,6 +211,9 @@ export function TheaterPlayer({
   const autoBlockedIdsRef = useRef<Set<string>>(new Set());
   const lastHistoryWriteSecRef = useRef<number>(-10);
   const appliedInitialSeekRef = useRef<boolean>(false);
+  const pendingResumeSecRef = useRef<number | null>(null);
+  const stallTimerRef = useRef<number | null>(null);
+  const loadWatchdogRef = useRef<number | null>(null);
 
   const stopSpeech = useCallback(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -214,8 +232,40 @@ export function TheaterPlayer({
     return Array.from(map.values());
   }, [video.servers, resolvedServers]);
 
+  const inferServerQualityRank = useCallback((srv: EmbedServer): number => {
+    const txt = `${srv.quality || ''} ${srv.label || ''}`.toLowerCase();
+    if (/2160|4k|uhd/.test(txt)) return 2160;
+    if (/1080|fhd|full\s*hd/.test(txt)) return 1080;
+    if (/720/.test(txt)) return 720;
+    if (/480|\bsd\b/.test(txt)) return 480;
+    if (/360|512kb/.test(txt)) return 360;
+    if (/240/.test(txt)) return 240;
+    return 720;
+  }, []);
+
   useEffect(() => {
-    setSelectedServerId(video.servers[0]?.id ?? '');
+    const slowNet = isSlowNetworkConnection(dataSaver);
+    const directCandidates = video.servers.filter((s) => s.kind === 'video');
+    let initialPick = video.servers[0];
+    if (directCandidates.length > 0) {
+      const hlsPick = directCandidates.find((s) => isHlsStreamUrl(s.embedUrl));
+      if (hlsPick) {
+        initialPick = hlsPick;
+      } else if (slowNet) {
+        initialPick =
+          [...directCandidates].sort(
+            (a, b) => inferServerQualityRank(a) - inferServerQualityRank(b)
+          )[0] ?? directCandidates[0];
+      } else {
+        initialPick =
+          directCandidates.find((s) => {
+            const r = inferServerQualityRank(s);
+            return r >= 480 && r <= 720;
+          }) ?? directCandidates[0];
+      }
+    }
+
+    setSelectedServerId(initialPick?.id ?? '');
     setResolvedServers([]);
     setEmbedBlocked(false);
     setFallbackNotice(null);
@@ -226,6 +276,22 @@ export function TheaterPlayer({
     setRemoteRelated([]);
     checkedServerIdsRef.current = new Set();
     autoBlockedIdsRef.current = new Set();
+
+    setHlsLevels([]);
+    setSelectedHlsLevel(-1);
+    setActiveHlsLevel(-1);
+    setQualityAutoMode(true);
+    setIsBuffering(false);
+    setQualityMenuOpen(false);
+    pendingResumeSecRef.current = null;
+    if (stallTimerRef.current !== null) {
+      window.clearTimeout(stallTimerRef.current);
+      stallTimerRef.current = null;
+    }
+    if (loadWatchdogRef.current !== null) {
+      window.clearTimeout(loadWatchdogRef.current);
+      loadWatchdogRef.current = null;
+    }
 
     setDownloadBusy(false);
     setDownloadProgress(null);
@@ -256,7 +322,15 @@ export function TheaterPlayer({
     return () => {
       if (revokedUrl) URL.revokeObjectURL(revokedUrl);
     };
-  }, [video.id, video.servers, stopSpeech, shouldShowPreRoll, adConfig?.preRollSkipSec]);
+  }, [
+    video.id,
+    video.servers,
+    dataSaver,
+    inferServerQualityRank,
+    stopSpeech,
+    shouldShowPreRoll,
+    adConfig?.preRollSkipSec,
+  ]);
 
   useEffect(() => {
     if (!shouldShowPreRoll || preRollDismissed || preRollLeftSec <= 0) return;
@@ -434,17 +508,26 @@ export function TheaterPlayer({
 
         const isYoutubeServer = /youtube(?:-nocookie)?\.com|youtu\.be/i.test(server.embedUrl);
         const isNativeYtHandled = isYoutubeServer && hasNativeYoutubeEngine();
-        const isVegaServer = server.embedUrl.startsWith('/api/vegamovies/stream');
-        const isNonYoutubeIframe = server.kind === 'iframe' && !isYoutubeServer && !server.embedUrl.includes('hdplay4u.tv');
         const freshDirect = data.directServers?.find(
           (d) => !autoBlockedIdsRef.current.has(d.id) && !autoBlockedIdsRef.current.has(d.embedUrl)
         );
-        if (
-          (!isNativeYtHandled && data.embedAllowed === false) ||
-          forceFindMirrors ||
-          (!isVegaServer && isNonYoutubeIframe && Boolean(freshDirect))
-        ) {
-          const bestDirect = freshDirect;
+        // Never yank away an already-loading server on mount unless it is genuinely blocked (embedAllowed === false) or user tapped Auto-Fix!
+        if ((!isNativeYtHandled && data.embedAllowed === false) || forceFindMirrors) {
+          const slowNet = isSlowNetworkConnection(dataSaver);
+          const directPool = (data.directServers ?? []).filter(
+            (d) => !autoBlockedIdsRef.current.has(d.id) && !autoBlockedIdsRef.current.has(d.embedUrl)
+          );
+          const bestDirect =
+            directPool.find((d) => isHlsStreamUrl(d.embedUrl)) ??
+            (slowNet
+              ? [...directPool].sort(
+                  (a, b) => inferServerQualityRank(a) - inferServerQualityRank(b)
+                )[0]
+              : directPool.find((d) => {
+                  const r = inferServerQualityRank(d);
+                  return r >= 480 && r <= 720;
+                }) ?? directPool[0]) ??
+            freshDirect;
           const bestNonYtBackup = data.backupServers?.find(
             (b) =>
               !/youtube(?:-nocookie)?\.com|youtu\.be/i.test(b.embedUrl) &&
@@ -456,11 +539,13 @@ export function TheaterPlayer({
           if (nextPick) {
             setSelectedServerId(nextPick.id);
             setEmbedBlocked(false);
-            setFallbackNotice(
-              bestDirect
-                ? 'Switched to Direct Video Stream (Zero Iframe · Ad-Free).'
-                : data.reason || 'Switched automatically to working Backup Server.'
-            );
+            if (forceFindMirrors) {
+              setFallbackNotice(
+                bestDirect
+                  ? 'Switched to Fast Adaptive / Direct Stream.'
+                  : data.reason || 'Switched to Backup Server.'
+              );
+            }
           } else if (!isNativeYtHandled && data.embedAllowed === false) {
             setEmbedBlocked(true);
             setFallbackNotice('Primary iframe was blocked; paste a Direct MP4 / M3U8 link below.');
@@ -472,7 +557,7 @@ export function TheaterPlayer({
         setResolvingMirror(false);
       }
     },
-    [video.title, video.category]
+    [video.title, video.category, dataSaver, inferServerQualityRank]
   );
 
   useEffect(() => {
@@ -480,12 +565,8 @@ export function TheaterPlayer({
       closeNativeYoutubePlayer();
       return;
     }
-    const isVegaStream = activeServer.embedUrl.startsWith('/api/vegamovies/stream');
-    if (activeServer.kind !== 'iframe' && !isVegaStream) {
+    if (activeServer.kind !== 'iframe') {
       closeNativeYoutubePlayer();
-      return;
-    }
-    if (activeServer.embedUrl.includes('hdplay4u.tv')) {
       return;
     }
     if (
@@ -602,6 +683,15 @@ export function TheaterPlayer({
 
   const handleVideoElementError = useCallback(() => {
     if (!activeServer || activeServer.kind !== 'video') return;
+    if (stallTimerRef.current !== null) {
+      window.clearTimeout(stallTimerRef.current);
+      stallTimerRef.current = null;
+    }
+    if (loadWatchdogRef.current !== null) {
+      window.clearTimeout(loadWatchdogRef.current);
+      loadWatchdogRef.current = null;
+    }
+    setIsBuffering(false);
     const raw = resolveMediaUrl(activeServer.embedUrl);
     // Step 1: If direct external HTTPS video failed CORS/playback, auto-retry through our SSRF-safe range proxy (never double-proxy /api/stream/*)
     if (
@@ -612,25 +702,38 @@ export function TheaterPlayer({
       !raw.includes('/api/vegamovies/stream') &&
       !raw.startsWith('http://127.0.0.1:')
     ) {
+      if (videoElRef.current && videoElRef.current.currentTime > 2) {
+        pendingResumeSecRef.current = videoElRef.current.currentTime;
+      }
       setProxyFallbackUrl(apiUrl(`/api/stream/proxy?url=${encodeURIComponent(raw)}`));
       setFallbackNotice('Direct CDN blocked cross-origin access — streaming through CinePulse Proxy.');
       return;
     }
     autoBlockedIdsRef.current.add(activeServer.id);
     autoBlockedIdsRef.current.add(activeServer.embedUrl);
-    // Step 2: Try next available server in allServers (prefer non-YouTube mirrors first)
+    // Step 2: Try next available server in allServers (prefer HLS / working non-YouTube mirrors first)
     const currentIdx = allServers.findIndex((s) => s.id === activeServer.id);
     const nextServer =
       allServers.find(
         (s, idx) =>
           idx !== currentIdx &&
           !autoBlockedIdsRef.current.has(s.id) &&
+          !autoBlockedIdsRef.current.has(s.embedUrl) &&
           !/youtube(?:-nocookie)?\.com|youtu\.be/i.test(s.embedUrl)
-      ) ?? allServers.find((s, idx) => idx !== currentIdx && !autoBlockedIdsRef.current.has(s.id));
+      ) ??
+      allServers.find(
+        (s, idx) =>
+          idx !== currentIdx &&
+          !autoBlockedIdsRef.current.has(s.id) &&
+          !autoBlockedIdsRef.current.has(s.embedUrl)
+      );
     if (nextServer) {
+      if (videoElRef.current && videoElRef.current.currentTime > 2) {
+        pendingResumeSecRef.current = videoElRef.current.currentTime;
+      }
       setProxyFallbackUrl(null);
       setSelectedServerId(nextServer.id);
-      setFallbackNotice('Switched automatically to next working mirror.');
+      setFallbackNotice(`Switched automatically to working mirror (${nextServer.quality || 'HD'}).`);
     } else {
       void runStreamResolver(activeServer, true);
     }
@@ -939,12 +1042,83 @@ export function TheaterPlayer({
       ? offlineBlobUrl
       : resolvedDirectUrl;
   const isActiveDirectHls = activeServer?.kind === 'video' && isHlsStreamUrl(activeDirectSrc);
+
   useHlsVideo(
     videoElRef,
     activeDirectSrc,
     activeServer?.kind === 'video',
-    handleVideoElementError
+    handleVideoElementError,
+    {
+      dataSaver,
+      selectedLevel: selectedHlsLevel,
+      onLevelsLoaded: (levels) => setHlsLevels(levels),
+      onActiveLevelChanged: (lvl) => setActiveHlsLevel(lvl),
+    }
   );
+
+  // Switchable MP4 / Video server quality choices (when non-HLS or multiple servers exist)
+  const directVideoServers = useMemo(() => {
+    const vids = allServers.filter(
+      (s) => s.kind === 'video' && !autoBlockedIdsRef.current.has(s.id)
+    );
+    return vids.sort((a, b) => inferServerQualityRank(b) - inferServerQualityRank(a));
+  }, [allServers, inferServerQualityRank]);
+
+  const handleSelectServerWithResume = useCallback((srv: EmbedServer, autoSelected = false) => {
+    stopSpeech();
+    closeNativeYoutubePlayer();
+    if (videoElRef.current && videoElRef.current.currentTime > 2) {
+      pendingResumeSecRef.current = videoElRef.current.currentTime;
+    }
+    setProxyFallbackUrl(null);
+    setEmbedBlocked(false);
+    setQualityAutoMode(autoSelected);
+    setSelectedServerId(srv.id);
+    setQualityMenuOpen(false);
+    if (srv.kind !== 'video') setSelectedLang('en');
+  }, [stopSpeech]);
+
+  // Fast watchdog only if direct <video> genuinely fails with NETWORK_NO_SOURCE or media error
+  useEffect(() => {
+    if (loadWatchdogRef.current !== null) {
+      window.clearTimeout(loadWatchdogRef.current);
+      loadWatchdogRef.current = null;
+    }
+    if (!activeServer || activeServer.kind !== 'video') return;
+    loadWatchdogRef.current = window.setTimeout(() => {
+      const el = videoElRef.current;
+      if (
+        el &&
+        el.readyState === 0 &&
+        (el.error !== null || el.networkState === HTMLMediaElement.NETWORK_NO_SOURCE)
+      ) {
+        handleVideoElementError();
+      }
+    }, 15000);
+    return () => {
+      if (loadWatchdogRef.current !== null) {
+        window.clearTimeout(loadWatchdogRef.current);
+        loadWatchdogRef.current = null;
+      }
+    };
+  }, [activeServer, activeDirectSrc, handleVideoElementError]);
+
+  const currentQualityButtonLabel = useMemo(() => {
+    if (isActiveDirectHls && hlsLevels.length > 0) {
+      if (selectedHlsLevel < 0) {
+        const activeLvl = hlsLevels.find((l) => l.index === activeHlsLevel);
+        return activeLvl ? `Auto (${activeLvl.height ? `${activeLvl.height}p` : activeLvl.label})` : 'Auto (Net)';
+      }
+      const picked = hlsLevels.find((l) => l.index === selectedHlsLevel);
+      return picked?.label ?? 'Manual';
+    }
+    if (activeServer?.kind === 'video') {
+      return qualityAutoMode
+        ? `Auto (${activeServer.quality || 'HD'})`
+        : activeServer.quality || 'HD';
+    }
+    return 'Auto';
+  }, [isActiveDirectHls, hlsLevels, selectedHlsLevel, activeHlsLevel, activeServer, qualityAutoMode]);
 
   return (
     <section
@@ -979,14 +1153,7 @@ export function TheaterPlayer({
               <button
                 key={srv.id}
                 type="button"
-                onClick={() => {
-                  stopSpeech();
-                  closeNativeYoutubePlayer();
-                  setProxyFallbackUrl(null);
-                  setEmbedBlocked(false);
-                  setSelectedServerId(srv.id);
-                  if (srv.kind !== 'video') setSelectedLang('en');
-                }}
+                onClick={() => handleSelectServerWithResume(srv, false)}
                 className={`min-h-[36px] rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   isSelected
                     ? 'border-rose-500 bg-rose-600 text-white'
@@ -1211,15 +1378,29 @@ export function TheaterPlayer({
               key={`${activeServer.id}-${activeDirectSrc}`}
               src={isActiveDirectHls ? undefined : activeDirectSrc}
               poster={video.posterUrl}
-              preload={dataSaver ? 'metadata' : 'auto'}
+              preload="auto"
+              autoPlay
               controls
               controlsList="nodownload nofullscreen"
               playsInline
               onLoadedMetadata={() => {
+                if (loadWatchdogRef.current !== null) {
+                  window.clearTimeout(loadWatchdogRef.current);
+                  loadWatchdogRef.current = null;
+                }
                 const el = videoElRef.current;
                 if (!el) return;
                 el.playbackRate = playbackSpeed;
+                const resumeTarget = pendingResumeSecRef.current;
                 if (
+                  typeof resumeTarget === 'number' &&
+                  resumeTarget > 2 &&
+                  Number.isFinite(el.duration) &&
+                  resumeTarget < el.duration - 2
+                ) {
+                  pendingResumeSecRef.current = null;
+                  el.currentTime = resumeTarget;
+                } else if (
                   !appliedInitialSeekRef.current &&
                   typeof initialSeekSec === 'number' &&
                   initialSeekSec > 5 &&
@@ -1229,6 +1410,46 @@ export function TheaterPlayer({
                   appliedInitialSeekRef.current = true;
                   el.currentTime = initialSeekSec;
                 }
+                void el.play().catch(() => {});
+              }}
+              onCanPlay={() => {
+                setIsBuffering(false);
+                if (stallTimerRef.current !== null) {
+                  window.clearTimeout(stallTimerRef.current);
+                  stallTimerRef.current = null;
+                }
+                if (loadWatchdogRef.current !== null) {
+                  window.clearTimeout(loadWatchdogRef.current);
+                  loadWatchdogRef.current = null;
+                }
+              }}
+              onPlaying={() => {
+                setIsBuffering(false);
+                if (stallTimerRef.current !== null) {
+                  window.clearTimeout(stallTimerRef.current);
+                  stallTimerRef.current = null;
+                }
+              }}
+              onWaiting={() => {
+                setIsBuffering(true);
+                if (isActiveDirectHls || !qualityAutoMode) return;
+                if (stallTimerRef.current !== null) {
+                  window.clearTimeout(stallTimerRef.current);
+                }
+                stallTimerRef.current = window.setTimeout(() => {
+                  const curRank = inferServerQualityRank(activeServer);
+                  const fasterAlternative =
+                    directVideoServers.find((s) => s.id !== activeServer.id && isHlsStreamUrl(s.embedUrl)) ??
+                    [...directVideoServers]
+                      .sort((a, b) => inferServerQualityRank(a) - inferServerQualityRank(b))
+                      .find((s) => s.id !== activeServer.id && inferServerQualityRank(s) < curRank);
+                  if (fasterAlternative) {
+                    setFallbackNotice(
+                      `Slow network detected — auto-switched to ${fasterAlternative.quality || 'fast'} stream.`
+                    );
+                    handleSelectServerWithResume(fasterAlternative, true);
+                  }
+                }, 6500);
               }}
               onTimeUpdate={handleVideoTimeUpdate}
               onError={handleVideoElementError}
@@ -1243,7 +1464,16 @@ export function TheaterPlayer({
               className={`h-full w-full ${fillCover ? 'object-cover' : 'object-contain'}`}
             />
 
-            {/* Floating Pro Video Controls (auto-hides cleanly in Full Display after 2.4s) */}
+            {isBuffering && (
+              <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/30">
+                <div className="flex items-center gap-2 rounded-full border border-white/15 bg-black/80 px-3.5 py-2 text-xs font-medium text-white backdrop-blur-sm">
+                  <Loader2 className="h-4 w-4 animate-spin text-rose-500" aria-hidden="true" />
+                  <span>Buffering · Adapting to network...</span>
+                </div>
+              </div>
+            )}
+
+            {/* Floating Pro Video Controls (auto-hides cleanly in Full Display after 3.4s) */}
             {(!isFullDisplay || controlsVisible) && (
               <div className="absolute inset-x-3 top-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
                 <div className="pointer-events-auto flex items-center gap-2">
@@ -1260,7 +1490,111 @@ export function TheaterPlayer({
                   )}
                 </div>
 
-                <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5">
+                <div className="pointer-events-auto relative flex flex-wrap items-center justify-end gap-1.5">
+                  {/* Auto / Manual Quality Switcher */}
+                  {(hlsLevels.length > 1 || directVideoServers.length > 1) && (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setQualityMenuOpen((o) => !o)}
+                        aria-label="Select video quality"
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-amber-500/45 bg-black/85 px-2.5 text-[11px] font-semibold text-amber-200 hover:bg-zinc-800 whitespace-nowrap"
+                      >
+                        <SlidersHorizontal className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                        <span>{currentQualityButtonLabel}</span>
+                      </button>
+
+                      {qualityMenuOpen && (
+                        <div className="absolute right-0 mt-1.5 w-48 rounded-xl border border-white/15 bg-zinc-950/95 p-1.5 shadow-2xl backdrop-blur-md z-40 space-y-1">
+                          <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                            Video Quality
+                          </div>
+                          {isActiveDirectHls && hlsLevels.length > 0 ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedHlsLevel(-1);
+                                  setQualityAutoMode(true);
+                                  setQualityMenuOpen(false);
+                                }}
+                                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium ${
+                                  selectedHlsLevel < 0
+                                    ? 'bg-rose-600 text-white'
+                                    : 'text-zinc-200 hover:bg-zinc-800'
+                                }`}
+                              >
+                                <span>Auto (Net Speed)</span>
+                                {selectedHlsLevel < 0 && <Check className="h-3.5 w-3.5" />}
+                              </button>
+                              {hlsLevels.map((lvl) => (
+                                <button
+                                  key={`hls-q-${lvl.index}`}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedHlsLevel(lvl.index);
+                                    setQualityAutoMode(false);
+                                    setQualityMenuOpen(false);
+                                  }}
+                                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium ${
+                                    selectedHlsLevel === lvl.index
+                                      ? 'bg-rose-600 text-white'
+                                      : 'text-zinc-200 hover:bg-zinc-800'
+                                  }`}
+                                >
+                                  <span>{lvl.label}</span>
+                                  {selectedHlsLevel === lvl.index && <Check className="h-3.5 w-3.5" />}
+                                </button>
+                              ))}
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const slow = isSlowNetworkConnection(dataSaver);
+                                  const autoPick = slow
+                                    ? [...directVideoServers].sort(
+                                        (a, b) => inferServerQualityRank(a) - inferServerQualityRank(b)
+                                      )[0]
+                                    : directVideoServers.find((s) => inferServerQualityRank(s) <= 720) ??
+                                      directVideoServers[0];
+                                  if (autoPick) handleSelectServerWithResume(autoPick, true);
+                                }}
+                                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium ${
+                                  qualityAutoMode
+                                    ? 'bg-rose-600 text-white'
+                                    : 'text-zinc-200 hover:bg-zinc-800'
+                                }`}
+                              >
+                                <span>Auto (Slow-Net Safe)</span>
+                                {qualityAutoMode && <Check className="h-3.5 w-3.5" />}
+                              </button>
+                              {directVideoServers.map((srv) => {
+                                const active = !qualityAutoMode && activeServer.id === srv.id;
+                                return (
+                                  <button
+                                    key={`mp4-q-${srv.id}`}
+                                    type="button"
+                                    onClick={() => handleSelectServerWithResume(srv, false)}
+                                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium ${
+                                      active
+                                        ? 'bg-rose-600 text-white'
+                                        : 'text-zinc-200 hover:bg-zinc-800'
+                                    }`}
+                                  >
+                                    <span className="truncate">{srv.quality || srv.label}</span>
+                                    {active && <Check className="h-3.5 w-3.5" />}
+                                  </button>
+                                );
+                              })}
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => handleSeekBy(-10)}
@@ -1389,6 +1723,7 @@ export function TheaterPlayer({
             duration={video.duration}
             posterUrl={video.posterUrl}
             dataSaver={dataSaver}
+            autoStart={true}
             embedBlocked={embedBlocked}
             resolvingMirror={resolvingMirror}
             isFullDisplay={isFullDisplay}
@@ -1667,7 +2002,13 @@ export function TheaterPlayer({
             <button
               type="button"
               disabled={downloadBusy}
-              onClick={() => void handleMobileDownload('phone')}
+              onClick={() => {
+                if (onRequestQualityDownload) {
+                  onRequestQualityDownload(video);
+                } else {
+                  void handleMobileDownload('phone');
+                }
+              }}
               className="inline-flex min-h-[42px] items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-500 transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
             >
               {downloadBusy ? (
@@ -1675,7 +2016,7 @@ export function TheaterPlayer({
               ) : (
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              <span>Download to Mobile</span>
+              <span>Download (HD / 4K)</span>
             </button>
 
             <button
@@ -1818,6 +2159,7 @@ export function TheaterPlayer({
                   }}
                   onToggleSave={(id) => onToggleSave(id, rel)}
                   onWatchParty={onStartWatchParty}
+                  onDownload={onRequestQualityDownload}
                 />
               ))}
             </div>

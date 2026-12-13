@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Bookmark, Download, Film, Play, Slash, Star, Trash2, Users } from 'lucide-react';
 import type { VideoItem } from '../types/video.ts';
-import { optimizePosterUrl } from '../utils/appRuntime.ts';
+import { optimizePosterUrl, prewarmStreamForVideo } from '../utils/appRuntime.ts';
 import { isLiveStreamItem, sanitizeDisplayTitle } from '../utils/brandSanitizer.ts';
 import { OpenFrameEmblem } from './OpenFrameLogo.tsx';
 
@@ -50,6 +50,8 @@ export function VideoCard({
       >
         <button
           type="button"
+          onPointerDown={() => prewarmStreamForVideo(video.servers)}
+          onMouseEnter={() => prewarmStreamForVideo(video.servers)}
           onClick={() => onPlay(video)}
           className="relative aspect-video w-full overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
           aria-label={`Continue watching ${displayTitle}`}
@@ -104,6 +106,8 @@ export function VideoCard({
       >
         <button
           type="button"
+          onPointerDown={() => prewarmStreamForVideo(video.servers)}
+          onMouseEnter={() => prewarmStreamForVideo(video.servers)}
           onClick={() => onPlay(video)}
           className="relative aspect-[4/5] w-full overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
           aria-label={`Watch ${displayTitle}`}
@@ -189,6 +193,18 @@ export function VideoCard({
               <span>Party</span>
             </button>
           )}
+
+          {onDownload && !isLive && (
+            <button
+              type="button"
+              onClick={() => onDownload(video)}
+              aria-label={`Download ${displayTitle} in HD or 4K`}
+              title="Download HD / 4K"
+              className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg text-zinc-300 hover:bg-rose-600/20 hover:text-rose-300 transition-colors"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
         </div>
       </article>
     );
@@ -204,6 +220,8 @@ export function VideoCard({
     >
       <button
         type="button"
+        onPointerDown={() => prewarmStreamForVideo(video.servers)}
+        onMouseEnter={() => prewarmStreamForVideo(video.servers)}
         onClick={() => onPlay(video)}
         className="relative aspect-video w-full overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
         aria-label={`Watch ${displayTitle}`}
