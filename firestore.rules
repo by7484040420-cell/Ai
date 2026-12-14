@@ -1,0 +1,233 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'by7484040420@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidCatalogMovie(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'year', 'yearNum', 'ottHub', 'genre', 'category',
+          'embedUrl', 'sourceUrl', 'sourceHost', 'streamKind',
+          'published', 'featured', 'ownerId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'year', 'yearNum', 'ottHub', 'genre', 'category',
+          'duration', 'channel', 'posterUrl', 'description',
+          'embedUrl', 'sourceUrl', 'sourceHost', 'streamKind', 'quality',
+          'imdbId', 'top10Rank', 'published', 'featured', 'ownerId',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 220 &&
+        data.year is string && data.year.size() >= 4 && data.year.size() <= 16 &&
+        data.yearNum is int && data.yearNum >= 1900 && data.yearNum <= 2030 &&
+        data.ottHub in ['netflix', 'hotstar', 'cinema'] &&
+        data.genre is string && data.genre.size() >= 1 && data.genre.size() <= 64 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 48 &&
+        (!('duration' in data) || (data.duration is string && data.duration.size() <= 32)) &&
+        (!('channel' in data) || (data.channel is string && data.channel.size() <= 64)) &&
+        (!('posterUrl' in data) || (data.posterUrl is string && data.posterUrl.size() <= 1000)) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 1200)) &&
+        data.embedUrl is string && data.embedUrl.size() >= 1 && data.embedUrl.size() <= 1200 &&
+        data.sourceUrl is string && data.sourceUrl.size() >= 1 && data.sourceUrl.size() <= 1200 &&
+        data.sourceHost is string && data.sourceHost.size() >= 1 && data.sourceHost.size() <= 128 &&
+        data.streamKind in ['iframe', 'video'] &&
+        (!('quality' in data) || (data.quality is string && data.quality.size() <= 32)) &&
+        (!('imdbId' in data) || (data.imdbId is string && data.imdbId.size() <= 32)) &&
+        (!('top10Rank' in data) || (data.top10Rank is int && data.top10Rank >= 0 && data.top10Rank <= 10)) &&
+        data.published is bool &&
+        data.featured is bool &&
+        isValidId(data.ownerId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'photoUrl', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 1000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWatchlistEntry(data) {
+      return data.keys().hasAll(['videoId', 'title', 'category', 'embedUrl', 'streamKind', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['videoId', 'title', 'year', 'category', 'posterUrl', 'embedUrl', 'sourceUrl', 'sourceHost', 'streamKind', 'ownerId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.videoId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 220 &&
+        (!('year' in data) || (data.year is string && data.year.size() <= 16)) &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 48 &&
+        (!('posterUrl' in data) || (data.posterUrl is string && data.posterUrl.size() <= 1000)) &&
+        data.embedUrl is string && data.embedUrl.size() >= 1 && data.embedUrl.size() <= 1200 &&
+        (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 1200)) &&
+        (!('sourceHost' in data) || (data.sourceHost is string && data.sourceHost.size() <= 128)) &&
+        data.streamKind in ['iframe', 'video'] &&
+        isValidId(data.ownerId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWatchHistoryEntry(data) {
+      return data.keys().hasAll(['videoId', 'title', 'category', 'embedUrl', 'streamKind', 'progressSec', 'ownerId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['videoId', 'title', 'category', 'posterUrl', 'embedUrl', 'streamKind', 'progressSec', 'durationSec', 'ownerId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.videoId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 220 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 48 &&
+        (!('posterUrl' in data) || (data.posterUrl is string && data.posterUrl.size() <= 1000)) &&
+        data.embedUrl is string && data.embedUrl.size() >= 1 && data.embedUrl.size() <= 1200 &&
+        data.streamKind in ['iframe', 'video'] &&
+        data.progressSec is number && data.progressSec >= 0 && data.progressSec <= 86400 &&
+        (!('durationSec' in data) || (data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 86400)) &&
+        isValidId(data.ownerId) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
+    match /catalogMovies/{movieId} {
+      allow get: if isValidId(movieId) && (existing().published == true || isAdmin());
+      allow list: if existing().published == true || isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(movieId) &&
+        isValidCatalogMovie(incoming()) &&
+        incoming().id == movieId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(movieId) &&
+        isValidCatalogMovie(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'year', 'yearNum', 'ottHub', 'genre', 'category',
+          'duration', 'channel', 'posterUrl', 'description',
+          'embedUrl', 'sourceUrl', 'sourceHost', 'streamKind', 'quality',
+          'imdbId', 'top10Rank', 'published', 'featured', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(movieId);
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow create: if isVerifiedUser() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /watchlist/{itemId} {
+        allow get: if isValidId(itemId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isVerifiedUser() &&
+          isOwner(userId) &&
+          isValidId(itemId) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          isValidWatchlistEntry(incoming()) &&
+          incoming().videoId == itemId &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() &&
+          isOwner(userId) &&
+          isValidId(itemId) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          isValidWatchlistEntry(incoming()) &&
+          incoming().videoId == existing().videoId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'year', 'category', 'posterUrl', 'embedUrl', 'sourceUrl', 'sourceHost', 'streamKind', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      match /history/{itemId} {
+        allow get: if isValidId(itemId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isVerifiedUser() &&
+          isOwner(userId) &&
+          isValidId(itemId) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          isValidWatchHistoryEntry(incoming()) &&
+          incoming().videoId == itemId &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser() &&
+          isOwner(userId) &&
+          isValidId(itemId) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          isValidWatchHistoryEntry(incoming()) &&
+          incoming().videoId == existing().videoId &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'category', 'posterUrl', 'embedUrl', 'streamKind', 'progressSec', 'durationSec', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+    }
+  }
+}

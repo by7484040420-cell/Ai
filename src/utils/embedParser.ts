@@ -302,6 +302,18 @@ export function parseEmbedInput(rawInput: string): ParsedEmbedResult | ParsedEmb
     };
   }
 
+  // FilmyFly rotating domains (filmyfly.gifts, filmyfly.*, etc.)
+  if (/^(?:[a-z0-9-]+\.)?filmyfly\.[a-z.]{2,}$/i.test(host)) {
+    return {
+      ok: true,
+      embedUrl: `/api/filmyfly/stream?url=${encodeURIComponent(parsed.toString())}`,
+      sourceUrl: parsed.toString(),
+      sourceHost: 'filmyfly',
+      providerLabel: 'FilmyFly Direct HD Stream',
+      kind: 'video',
+    };
+  }
+
   if (host === 'hotstar.com' || host.endsWith('.hotstar.com')) {
     return {
       ok: false,

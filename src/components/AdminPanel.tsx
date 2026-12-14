@@ -18,6 +18,11 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import type { User } from 'firebase/auth';
+import {
+  bulkUploadMoviesToFirebase,
+  saveSingleMovieToFirebase,
+} from '../utils/firebaseCatalog.ts';
 import type {
   AdConfig,
   AppReleaseInfo,
@@ -58,6 +63,12 @@ interface AdminPanelProps {
   onReleasePublished?: (release: AppReleaseInfo) => void;
   onAdConfigUpdated?: (adConfig: AdConfig) => void;
   onDomainConfigUpdated?: (domainConfig: DomainConfig) => void;
+  firebaseUser?: User | null;
+  isFirebaseAdmin?: boolean;
+  cloudCatalogCount?: number;
+  onSignInGoogle?: () => Promise<void> | void;
+  onSignOutGoogle?: () => Promise<void> | void;
+  onCloudCatalogSynced?: () => Promise<void> | void;
 }
 
 const CATEGORIES: VideoCategory[] = [
@@ -129,6 +140,12 @@ export function AdminPanel({
   onReleasePublished,
   onAdConfigUpdated,
   onDomainConfigUpdated,
+  firebaseUser = null,
+  isFirebaseAdmin = false,
+  cloudCatalogCount = 0,
+  onSignInGoogle,
+  onSignOutGoogle,
+  onCloudCatalogSynced,
 }: AdminPanelProps) {
   const [section, setSection] = useState<AdminSection>(() => requestedSection?.section ?? 'editor');
 
@@ -137,6 +154,59 @@ export function AdminPanel({
       setSection(requestedSection.section);
     }
   }, [requestedSection]);
+
+  // Firebase 2016-2027 Cloud Catalog Bulk Upload state
+  const [fbSyncing, setFbSyncing] = useState(false);
+  const [fbProgress, setFbProgress] = useState<{ uploaded: number; skipped: number; total: number } | null>(null);
+  const [fbYearCounts, setFbYearCounts] = useState<Record<string, number> | null>(null);
+  const [fbFeedback, setFbFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const handleBulkUploadYearsToFirebase = async () => {
+    if (fbSyncing) return;
+    if (!firebaseUser || !isFirebaseAdmin) {
+      setFbFeedback({
+        ok: false,
+        text: 'Please sign in with Admin Google Account (by7484040420@gmail.com) first.',
+      });
+      return;
+    }
+    setFbSyncing(true);
+    setFbFeedback(null);
+    setFbProgress(null);
+    try {
+      const res = await fetch(apiUrl('/api/catalog/years-2016-2027?limit=260'), {
+        signal: AbortSignal.timeout(25000),
+      });
+      if (!res.ok) {
+        throw new Error(`Catalog fetch failed (HTTP ${res.status})`);
+      }
+      const data = (await res.json()) as {
+        items?: VideoItem[];
+        yearCounts?: Record<string, number>;
+      };
+      const items = Array.isArray(data.items) ? data.items : [];
+      if (data.yearCounts) setFbYearCounts(data.yearCounts);
+      if (items.length === 0) {
+        throw new Error('No 2016–2027 movies returned from source servers.');
+      }
+      setFbProgress({ uploaded: 0, skipped: 0, total: items.length });
+      const result = await bulkUploadMoviesToFirebase(items, firebaseUser.uid, (p) => {
+        setFbProgress(p);
+      });
+      await onCloudCatalogSynced?.();
+      setFbFeedback({
+        ok: true,
+        text: `Firebase Cloud updated: ${result.uploaded} new movies uploaded, ${result.skipped} already synced (2016–2027).`,
+      });
+    } catch (err) {
+      setFbFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Firebase bulk upload failed.',
+      });
+    } finally {
+      setFbSyncing(false);
+    }
+  };
 
   // Direct Cloud Video Upload state inside Admin Panel
   const [cloudHost, setCloudHost] = useState<'filebin' | 'cloudinary'>('filebin');
@@ -697,17 +767,23 @@ export function AdminPanel({
       return;
     }
 
-    onSaveVideo(
-      {
-        ...draft,
-        servers: nextServers,
-        title: draft.title.trim(),
-        year: draft.year.trim() || '2026',
-        posterUrl: cleanPoster || undefined,
-      },
-      Boolean(editingId),
-      syncLiveOnSave
-    );
+    const normalizedItem: VideoItem = {
+      ...draft,
+      servers: nextServers,
+      title: draft.title.trim(),
+      year: draft.year.trim() || '2026',
+      posterUrl: cleanPoster || undefined,
+    };
+
+    onSaveVideo(normalizedItem, Boolean(editingId), syncLiveOnSave);
+
+    if (syncLiveOnSave && isFirebaseAdmin && firebaseUser) {
+      void saveSingleMovieToFirebase(normalizedItem, firebaseUser.uid)
+        .then(() => onCloudCatalogSynced?.())
+        .catch(() => {
+          // Non-blocking: local & server catalog still updated cleanly
+        });
+    }
 
     setEditorMessage(
       editingId
@@ -1028,10 +1104,103 @@ export function AdminPanel({
         </button>
       </div>
 
-      {/* TAB 1: IMDb / Public API Importer */}
+      {/* TAB 1: IMDb / Public API Importer + Firebase Cloud Hosting (2016–2027) */}
       {section === 'importer' && (
         <section className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5 sm:p-6 space-y-5">
-          <div className="space-y-1">
+          {/* Firebase Cloud Fast Hosting & 2016-2027 Movie Bulk Upload */}
+          <div className="rounded-2xl border border-emerald-500/30 bg-gradient-to-br from-emerald-950/35 via-zinc-950 to-zinc-950 p-4 sm:p-5 space-y-3.5">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-1">
+                <h2 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                  <Database className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+                  <span>Firebase Cloud Fast Hosting · 2016–2027 Movies ({cloudCatalogCount} Live)</span>
+                </h2>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  Sync and host 2016–2027 Bollywood, South Hindi, Netflix &amp; JioHotstar movies directly in Firestore for instant global loading.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {firebaseUser ? (
+                  <>
+                    <span className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-[11px] font-semibold text-emerald-200">
+                      {firebaseUser.email || 'Signed In'}{isFirebaseAdmin ? ' · Admin' : ''}
+                    </span>
+                    {onSignOutGoogle && (
+                      <button
+                        type="button"
+                        onClick={() => void onSignOutGoogle()}
+                        className="min-h-[36px] rounded-xl border border-zinc-700 bg-zinc-900 px-3 text-xs font-semibold text-zinc-300 hover:bg-zinc-800"
+                      >
+                        Sign Out
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  onSignInGoogle && (
+                    <button
+                      type="button"
+                      onClick={() => void onSignInGoogle()}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-white px-4 text-xs font-bold text-zinc-950 hover:bg-zinc-200"
+                    >
+                      <span>Sign in with Google (Admin)</span>
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={fbSyncing}
+                onClick={() => void handleBulkUploadYearsToFirebase()}
+                className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                {fbSyncing ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    <span>
+                      {fbProgress
+                        ? `Syncing ${fbProgress.uploaded}/${fbProgress.total}...`
+                        : 'Fetching 2016–2027 Movies...'}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <CloudUpload className="h-4 w-4" aria-hidden="true" />
+                    <span>Upload 2016–2027 Movies to Firebase Cloud</span>
+                  </>
+                )}
+              </button>
+
+              {fbYearCounts && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {Object.entries(fbYearCounts)
+                    .sort((a, b) => Number(b[0]) - Number(a[0]))
+                    .map(([yr, cnt]) => (
+                      <span
+                        key={`fby-${yr}`}
+                        className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 font-mono-tabular text-[11px] text-zinc-300"
+                      >
+                        {yr}: {cnt}
+                      </span>
+                    ))}
+                </div>
+              )}
+            </div>
+
+            {fbFeedback && (
+              <p
+                className={`text-xs font-medium ${fbFeedback.ok ? 'text-emerald-400' : 'text-amber-300'}`}
+                role="status"
+              >
+                {fbFeedback.text}
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-1 border-t border-zinc-800 pt-4">
             <h2 className="text-base font-semibold text-white">
               Import Movie or Series via IMDb ID / Title Search
             </h2>

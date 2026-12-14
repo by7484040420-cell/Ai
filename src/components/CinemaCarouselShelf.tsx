@@ -21,6 +21,7 @@ interface CinemaCarouselShelfProps {
   onViewAll?: () => void;
   onLoadMore?: () => void;
   loadingMore?: boolean;
+  rankedTop10?: boolean;
 }
 
 export function CinemaCarouselShelf({
@@ -40,6 +41,7 @@ export function CinemaCarouselShelf({
   onViewAll,
   onLoadMore,
   loadingMore = false,
+  rankedTop10 = false,
 }: CinemaCarouselShelfProps) {
   const railRef = useRef<HTMLDivElement | null>(null);
   const resumeTimerRef = useRef<number | null>(null);
@@ -186,8 +188,16 @@ export function CinemaCarouselShelf({
         ref={railRef}
         className="flex gap-3 sm:gap-4 overflow-x-auto pb-1.5 scroll-smooth no-scrollbar"
       >
-        {uniqueItems.map((video) => (
-          <div key={`${title}-${video.id}`} className={`${cardWidthClass} shrink-0`}>
+        {uniqueItems.map((video, idx) => (
+          <div key={`${title}-${video.id}`} className={`${cardWidthClass} shrink-0 relative`}>
+            {rankedTop10 && idx < 10 && (
+              <span
+                aria-label={`Rank ${idx + 1}`}
+                className="pointer-events-none absolute -top-1.5 -left-1.5 z-20 inline-flex h-7 min-w-[28px] items-center justify-center rounded-lg border border-rose-400/70 bg-gradient-to-br from-rose-600 to-rose-800 px-1.5 font-mono-tabular text-xs font-black text-white shadow-lg"
+              >
+                #{idx + 1}
+              </span>
+            )}
             <VideoCard
               video={video}
               isActive={activeVideoId === video.id}

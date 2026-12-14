@@ -111,6 +111,21 @@ import {
 } from './utils/watchHistory.ts';
 import { deduplicateCinemaItems } from './utils/movieDedupe.ts';
 import { parseEmbedInput } from './utils/embedParser.ts';
+import type { User } from 'firebase/auth';
+import {
+  isFirebaseAdminUser,
+  signInWithGooglePopup,
+  signOutFirebase,
+  subscribeFirebaseAuth,
+} from './firebase.ts';
+import {
+  ensureUserProfile,
+  fetchCloudCatalogMovies,
+  fetchCloudWatchlistIds,
+  inferYearNum,
+  syncWatchlistToFirebase,
+  type CloudCatalogMovieRecord,
+} from './utils/firebaseCatalog.ts';
 
 type ActiveTab = 'browse' | 'reels' | 'social' | 'party' | 'library';
 type LibrarySubTab = 'watchlist' | 'downloads' | 'dub' | 'admin';
@@ -151,6 +166,8 @@ type WorldTvCat =
   | 'kids';
 type MovieCat =
   | 'all'
+  | 'netflix'
+  | 'hotstar'
   | 'ott_hits'
   | 'webseries'
   | 'south'
@@ -163,11 +180,37 @@ type MovieCat =
   | 'punjabi'
   | 'bhojpuri_movies'
   | 'anime';
+type OttHubFilter = 'all' | 'netflix' | 'hotstar' | 'archive_years';
 type SongCat = 'all' | 'hindi' | 'bhojpuri' | 'arijit' | 'pawan' | 'khesari' | 'romantic' | 'dj';
 type FreeMovieCat = 'hindi' | 'south' | 'hollywood' | 'bollywood' | 'songs' | 'bhojpuri';
 type PeerTubeCat = 'all' | 'hindi' | 'action' | 'scifi' | 'animation' | 'documentary';
 type ArchiveCollection = 'all' | 'hindi' | 'cartoons' | 'scifi' | 'world';
-type MovieSourceFilter = 'all' | 'cinema' | 'archive' | 'peertube' | 'dailymotion';
+type MovieSourceFilter =
+  | 'all'
+  | 'hdplay'
+  | 'vegamovies'
+  | 'filmyfly'
+  | 'cinema'
+  | 'archive'
+  | 'peertube'
+  | 'dailymotion';
+
+const MOVIE_YEARS = [
+  'ALL',
+  '2016-2027',
+  '2027',
+  '2026',
+  '2025',
+  '2024',
+  '2023',
+  '2022',
+  '2021',
+  '2020',
+  '2019',
+  '2018',
+  '2017',
+  '2016',
+] as const;
 
 const AZ_LETTERS = [
   'ALL',
@@ -202,8 +245,14 @@ const AZ_LETTERS = [
 
 interface OttShelvesPayload {
   vegaLatest?: VideoItem[];
+  filmyFlyLatest?: VideoItem[];
   hdCinema?: VideoItem[];
   hotstarMix?: VideoItem[];
+  netflixOriginals?: VideoItem[];
+  actionHits?: VideoItem[];
+  comedyRomance?: VideoItem[];
+  horrorMystery?: VideoItem[];
+  cricketLiveTv?: VideoItem[];
   southHindi?: VideoItem[];
   bollywoodHits?: VideoItem[];
   worldLiveTv?: VideoItem[];
@@ -516,10 +565,72 @@ export default function App() {
     section: AdminSection;
     nonce: number;
   } | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [cloudRecords, setCloudRecords] = useState<CloudCatalogMovieRecord[]>(
+    () => readApiCache<CloudCatalogMovieRecord[]>('firebase-cloud-catalog-v1') ?? []
+  );
+  const isFirebaseAdmin = useMemo(() => isFirebaseAdminUser(firebaseUser), [firebaseUser]);
+  const cloudCatalog = useMemo(() => cloudRecords.map((r) => r.video), [cloudRecords]);
   const autoOtaAttemptedBuildRef = useRef<number>(0);
   const autoOtaAttemptedHashRef = useRef<string>('');
   const lastOtaAttemptTimeRef = useRef<number>(0);
   const seenCatalogRevisionRef = useRef<number>(0);
+
+  const refreshCloudCatalog = useCallback(async () => {
+    try {
+      const records = await fetchCloudCatalogMovies(300);
+      if (records.length > 0) {
+        setCloudRecords(records);
+        writeApiCache('firebase-cloud-catalog-v1', records.slice(0, 120));
+      }
+    } catch {
+      // Fall back cleanly to cached cloud records & server sources
+    }
+  }, []);
+
+  const handleSignInGoogle = useCallback(async () => {
+    try {
+      const user = await signInWithGooglePopup();
+      setFirebaseUser(user);
+      if (user.emailVerified) {
+        await ensureUserProfile(user);
+      }
+      setLiveSyncNotice(`Signed in as ${user.email || user.displayName || 'Viewer'}`);
+      window.setTimeout(() => setLiveSyncNotice(null), 4000);
+    } catch (err) {
+      setLiveSyncNotice(err instanceof Error ? err.message : 'Google sign-in cancelled.');
+      window.setTimeout(() => setLiveSyncNotice(null), 4500);
+    }
+  }, []);
+
+  const handleSignOutGoogle = useCallback(async () => {
+    try {
+      await signOutFirebase();
+      setFirebaseUser(null);
+      setLiveSyncNotice('Signed out from Google account.');
+      window.setTimeout(() => setLiveSyncNotice(null), 3500);
+    } catch {
+      // Ignore transient signout failure
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshCloudCatalog();
+    const unsub = subscribeFirebaseAuth(({ user }) => {
+      setFirebaseUser(user);
+      if (user && user.emailVerified) {
+        void ensureUserProfile(user).catch(() => {});
+        void fetchCloudWatchlistIds(user)
+          .then((cloudIds) => {
+            if (cloudIds.length > 0) {
+              setWatchlistIds((prev) => Array.from(new Set([...cloudIds, ...prev])));
+            }
+          })
+          .catch(() => {});
+      }
+    });
+    return () => unsub();
+  }, [refreshCloudCatalog]);
 
   const openAdminPanel = useCallback((section: AdminSection = 'editor') => {
     setAdminReqSection({ section, nonce: Date.now() });
@@ -1158,7 +1269,9 @@ export default function App() {
   const [worldTvLoading, setWorldTvLoading] = useState(false);
   const [worldTvError, setWorldTvError] = useState<string | null>(null);
 
-  // Multi-Source 22,400+ A–Z Cinema State
+  // Multi-Source 22,400+ A–Z Cinema State + Netflix/Hotstar Hub & 2016-2027 Year Filter
+  const [ottHubFilter, setOttHubFilter] = useState<OttHubFilter>('all');
+  const [movieYear, setMovieYear] = useState<string>('ALL');
   const [movieCategory, setMovieCategory] = useState<MovieCat>('all');
   const [movieLetter, setMovieLetter] = useState<string>('ALL');
   const [movieSource, setMovieSource] = useState<MovieSourceFilter>('all');
@@ -1241,10 +1354,16 @@ export default function App() {
   // Curated OTT Multi-Genre Shelves + Live Online Search State
   const [ottShelves, setOttShelves] = useState<OttShelvesPayload>(
     () =>
-      readApiCache<OttShelvesPayload>('ott-shelves:v13') ?? {
+      readApiCache<OttShelvesPayload>('ott-shelves:v15') ?? {
         vegaLatest: STARTER_CATALOG.filter((v) => v.id.startsWith('vega-')),
+        filmyFlyLatest: [],
         hdCinema: STARTER_CATALOG.filter((v) => v.id.startsWith('hp4u-')),
         hotstarMix: [],
+        netflixOriginals: [],
+        actionHits: [],
+        comedyRomance: [],
+        horrorMystery: [],
+        cricketLiveTv: [],
         southHindi: [],
         bollywoodHits: [],
         worldLiveTv: [],
@@ -1593,10 +1712,12 @@ export default function App() {
     page = 1,
     append = false,
     letter: string = movieLetter,
-    source: MovieSourceFilter = movieSource
+    source: MovieSourceFilter = movieSource,
+    year: string = movieYear
   ) => {
     const cleanLetter = letter.toUpperCase();
-    const cacheKey = `movies-multi-v3:${source}:${cat}:${cleanLetter}:${queryText.trim().toLowerCase()}`;
+    const cleanYear = year.trim() || 'ALL';
+    const cacheKey = `movies-multi-v4:${source}:${cat}:${cleanLetter}:${cleanYear}:${queryText.trim().toLowerCase()}`;
     if (page === 1 && !append) {
       const cached = readApiCache<VideoItem[]>(cacheKey);
       if (cached && cached.length > 0) setLiveMovies(cached);
@@ -1614,6 +1735,7 @@ export default function App() {
       params.set('page', String(page));
       params.set('letter', cleanLetter);
       params.set('source', source);
+      if (cleanYear !== 'ALL') params.set('year', cleanYear);
       if (queryText.trim()) params.set('q', queryText.trim());
       const res = await fetch(apiUrl(`/api/youtube/hindi-movies?${params.toString()}`), {
         signal: AbortSignal.timeout(14000),
@@ -1639,13 +1761,21 @@ export default function App() {
     if (fetched.length === 0) {
       try {
         const encoded = encodeURIComponent(queryText.trim());
-        const [hpRes, vgRes, iaRes] = await Promise.allSettled([
-          fetch(apiUrl(`/api/hdplay/catalog?cat=${encodeURIComponent(cat)}&page=${page}${encoded ? `&q=${encoded}` : ''}`), {
-            signal: AbortSignal.timeout(9000),
-          }).then((r) => (r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] })),
-          fetch(apiUrl(`/api/vegamovies/catalog?cat=${encodeURIComponent(cat)}&page=${page}${encoded ? `&q=${encoded}` : ''}`), {
-            signal: AbortSignal.timeout(9000),
-          }).then((r) => (r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] })),
+        const letterQs = `&letter=${encodeURIComponent(cleanLetter)}`;
+        const yearQs = cleanYear !== 'ALL' ? `&year=${encodeURIComponent(cleanYear)}` : '';
+        const [hpRes, vgRes, ffRes, iaRes] = await Promise.allSettled([
+          fetch(
+            apiUrl(`/api/hdplay/catalog?cat=${encodeURIComponent(cat)}&page=${page}${letterQs}${yearQs}${encoded ? `&q=${encoded}` : ''}`),
+            { signal: AbortSignal.timeout(9500) }
+          ).then((r) => (r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] })),
+          fetch(
+            apiUrl(`/api/vegamovies/catalog?cat=${encodeURIComponent(cat)}&page=${page}${letterQs}${yearQs}${encoded ? `&q=${encoded}` : ''}`),
+            { signal: AbortSignal.timeout(9500) }
+          ).then((r) => (r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] })),
+          fetch(
+            apiUrl(`/api/filmyfly/catalog?cat=${encodeURIComponent(cat)}&page=${page}${letterQs}${yearQs}${encoded ? `&q=${encoded}` : ''}`),
+            { signal: AbortSignal.timeout(9500) }
+          ).then((r) => (r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] })),
           fetch(
             apiUrl(
               `/api/archive/movies?cat=${encodeURIComponent(cat)}&letter=${encodeURIComponent(cleanLetter)}&page=${page}&rows=24${
@@ -1659,14 +1789,51 @@ export default function App() {
         ]);
         const hpItems = hpRes.status === 'fulfilled' && Array.isArray(hpRes.value.items) ? hpRes.value.items : [];
         const vgItems = vgRes.status === 'fulfilled' && Array.isArray(vgRes.value.items) ? vgRes.value.items : [];
+        const ffItems = ffRes.status === 'fulfilled' && Array.isArray(ffRes.value.items) ? ffRes.value.items : [];
         const iaItems = iaRes.status === 'fulfilled' && Array.isArray(iaRes.value.items) ? iaRes.value.items : [];
         if (iaRes.status === 'fulfilled' && typeof iaRes.value.numFound === 'number') {
           totalAvailable = iaRes.value.numFound;
         }
-        fetched = deduplicateCinemaItems([...hpItems, ...vgItems, ...iaItems]).filter((v) => !v.id.startsWith('yt-'));
+        const pool =
+          source === 'hdplay'
+            ? hpItems
+            : source === 'vegamovies'
+            ? vgItems
+            : source === 'filmyfly'
+            ? ffItems
+            : source === 'cinema'
+            ? [...hpItems, ...vgItems, ...ffItems]
+            : source === 'archive'
+            ? iaItems
+            : [...hpItems, ...vgItems, ...ffItems, ...iaItems];
+        fetched = deduplicateCinemaItems(pool).filter((v) => !v.id.startsWith('yt-'));
         hasMore = fetched.length > 0 && page < 100;
       } catch {
         // Proceed to local non-YouTube starter cinema fallback
+      }
+    }
+
+    // Merge matching Firebase Cloud catalog entries when browsing by year/hub
+    if (page === 1 && cloudRecords.length > 0 && source === 'all') {
+      const qClean = queryText.trim().toLowerCase();
+      const cloudMatched = cloudRecords
+        .filter((rec) => {
+          if (cleanYear === '2016-2027' && (rec.yearNum < 2016 || rec.yearNum > 2027)) return false;
+          if (/^\d{4}$/.test(cleanYear) && rec.yearNum !== Number(cleanYear)) return false;
+          if (cat === 'netflix' && rec.ottHub !== 'netflix') return false;
+          if (cat === 'hotstar' && rec.ottHub !== 'hotstar') return false;
+          if (cleanLetter !== 'ALL') {
+            const ch = rec.video.title.replace(/^[^a-zA-Z0-9]+/, '').trim()[0]?.toUpperCase() ?? '';
+            if (cleanLetter === '0-9' ? !/^[0-9]$/.test(ch) : ch !== cleanLetter) return false;
+          }
+          if (qClean && !`${rec.video.title} ${rec.genre} ${rec.video.description}`.toLowerCase().includes(qClean)) {
+            return false;
+          }
+          return true;
+        })
+        .map((r) => r.video);
+      if (cloudMatched.length > 0) {
+        fetched = deduplicateCinemaItems([...cloudMatched.slice(0, 32), ...fetched]);
       }
     }
 
@@ -2174,8 +2341,29 @@ export default function App() {
       setOttShelves((prev) => {
         const payload: OttShelvesPayload = {
           vegaLatest: mergeUniqueItems(onlyCinema(data.vegaLatest), onlyCinema(prev.vegaLatest)),
+          filmyFlyLatest: mergeUniqueItems(
+            onlyCinema(data.filmyFlyLatest),
+            onlyCinema(prev.filmyFlyLatest)
+          ),
           hdCinema: mergeUniqueItems(onlyCinema(data.hdCinema), onlyCinema(prev.hdCinema)),
           hotstarMix: mergeUniqueItems(onlyCinema(data.hotstarMix), onlyCinema(prev.hotstarMix)),
+          netflixOriginals: mergeUniqueItems(
+            onlyCinema(data.netflixOriginals),
+            onlyCinema(prev.netflixOriginals)
+          ),
+          actionHits: mergeUniqueItems(onlyCinema(data.actionHits), onlyCinema(prev.actionHits)),
+          comedyRomance: mergeUniqueItems(
+            onlyCinema(data.comedyRomance),
+            onlyCinema(prev.comedyRomance)
+          ),
+          horrorMystery: mergeUniqueItems(
+            onlyCinema(data.horrorMystery),
+            onlyCinema(prev.horrorMystery)
+          ),
+          cricketLiveTv: mergeUniqueItems(
+            Array.isArray(data.cricketLiveTv) ? data.cricketLiveTv : [],
+            prev.cricketLiveTv ?? []
+          ),
           southHindi: mergeUniqueItems(onlyCinema(data.southHindi), onlyCinema(prev.southHindi)),
           bollywoodHits: mergeUniqueItems(onlyCinema(data.bollywoodHits), onlyCinema(prev.bollywoodHits)),
           worldLiveTv: mergeUniqueItems(
@@ -2205,7 +2393,7 @@ export default function App() {
             onlyCinema(prev.bhojpuriMovies)
           ),
         };
-        writeApiCache('ott-shelves:v13', payload);
+        writeApiCache('ott-shelves:v15', payload);
         return payload;
       });
     } catch {
@@ -2218,8 +2406,8 @@ export default function App() {
     if (clean.length < 2) return;
     setOnlineSearchLoading(true);
     try {
-      // If user pasted an hdplay4u.tv link, IMDb ID (tt...), or VegaMovies URL, resolve and play immediately!
-      if (/hdplay4u\.tv|^tt\d{6,10}$|vegamovies\d*\.[a-z.]{2,}/i.test(clean)) {
+      // If user pasted an hdplay4u.tv link, IMDb ID (tt...), VegaMovies, or FilmyFly URL, resolve and play immediately!
+      if (/hdplay4u\.tv|^tt\d{6,10}$|vegamovies\d*\.[a-z.]{2,}|filmyfly\.[a-z.]{2,}/i.test(clean)) {
         const parsed = parseEmbedInput(clean);
         if (parsed.ok) {
           let resolvedTitle = 'Full HD Movie';
@@ -2296,12 +2484,15 @@ export default function App() {
 
       const encoded = encodeURIComponent(clean);
       const nativeParam = hasNativeYoutubeEngine() ? '&nativeYt=1' : '';
-      const [hdPlayRes, vegaRes, movieRes, studyRes, tvRes, worldTvRes, songRes, liveRes] =
+      const [hdPlayRes, vegaRes, ffRes, movieRes, studyRes, tvRes, worldTvRes, songRes, liveRes] =
         await Promise.allSettled([
           fetch(apiUrl(`/api/hdplay/catalog?q=${encoded}&page=1`)).then((r) =>
             r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
           ),
           fetch(apiUrl(`/api/vegamovies/catalog?q=${encoded}&page=1`)).then((r) =>
+            r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
+          ),
+          fetch(apiUrl(`/api/filmyfly/catalog?q=${encoded}&page=1`)).then((r) =>
             r.ok ? (r.json() as Promise<{ items?: VideoItem[] }>) : { items: [] }
           ),
           fetch(apiUrl(`/api/youtube/hindi-movies?q=${encoded}&page=1`)).then((r) =>
@@ -2324,7 +2515,7 @@ export default function App() {
           ),
         ]);
       const collected: VideoItem[] = [];
-      for (const settled of [hdPlayRes, vegaRes, movieRes, songRes, liveRes, tvRes, studyRes, worldTvRes]) {
+      for (const settled of [hdPlayRes, vegaRes, ffRes, movieRes, songRes, liveRes, tvRes, studyRes, worldTvRes]) {
         if (settled.status === 'fulfilled' && Array.isArray(settled.value.items)) {
           collected.push(...settled.value.items);
         }
@@ -2462,7 +2653,14 @@ export default function App() {
 
   const ottMergedItems = useMemo(
     () => [
+      ...cloudCatalog,
+      ...(ottShelves.netflixOriginals ?? []),
+      ...(ottShelves.actionHits ?? []),
+      ...(ottShelves.comedyRomance ?? []),
+      ...(ottShelves.horrorMystery ?? []),
+      ...(ottShelves.cricketLiveTv ?? []),
       ...(ottShelves.vegaLatest ?? []),
+      ...(ottShelves.filmyFlyLatest ?? []),
       ...(ottShelves.hdCinema ?? []),
       ...(ottShelves.hotstarMix ?? []),
       ...(ottShelves.southHindi ?? []),
@@ -2476,7 +2674,7 @@ export default function App() {
       ...(ottShelves.animeFamily ?? []),
       ...(ottShelves.bhojpuriMovies ?? []),
     ],
-    [ottShelves]
+    [ottShelves, cloudCatalog]
   );
 
   const activeVideo = useMemo(
@@ -2631,60 +2829,120 @@ export default function App() {
   );
 
   const handleToggleSave = (id: string, item?: VideoItem) => {
-    if (item && !videos.some((x) => x.id === id)) {
-      setVideos((prev) => [...prev, item]);
+    const resolvedItem = item ?? partyCatalog.find((x) => x.id === id) ?? videos.find((x) => x.id === id);
+    if (resolvedItem && !videos.some((x) => x.id === id)) {
+      setVideos((prev) => [...prev, resolvedItem]);
     }
+    const willSave = !watchlistIds.includes(id);
     setWatchlistIds((prev) =>
-      prev.includes(id) ? prev.filter((entry) => entry !== id) : [...prev, id]
+      willSave ? (prev.includes(id) ? prev : [...prev, id]) : prev.filter((entry) => entry !== id)
     );
+    if (firebaseUser?.emailVerified && resolvedItem) {
+      void syncWatchlistToFirebase(firebaseUser, resolvedItem, willSave).catch(() => {});
+    }
   };
 
-  // Ordered Home Shelves per user specification:
-  // 1. Trending Movies (replaces Live Cricket)
-  // 2. Web Series (replaces Live News)
-  // 3. Hit Songs (upper shelf as requested)
-  // 4. Bigg Boss, Kapil Sharma, CID & All TV Shows
-  // 5. Live Cricket
-  // 6. 24x7 Live News
-  // 7. South Hindi Dubbed
-  // 8. Bollywood Blockbusters
-  // 9. Bhojpuri Movies & Hits
-  // + Sci-Fi, Crime/Thrillers, Anime, Study, World TV, OpenTube, Classic Archive
+  // Ordered Netflix + JioHotstar OTT Shelves with 2016-2027 Firebase Cloud sync + Live Cricket TV
   const slidingShelves = useMemo(() => {
+    const filterByHomeYear = (list: VideoItem[]) => {
+      if (movieYear === 'ALL') return list;
+      return list.filter((it) => {
+        const yr = inferYearNum(it.year, it.title);
+        if (movieYear === '2016-2027') return yr >= 2016 && yr <= 2027;
+        const target = Number(movieYear);
+        return Number.isFinite(target) ? yr === target : true;
+      });
+    };
+
     const customTopMovies = publishedVideos.filter(
       (v) =>
         v.isCustom &&
         !v.id.startsWith('yt-') &&
         (v.category === 'Custom' || v.category === 'Hindi Dub' || v.category === 'Sci-Fi')
     );
-    const allMoviePool = mergeUniqueItems(
-      [
-        ...customTopMovies,
-        ...(ottShelves.hdCinema ?? []),
-        ...(ottShelves.vegaLatest ?? []),
-        ...(ottShelves.hotstarMix ?? []),
-        ...(ottShelves.southHindi ?? []),
-        ...(ottShelves.bollywoodHits ?? []),
-        ...publishedVideos.filter(
-          (v) => !v.id.startsWith('yt-') && (v.category === 'Hindi Dub' || v.category === 'Sci-Fi')
-        ),
-      ],
-      liveMovies
-    ).filter((v) => !v.id.startsWith('yt-'));
-    const hdCinemaItems = (ottShelves.hdCinema ?? [])
-      .filter((v) => !v.id.startsWith('yt-'))
-      .slice(0, 24);
-    const vegaLatestItems = (ottShelves.vegaLatest ?? [])
-      .filter((v) => !v.id.startsWith('yt-'))
-      .slice(0, 24);
-    const trendingMoviesItems = allMoviePool.slice(0, 24);
-    const ottHitsItems = mergeUniqueItems(
-      ottShelves.hotstarMix ?? [],
-      allMoviePool.slice(0, 14)
+    const allMoviePool = filterByHomeYear(
+      mergeUniqueItems(
+        [
+          ...customTopMovies,
+          ...cloudCatalog,
+          ...(ottShelves.netflixOriginals ?? []),
+          ...(ottShelves.hdCinema ?? []),
+          ...(ottShelves.vegaLatest ?? []),
+          ...(ottShelves.filmyFlyLatest ?? []),
+          ...(ottShelves.hotstarMix ?? []),
+          ...(ottShelves.southHindi ?? []),
+          ...(ottShelves.bollywoodHits ?? []),
+          ...publishedVideos.filter(
+            (v) => !v.id.startsWith('yt-') && (v.category === 'Hindi Dub' || v.category === 'Sci-Fi')
+          ),
+        ],
+        liveMovies
+      ).filter((v) => !v.id.startsWith('yt-'))
+    );
+
+    const top10Items = mergeUniqueItems(
+      cloudRecords
+        .filter((r) => r.top10Rank > 0)
+        .sort((a, b) => a.top10Rank - b.top10Rank)
+        .map((r) => r.video),
+      allMoviePool
+    ).slice(0, 10);
+
+    const netflixOriginalsItems = filterByHomeYear(
+      mergeUniqueItems(
+        [
+          ...(ottShelves.netflixOriginals ?? []),
+          ...cloudRecords.filter((r) => r.ottHub === 'netflix').map((r) => r.video),
+        ],
+        ottShelves.webSeries ?? []
+      )
     ).slice(0, 24);
-    const seriesItems = mergeUniqueItems(
-      ottShelves.webSeries ?? [],
-      publishedVideos.filter((v) => !v.id.startsWith('yt-') && v.category === 'Series')
+
+    const actionHitsItems = filterByHomeYear(
+      mergeUniqueItems(
+        ottShelves.actionHits ?? [],
+        allMoviePool.filter((v) => /\b(action|fight|war|commando|mission|kgf|salaar)\b/i.test(`${v.title} ${v.description}`))
+      )
+    ).slice(0, 24);
+
+    const comedyRomanceItems = filterByHomeYear(
+      mergeUniqueItems(
+        ottShelves.comedyRomance ?? [],
+        allMoviePool.filter((v) => /\b(comedy|romance|romantic|love|funny|family)\b/i.test(`${v.title} ${v.description}`))
+      )
+    ).slice(0, 24);
+
+    const horrorMysteryItems = filterByHomeYear(
+      mergeUniqueItems(
+        ottShelves.horrorMystery ?? [],
+        allMoviePool.filter((v) => /\b(horror|ghost|bhoot|haunted|conjuring|zombie)\b/i.test(`${v.title} ${v.description}`))
+      )
+    ).slice(0, 24);
+
+    const hdCinemaItems = filterByHomeYear(
+      (ottShelves.hdCinema ?? []).filter((v) => !v.id.startsWith('yt-'))
+    ).slice(0, 24);
+    const vegaLatestItems = filterByHomeYear(
+      (ottShelves.vegaLatest ?? []).filter((v) => !v.id.startsWith('yt-'))
+    ).slice(0, 24);
+    const filmyFlyItems = filterByHomeYear(
+      (ottShelves.filmyFlyLatest ?? []).filter((v) => !v.id.startsWith('yt-'))
+    ).slice(0, 24);
+    const trendingMoviesItems = allMoviePool.slice(0, 24);
+    const ottHitsItems = filterByHomeYear(
+      mergeUniqueItems(
+        [
+          ...(ottShelves.hotstarMix ?? []),
+          ...cloudRecords.filter((r) => r.ottHub === 'hotstar').map((r) => r.video),
+        ],
+        allMoviePool.slice(0, 14)
+      )
+    ).slice(0, 24);
+    const seriesItems = filterByHomeYear(
+      mergeUniqueItems(
+        ottShelves.webSeries ?? [],
+        publishedVideos.filter((v) => !v.id.startsWith('yt-') && v.category === 'Series')
+      )
     );
     const musicItems = mergeUniqueItems(
       publishedVideos.filter((v) => v.category === 'Hindi Songs' || v.category === 'Bhojpuri Songs'),
@@ -2698,7 +2956,7 @@ export default function App() {
       ottShelves.tvShows ?? []
     );
     const cricketItems = mergeUniqueItems(
-      publishedVideos.filter((v) => v.category === 'Live Cricket'),
+      [...(ottShelves.cricketLiveTv ?? []), ...publishedVideos.filter((v) => v.category === 'Live Cricket')],
       cricketStreams
     );
     const newsItems = mergeUniqueItems(
@@ -2706,48 +2964,59 @@ export default function App() {
       newsStreams
     );
 
-    const southItems = mergeUniqueItems(
-      ottShelves.southHindi ?? [],
-      allMoviePool.filter((v) =>
-        /south|allu|prabhas|vijay|kgf|pushpa|salaar|rrr|kalki|telugu|tamil|kannada|malayalam|hindi dubbed|naa saami|ismart|bhogi/i.test(
-          `${v.title} ${v.description}`
-        )
-      )
-    );
-    const bollywoodItems = mergeUniqueItems(
-      ottShelves.bollywoodHits ?? [],
-      allMoviePool.filter((v) =>
-        /bollywood|jawan|pathaan|animal|akshay|salman|shahrukh|ajay|hrithik|ranbir|90s|kapoor|hindi full movie|maarrich|dalimb/i.test(
-          `${v.title} ${v.description}`
-        )
-      )
-    );
-    const bhojpuriMoviePool = mergeUniqueItems(
-      ottShelves.bhojpuriMovies ?? [],
-      allMoviePool.filter(
-        (v) =>
-          v.category !== 'Bhojpuri Songs' &&
-          v.category !== 'Hindi Songs' &&
-          /bhojpuri|khesari|pawan\s*singh|nirahua|dinesh\s*lal|amrapali|ravi\s*kishan|manoj\s*tiwari/i.test(
-            `${v.title} ${v.description} ${v.channel}`
+    const southItems = filterByHomeYear(
+      mergeUniqueItems(
+        ottShelves.southHindi ?? [],
+        allMoviePool.filter((v) =>
+          /south|allu|prabhas|vijay|kgf|pushpa|salaar|rrr|kalki|telugu|tamil|kannada|malayalam|hindi dubbed|naa saami|ismart|bhogi/i.test(
+            `${v.title} ${v.description}`
           )
+        )
       )
     );
-    const bhojpuriItems = bhojpuriMoviePool;
+    const bollywoodItems = filterByHomeYear(
+      mergeUniqueItems(
+        ottShelves.bollywoodHits ?? [],
+        allMoviePool.filter((v) =>
+          /bollywood|jawan|pathaan|animal|akshay|salman|shahrukh|ajay|hrithik|ranbir|90s|kapoor|hindi full movie|maarrich|dalimb/i.test(
+            `${v.title} ${v.description}`
+          )
+        )
+      )
+    );
+    const bhojpuriMoviePool = filterByHomeYear(
+      mergeUniqueItems(
+        ottShelves.bhojpuriMovies ?? [],
+        allMoviePool.filter(
+          (v) =>
+            v.category !== 'Bhojpuri Songs' &&
+            v.category !== 'Hindi Songs' &&
+            /bhojpuri|khesari|pawan\s*singh|nirahua|dinesh\s*lal|amrapali|ravi\s*kishan|manoj\s*tiwari/i.test(
+              `${v.title} ${v.description} ${v.channel}`
+            )
+        )
+      )
+    );
 
-    const sciFiItems = mergeUniqueItems(
-      ottShelves.hollywoodSciFi ?? [],
-      publishedVideos.filter((v) => !v.id.startsWith('yt-') && v.category === 'Sci-Fi')
-    );
-    const crimeThrillerItems = mergeUniqueItems(
-      ottShelves.crimeThriller ?? [],
-      publishedVideos.filter(
-        (v) => !v.id.startsWith('yt-') && /thriller|crime|mystery|horror|squad|dexter|signal/i.test(v.title)
+    const sciFiItems = filterByHomeYear(
+      mergeUniqueItems(
+        ottShelves.hollywoodSciFi ?? [],
+        publishedVideos.filter((v) => !v.id.startsWith('yt-') && v.category === 'Sci-Fi')
       )
     );
-    const animeItems = mergeUniqueItems(
-      ottShelves.animeFamily ?? [],
-      publishedVideos.filter((v) => !v.id.startsWith('yt-') && v.category === 'Animation')
+    const crimeThrillerItems = filterByHomeYear(
+      mergeUniqueItems(
+        ottShelves.crimeThriller ?? [],
+        publishedVideos.filter(
+          (v) => !v.id.startsWith('yt-') && /thriller|crime|mystery|horror|squad|dexter|signal/i.test(v.title)
+        )
+      )
+    );
+    const animeItems = filterByHomeYear(
+      mergeUniqueItems(
+        ottShelves.animeFamily ?? [],
+        publishedVideos.filter((v) => !v.id.startsWith('yt-') && v.category === 'Animation')
+      )
     );
     const classicDubItems = mergeUniqueItems(
       publishedVideos.filter(
@@ -2758,7 +3027,6 @@ export default function App() {
       ),
       iaMovies
     );
-
     const worldTvItems = mergeUniqueItems(worldTvStreams, ottShelves.worldLiveTv ?? []);
     const studyItems = mergeUniqueItems(
       mergeUniqueItems(
@@ -2768,17 +3036,219 @@ export default function App() {
       ottShelves.studyLive ?? []
     );
 
-    return [
+    const cloud2016To2027Items = filterByHomeYear(
+      mergeUniqueItems(
+        cloudCatalog,
+        allMoviePool.filter((v) => {
+          const y = inferYearNum(v.year, v.title);
+          return y >= 2016 && y <= 2027;
+        })
+      )
+    ).slice(0, 24);
+
+    type ShelfSpec = {
+      title: string;
+      hub: 'netflix' | 'hotstar' | 'both' | 'archive';
+      variant: 'default' | 'poster' | 'continue';
+      rankedTop10?: boolean;
+      items: VideoItem[];
+      onViewAll?: () => void;
+      onLoadMore?: () => void;
+      loadingMore?: boolean;
+    };
+
+    const rawShelves: ShelfSpec[] = [
+      ...(top10Items.length > 0
+        ? [
+            {
+              title: 'Top 10 Today · Netflix & JioHotstar',
+              hub: 'both' as const,
+              variant: 'poster' as const,
+              rankedTop10: true,
+              items: top10Items,
+              onViewAll: () => {
+                setMovieCategory('all');
+                jumpToExplorer('movies');
+                void loadHindiMovies('all', '', 1, false, movieLetter, 'all', movieYear);
+              },
+            },
+          ]
+        : []),
+      ...(netflixOriginalsItems.length > 0
+        ? [
+            {
+              title: 'Netflix Originals & Web Series',
+              hub: 'netflix' as const,
+              variant: 'poster' as const,
+              items: netflixOriginalsItems,
+              onViewAll: () => {
+                setMovieCategory('netflix');
+                jumpToExplorer('movies');
+                void loadHindiMovies('netflix', '', 1, false, movieLetter, 'all', movieYear);
+              },
+            },
+          ]
+        : []),
+      {
+        title: 'JioHotstar Live Cricket & 24x7 Sports TV',
+        hub: 'hotstar' as const,
+        variant: 'default' as const,
+        items: cricketItems,
+        onViewAll: () => {
+          jumpToExplorer('cricket');
+          void loadCricketMatchCenter();
+          void loadLiveHub(cricketSection, '', 1, false);
+        },
+        onLoadMore: cricketHasMore
+          ? () => void loadLiveHub(cricketSection, cricketSearch, cricketPage + 1, true)
+          : undefined,
+        loadingMore: cricketLoading,
+      },
+      ...(cloud2016To2027Items.length > 0
+        ? [
+            {
+              title:
+                movieYear !== 'ALL' && movieYear !== '2016-2027'
+                  ? `${movieYear} Movies · Fast Cloud Archive`
+                  : '2016–2027 Movies · Fast Cloud Archive',
+              hub: 'archive' as const,
+              variant: 'poster' as const,
+              items: cloud2016To2027Items,
+              onViewAll: () => {
+                const yr = movieYear === 'ALL' ? '2016-2027' : movieYear;
+                setMovieYear(yr);
+                setMovieCategory('all');
+                jumpToExplorer('movies');
+                void loadHindiMovies('all', '', 1, false, 'ALL', 'all', yr);
+              },
+            },
+          ]
+        : []),
+      {
+        title: 'JioHotstar Specials, Bigg Boss, Kapil & TV Shows',
+        hub: 'hotstar' as const,
+        variant: 'poster' as const,
+        items: mergeUniqueItems(ottHitsItems.slice(0, 8), tvShowItems),
+        onViewAll: () => {
+          setMovieCategory('hotstar');
+          jumpToExplorer('tvshows');
+          void loadTvShows('all', '', 1, false);
+        },
+        onLoadMore: tvShowHasMore
+          ? () => void loadTvShows(tvShowCat, tvShowSearch, tvShowPage + 1, true)
+          : undefined,
+        loadingMore: tvShowLoading,
+      },
+      ...(actionHitsItems.length > 0
+        ? [
+            {
+              title: 'Netflix Action & Adventure Blockbusters',
+              hub: 'netflix' as const,
+              variant: 'poster' as const,
+              items: actionHitsItems,
+              onViewAll: () => {
+                setMovieCategory('action');
+                jumpToExplorer('movies');
+                void loadHindiMovies('action', '', 1, false, movieLetter, 'all', movieYear);
+              },
+            },
+          ]
+        : []),
+      ...(southItems.length > 0
+        ? [
+            {
+              title: 'JioHotstar · South Hindi Dubbed',
+              hub: 'hotstar' as const,
+              variant: 'poster' as const,
+              items: southItems,
+              onViewAll: () => {
+                setMovieCategory('south');
+                jumpToExplorer('movies');
+                void loadHindiMovies('south', '', 1, false, movieLetter, 'all', movieYear);
+              },
+            },
+          ]
+        : []),
+      ...(bollywoodItems.length > 0
+        ? [
+            {
+              title: 'JioHotstar · Bollywood Blockbusters',
+              hub: 'hotstar' as const,
+              variant: 'poster' as const,
+              items: bollywoodItems,
+              onViewAll: () => {
+                setMovieCategory('bollywood');
+                jumpToExplorer('movies');
+                void loadHindiMovies('bollywood', '', 1, false, movieLetter, 'all', movieYear);
+              },
+            },
+          ]
+        : []),
+      {
+        title: 'Netflix · Crime, Mystery & Thrillers',
+        hub: 'netflix' as const,
+        variant: 'poster' as const,
+        items: crimeThrillerItems,
+        onViewAll: () => {
+          setMovieCategory('thriller');
+          jumpToExplorer('movies');
+          void loadHindiMovies('thriller', '', 1, false, movieLetter, 'all', movieYear);
+        },
+      },
+      {
+        title: 'Netflix · Hollywood Sci-Fi & Fantasy',
+        hub: 'netflix' as const,
+        variant: 'poster' as const,
+        items: sciFiItems,
+        onViewAll: () => {
+          setMovieCategory('hollywood');
+          jumpToExplorer('movies');
+          void loadHindiMovies('hollywood', '', 1, false, movieLetter, 'all', movieYear);
+        },
+      },
+      ...(comedyRomanceItems.length > 0
+        ? [
+            {
+              title: 'Netflix · Comedy & Romance',
+              hub: 'netflix' as const,
+              variant: 'poster' as const,
+              items: comedyRomanceItems,
+              onViewAll: () => {
+                setMovieCategory('comedy');
+                jumpToExplorer('movies');
+                void loadHindiMovies('comedy', '', 1, false, movieLetter, 'all', movieYear);
+              },
+            },
+          ]
+        : []),
+      ...(horrorMysteryItems.length > 0
+        ? [
+            {
+              title: 'Netflix · Horror & Supernatural',
+              hub: 'netflix' as const,
+              variant: 'poster' as const,
+              items: horrorMysteryItems,
+              onViewAll: () => {
+                setMovieCategory('horror');
+                jumpToExplorer('movies');
+                void loadHindiMovies('horror', '', 1, false, movieLetter, 'all', movieYear);
+              },
+            },
+          ]
+        : []),
       ...(hdCinemaItems.length > 0
         ? [
             {
-              title: 'HDPlay4u · All Movies & Series',
+              title: 'HDPlay4u · Fast Multi-Audio Stream',
+              hub: 'archive' as const,
               variant: 'poster' as const,
               items: hdCinemaItems,
               onViewAll: () => {
                 setMovieCategory('all');
+                setMovieSource('hdplay');
+                setMovieLetter('ALL');
                 jumpToExplorer('movies');
-                void loadHindiMovies('all', '', 1, false);
+                void loadHindiMovies('all', '', 1, false, 'ALL', 'hdplay', movieYear);
               },
             },
           ]
@@ -2787,52 +3257,54 @@ export default function App() {
         ? [
             {
               title: 'VegaMovies · Latest Auto-Sync',
+              hub: 'archive' as const,
               variant: 'poster' as const,
               items: vegaLatestItems,
               onViewAll: () => {
                 setMovieCategory('all');
+                setMovieSource('vegamovies');
+                setMovieLetter('ALL');
                 jumpToExplorer('movies');
-                void loadHindiMovies('all', '', 1, false);
+                void loadHindiMovies('all', '', 1, false, 'ALL', 'vegamovies', movieYear);
+              },
+            },
+          ]
+        : []),
+      ...(filmyFlyItems.length > 0
+        ? [
+            {
+              title: 'FilmyFly · Direct Fast Stream',
+              hub: 'archive' as const,
+              variant: 'poster' as const,
+              items: filmyFlyItems,
+              onViewAll: () => {
+                setMovieCategory('all');
+                setMovieSource('filmyfly');
+                setMovieLetter('ALL');
+                jumpToExplorer('movies');
+                void loadHindiMovies('all', '', 1, false, 'ALL', 'filmyfly', movieYear);
               },
             },
           ]
         : []),
       {
-        title: 'Trending Movies',
+        title: 'Trending Movies & Web Series',
+        hub: 'both' as const,
         variant: 'poster' as const,
-        items: trendingMoviesItems,
+        items: mergeUniqueItems(trendingMoviesItems, seriesItems),
         onViewAll: () => {
           setMovieCategory('all');
           jumpToExplorer('movies');
-          void loadHindiMovies('all', '', 1, false);
+          void loadHindiMovies('all', '', 1, false, movieLetter, movieSource, movieYear);
         },
         onLoadMore: movieHasMore
-          ? () => void loadHindiMovies(movieCategory, movieSearch, moviePage + 1, true)
+          ? () => void loadHindiMovies(movieCategory, movieSearch, moviePage + 1, true, movieLetter, movieSource, movieYear)
           : undefined,
         loadingMore: movieLoading,
       },
       {
-        title: 'OTT Blockbusters & Shows (No Login)',
-        variant: 'poster' as const,
-        items: ottHitsItems,
-        onViewAll: () => {
-          setMovieCategory('ott_hits');
-          jumpToExplorer('movies');
-          void loadHindiMovies('ott_hits', '', 1, false);
-        },
-      },
-      {
-        title: 'Web Series',
-        variant: 'poster' as const,
-        items: seriesItems,
-        onViewAll: () => {
-          setMovieCategory('webseries');
-          jumpToExplorer('movies');
-          void loadHindiMovies('webseries', '', 1, false);
-        },
-      },
-      {
         title: 'Hit Songs (Hindi & Bhojpuri)',
+        hub: 'hotstar' as const,
         variant: 'poster' as const,
         items: musicItems,
         onViewAll: () => {
@@ -2846,34 +3318,8 @@ export default function App() {
         loadingMore: songLoading,
       },
       {
-        title: 'Bigg Boss, Kapil Sharma, CID & All Shows',
-        variant: 'poster' as const,
-        items: tvShowItems,
-        onViewAll: () => {
-          jumpToExplorer('tvshows');
-          void loadTvShows('all', '', 1, false);
-        },
-        onLoadMore: tvShowHasMore
-          ? () => void loadTvShows(tvShowCat, tvShowSearch, tvShowPage + 1, true)
-          : undefined,
-        loadingMore: tvShowLoading,
-      },
-      {
-        title: 'Live Cricket & Match Highlights',
-        variant: 'default' as const,
-        items: cricketItems,
-        onViewAll: () => {
-          jumpToExplorer('cricket');
-          void loadCricketMatchCenter();
-          void loadLiveHub(cricketSection, '', 1, false);
-        },
-        onLoadMore: cricketHasMore
-          ? () => void loadLiveHub(cricketSection, cricketSearch, cricketPage + 1, true)
-          : undefined,
-        loadingMore: cricketLoading,
-      },
-      {
         title: '24x7 Live News',
+        hub: 'hotstar' as const,
         variant: 'default' as const,
         items: newsItems,
         onViewAll: () => {
@@ -2885,80 +3331,35 @@ export default function App() {
           : undefined,
         loadingMore: newsLoading,
       },
-      ...(southItems.length > 0
-        ? [
-            {
-              title: 'South Hindi Dubbed',
-              variant: 'poster' as const,
-              items: southItems,
-              onViewAll: () => {
-                setMovieCategory('south');
-                jumpToExplorer('movies');
-                void loadHindiMovies('south', '', 1, false);
-              },
-            },
-          ]
-        : []),
-      ...(bollywoodItems.length > 0
-        ? [
-            {
-              title: 'Bollywood Blockbusters',
-              variant: 'poster' as const,
-              items: bollywoodItems,
-              onViewAll: () => {
-                setMovieCategory('bollywood');
-                jumpToExplorer('movies');
-                void loadHindiMovies('bollywood', '', 1, false);
-              },
-            },
-          ]
-        : []),
-      ...(bhojpuriItems.length > 0
+      ...(bhojpuriMoviePool.length > 0
         ? [
             {
               title: 'Bhojpuri Movies & Superhits',
+              hub: 'hotstar' as const,
               variant: 'poster' as const,
-              items: bhojpuriItems,
+              items: bhojpuriMoviePool,
               onViewAll: () => {
                 setMovieCategory('bhojpuri_movies');
                 jumpToExplorer('movies');
-                void loadHindiMovies('bhojpuri_movies', '', 1, false);
+                void loadHindiMovies('bhojpuri_movies', '', 1, false, movieLetter, movieSource, movieYear);
               },
             },
           ]
         : []),
       {
-        title: 'Hollywood Sci-Fi & Action',
-        variant: 'poster' as const,
-        items: sciFiItems,
-        onViewAll: () => {
-          setMovieCategory('hollywood');
-          jumpToExplorer('movies');
-          void loadHindiMovies('hollywood', '', 1, false);
-        },
-      },
-      {
-        title: 'Crime, Mystery & Thrillers',
-        variant: 'poster' as const,
-        items: crimeThrillerItems,
-        onViewAll: () => {
-          setMovieCategory('thriller');
-          jumpToExplorer('movies');
-          void loadHindiMovies('thriller', '', 1, false);
-        },
-      },
-      {
         title: 'Anime & Family Cartoons',
+        hub: 'netflix' as const,
         variant: 'poster' as const,
         items: animeItems,
         onViewAll: () => {
           setMovieCategory('anime');
           jumpToExplorer('movies');
-          void loadHindiMovies('anime', '', 1, false);
+          void loadHindiMovies('anime', '', 1, false, movieLetter, movieSource, movieYear);
         },
       },
       {
         title: 'Live Study & Classes',
+        hub: 'both' as const,
         variant: 'default' as const,
         items: studyItems,
         onViewAll: () => jumpToExplorer('study'),
@@ -2971,6 +3372,7 @@ export default function App() {
         ? [
             {
               title: 'World Live TV Channels',
+              hub: 'hotstar' as const,
               variant: 'default' as const,
               items: worldTvItems,
               onViewAll: () => jumpToExplorer('worldtv'),
@@ -2983,6 +3385,7 @@ export default function App() {
         : []),
       {
         title: 'OpenTube Movies & Indie Cinema',
+        hub: 'archive' as const,
         variant: 'poster' as const,
         items: peertubeVideos,
         onViewAll: () => jumpToExplorer('peertube'),
@@ -2993,13 +3396,31 @@ export default function App() {
       },
       {
         title: 'Classic World Cinema',
+        hub: 'archive' as const,
         variant: 'poster' as const,
         items: classicDubItems,
         onViewAll: () => jumpToExplorer('archive'),
       },
     ];
+
+    if (ottHubFilter === 'netflix') {
+      return rawShelves.filter((s) => s.hub === 'netflix' || s.hub === 'both');
+    }
+    if (ottHubFilter === 'hotstar') {
+      return rawShelves.filter((s) => s.hub === 'hotstar' || s.hub === 'both');
+    }
+    if (ottHubFilter === 'archive_years') {
+      return rawShelves.filter((s) => s.hub === 'archive' || s.hub === 'both' || s.title.includes('2016'));
+    }
+    return rawShelves;
   }, [
     publishedVideos,
+    cloudCatalog,
+    cloudRecords,
+    ottHubFilter,
+    movieYear,
+    movieLetter,
+    movieSource,
     worldTvStreams,
     worldTvHasMore,
     worldTvCat,
@@ -3885,6 +4306,12 @@ export default function App() {
             }}
             onAdConfigUpdated={setAdConfig}
             onDomainConfigUpdated={setDomainConfig}
+            firebaseUser={firebaseUser}
+            isFirebaseAdmin={isFirebaseAdmin}
+            cloudCatalogCount={cloudCatalog.length}
+            onSignInGoogle={handleSignInGoogle}
+            onSignOutGoogle={handleSignOutGoogle}
+            onCloudCatalogSynced={refreshCloudCatalog}
           />
         ) : (
           <>
@@ -4402,9 +4829,93 @@ export default function App() {
               )}
             </section>
 
-            {/* Ordered OTT Shelves (Trending Movies -> Web Series -> Songs -> Continue Watching -> Shows -> Cricket -> News -> South -> Bollywood -> Bhojpuri) */}
+            {/* Ordered OTT Shelves (Netflix + JioHotstar Hubs & 2016–2027 Year Filter) */}
             {showHotstarShelves ? (
               <div className="space-y-8">
+                {/* Netflix & JioHotstar Hub Switcher + 2016–2027 Release Years Bar */}
+                <div className="rounded-2xl border border-white/[0.08] cp-card-surface p-3 sm:p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          ['all', 'All OTT Hubs'],
+                          ['netflix', 'Netflix Style'],
+                          ['hotstar', 'JioHotstar & Cricket'],
+                          ['archive_years', '2016–2027 Cloud'],
+                        ] as const
+                      ).map(([hubKey, hubLabel]) => (
+                        <button
+                          key={hubKey}
+                          type="button"
+                          onClick={() => setOttHubFilter(hubKey)}
+                          className={`min-h-[34px] rounded-xl border px-3 text-xs font-bold transition-all whitespace-nowrap ${
+                            ottHubFilter === hubKey
+                              ? hubKey === 'netflix'
+                                ? 'border-rose-500 bg-rose-600 text-white shadow'
+                                : hubKey === 'hotstar'
+                                ? 'border-sky-400 bg-sky-600 text-white shadow'
+                                : 'border-emerald-400 bg-emerald-600 text-white shadow'
+                              : 'border-white/[0.08] bg-zinc-900/90 text-zinc-300 hover:text-white'
+                          }`}
+                        >
+                          {hubLabel}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {cloudCatalog.length > 0 && (
+                        <span className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 font-mono-tabular text-[11px] font-semibold text-emerald-300">
+                          {cloudCatalog.length} Cloud Live
+                        </span>
+                      )}
+                      {firebaseUser ? (
+                        <button
+                          type="button"
+                          onClick={() => openAdminPanel('importer')}
+                          className="rounded-xl border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-semibold text-zinc-200 hover:bg-zinc-800"
+                        >
+                          {isFirebaseAdmin ? 'Firebase Sync' : firebaseUser.email?.split('@')[0]}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleSignInGoogle()}
+                          className="rounded-xl border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-semibold text-zinc-200 hover:bg-zinc-800"
+                        >
+                          Google Sync
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 2016–2027 Release Year Filter Strip */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
+                    {MOVIE_YEARS.map((yr) => {
+                      const active = movieYear === yr;
+                      return (
+                        <button
+                          key={`home-yr-${yr}`}
+                          type="button"
+                          onClick={() => {
+                            setMovieYear(yr);
+                            if (yr !== 'ALL') {
+                              void loadHindiMovies(movieCategory, movieSearch, 1, false, movieLetter, movieSource, yr);
+                            }
+                          }}
+                          className={`min-h-[30px] rounded-lg border px-2.5 font-mono-tabular text-[11px] font-bold transition-colors shrink-0 ${
+                            active
+                              ? 'border-amber-400 bg-amber-500 text-zinc-950'
+                              : 'border-zinc-800 bg-zinc-950/80 text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          {yr === 'ALL' ? 'All Years' : yr}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {slidingShelves.slice(0, 3).map((shelf) => (
                   <CinemaCarouselShelf
                     key={shelf.title}
@@ -4414,6 +4925,7 @@ export default function App() {
                     watchlistIds={watchlistIds}
                     dataSaver={effectiveDataSaver}
                     variant={shelf.variant}
+                    rankedTop10={Boolean(shelf.rankedTop10)}
                     onPlay={handleSelectVideo}
                     onToggleSave={handleToggleSave}
                     onWatchParty={handleStartWatchParty}
@@ -4474,6 +4986,7 @@ export default function App() {
                     watchlistIds={watchlistIds}
                     dataSaver={effectiveDataSaver}
                     variant={shelf.variant}
+                    rankedTop10={Boolean(shelf.rankedTop10)}
                     onPlay={handleSelectVideo}
                     onToggleSave={handleToggleSave}
                     onWatchParty={handleStartWatchParty}
@@ -4942,6 +5455,38 @@ export default function App() {
                         </div>
                       )}
                     </div>
+
+                    {/* 24x7 Verified Free Live Cricket & Sports TV Channels */}
+                    {(ottShelves.cricketLiveTv?.length ?? 0) > 0 && (
+                      <div className="rounded-2xl border border-rose-500/25 bg-zinc-950/80 p-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-bold text-white flex items-center gap-2">
+                            <span className="h-2 w-2 rounded-full bg-rose-500 animate-pulse" aria-hidden="true" />
+                            <span>24x7 Free Live Cricket &amp; Sports TV Channels (Direct HLS)</span>
+                          </p>
+                          <span className="font-mono-tabular text-[11px] text-emerald-400">
+                            {ottShelves.cricketLiveTv?.length} Live
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {ottShelves.cricketLiveTv?.map((ch) => (
+                            <button
+                              key={`crk-tv-${ch.id}`}
+                              type="button"
+                              onClick={() => handleSelectVideo(ch)}
+                              className={`inline-flex min-h-[36px] items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all ${
+                                activeVideoId === ch.id
+                                  ? 'border-rose-500 bg-rose-600 text-white'
+                                  : 'border-zinc-800 bg-zinc-900 text-zinc-200 hover:border-rose-500/60 hover:text-white'
+                              }`}
+                            >
+                              <Play className="h-3.5 w-3.5 fill-current text-rose-400" aria-hidden="true" />
+                              <span>{sanitizeDisplayTitle(ch.title)}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -5426,14 +5971,16 @@ export default function App() {
                   </div>
                 )}
 
-                {/* EXPLORER 3: HINDI DUBBED MOVIES + A-Z 22,400+ CINEMA INDEX */}
+                {/* EXPLORER 3: HINDI DUBBED MOVIES + NETFLIX/HOTSTAR CATEGORIES + 2016–2027 + A-Z INDEX */}
                 {explorerMode === 'movies' && (
                   <div className="space-y-4">
                     <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {(
                           [
-                            ['all', 'All Hindi Dub'],
+                            ['all', 'All Movies'],
+                            ['netflix', 'Netflix Hub'],
+                            ['hotstar', 'JioHotstar'],
                             ['ott_hits', 'OTT Hits (No Login)'],
                             ['south', 'South Hindi'],
                             ['bollywood', 'Bollywood Hits'],
@@ -5454,7 +6001,7 @@ export default function App() {
                             onClick={() => {
                               setMovieCategory(key);
                               setMovieSearch('');
-                              void loadHindiMovies(key, '', 1, false, movieLetter, movieSource);
+                              void loadHindiMovies(key, '', 1, false, movieLetter, movieSource, movieYear);
                             }}
                             className={`min-h-[34px] rounded-lg border px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
                               movieCategory === key
@@ -5470,7 +6017,7 @@ export default function App() {
                       <form
                         onSubmit={(e) => {
                           e.preventDefault();
-                          void loadHindiMovies(movieCategory, movieSearch, 1, false, movieLetter, movieSource);
+                          void loadHindiMovies(movieCategory, movieSearch, 1, false, movieLetter, movieSource, movieYear);
                         }}
                         className="flex items-center gap-2 w-full md:w-auto"
                       >
@@ -5492,14 +6039,17 @@ export default function App() {
                       </form>
                     </div>
 
-                    {/* Multi-Source + Live Catalog Counter */}
+                    {/* Multi-Source + Year (2016–2027) + Live Catalog Counter */}
                     <div className="flex flex-col gap-2.5 rounded-2xl border border-white/[0.08] bg-zinc-950/60 p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
                           {(
                             [
                               ['all', `All Sources (${Math.max(6000, movieTotalCount).toLocaleString()}+)`],
-                              ['cinema', 'Cinema HD'],
+                              ['hdplay', 'HDPlay4u'],
+                              ['vegamovies', 'VegaMovies'],
+                              ['filmyfly', 'FilmyFly'],
+                              ['cinema', 'All Cinema HD'],
                               ['archive', 'Archive 22k+ (480p–4K)'],
                               ['peertube', 'OpenTube (HD/4K MP4)'],
                               ['dailymotion', 'Free Stream'],
@@ -5510,7 +6060,7 @@ export default function App() {
                               type="button"
                               onClick={() => {
                                 setMovieSource(srcKey);
-                                void loadHindiMovies(movieCategory, movieSearch, 1, false, movieLetter, srcKey);
+                                void loadHindiMovies(movieCategory, movieSearch, 1, false, movieLetter, srcKey, movieYear);
                               }}
                               className={`min-h-[32px] rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                                 movieSource === srcKey
@@ -5528,6 +6078,30 @@ export default function App() {
                         </span>
                       </div>
 
+                      {/* 2016–2027 Release Year Filter Bar */}
+                      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-0.5" role="navigation" aria-label="2016 to 2027 year filter">
+                        {MOVIE_YEARS.map((yr) => {
+                          const active = movieYear === yr;
+                          return (
+                            <button
+                              key={`mov-yr-${yr}`}
+                              type="button"
+                              onClick={() => {
+                                setMovieYear(yr);
+                                void loadHindiMovies(movieCategory, movieSearch, 1, false, movieLetter, movieSource, yr);
+                              }}
+                              className={`min-h-[30px] rounded-lg px-2.5 font-mono-tabular text-[11px] font-bold transition-colors shrink-0 ${
+                                active
+                                  ? 'bg-amber-500 text-zinc-950 shadow'
+                                  : 'bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-white'
+                              }`}
+                            >
+                              {yr === 'ALL' ? 'All Years' : yr}
+                            </button>
+                          );
+                        })}
+                      </div>
+
                       {/* A–Z Alphabet Index Bar */}
                       <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-1" role="navigation" aria-label="A to Z movie index">
                         {AZ_LETTERS.map((ltr) => {
@@ -5538,7 +6112,7 @@ export default function App() {
                               type="button"
                               onClick={() => {
                                 setMovieLetter(ltr);
-                                void loadHindiMovies(movieCategory, movieSearch, 1, false, ltr, movieSource);
+                                void loadHindiMovies(movieCategory, movieSearch, 1, false, ltr, movieSource, movieYear);
                               }}
                               className={`min-h-[30px] min-w-[30px] rounded-lg px-2 text-[11px] font-mono-tabular font-bold transition-colors shrink-0 ${
                                 active
@@ -5571,8 +6145,9 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             setMovieLetter('ALL');
+                            setMovieYear('ALL');
                             setMovieSearch('');
-                            void loadHindiMovies(movieCategory, '', 1, false, 'ALL', movieSource);
+                            void loadHindiMovies(movieCategory, '', 1, false, 'ALL', movieSource, 'ALL');
                           }}
                           className="cp-btn-primary inline-flex min-h-[36px] items-center rounded-xl px-4 text-xs font-semibold"
                         >
@@ -5614,7 +6189,8 @@ export default function App() {
                                   moviePage + 1,
                                   true,
                                   movieLetter,
-                                  movieSource
+                                  movieSource,
+                                  movieYear
                                 )
                               }
                               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-800 px-5 py-2.5 text-xs font-semibold text-white hover:bg-zinc-700 disabled:opacity-50"

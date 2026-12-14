@@ -202,6 +202,7 @@ export function prewarmStreamForVideo(
   if (!target) return;
   if (
     !target.startsWith('/api/vegamovies/stream') &&
+    !target.startsWith('/api/filmyfly/stream') &&
     !/archive\.org|dailymotion\.com|dai\.ly/i.test(target)
   ) {
     return;

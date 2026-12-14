@@ -565,8 +565,19 @@ export function TheaterPlayer({
       closeNativeYoutubePlayer();
       return;
     }
+    const isManagedDirectMirror =
+      activeServer.kind === 'video' &&
+      (activeServer.embedUrl.startsWith('/api/vegamovies/stream') ||
+        activeServer.embedUrl.startsWith('/api/filmyfly/stream'));
     if (activeServer.kind !== 'iframe') {
       closeNativeYoutubePlayer();
+      if (isManagedDirectMirror) {
+        const key = `multi:${video.id}`;
+        if (!checkedServerIdsRef.current.has(key)) {
+          checkedServerIdsRef.current.add(key);
+          void runStreamResolver(activeServer, false);
+        }
+      }
       return;
     }
     if (
@@ -578,7 +589,7 @@ export function TheaterPlayer({
     if (checkedServerIdsRef.current.has(activeServer.id)) return;
     checkedServerIdsRef.current.add(activeServer.id);
     void runStreamResolver(activeServer, false);
-  }, [activeServer, runStreamResolver]);
+  }, [activeServer, runStreamResolver, video.id]);
 
   // Fetch YouTube-style category & keyword related items in background
   useEffect(() => {
@@ -700,6 +711,7 @@ export function TheaterPlayer({
       !raw.includes('/api/stream/proxy') &&
       !raw.includes('/api/stream/dm-hls/') &&
       !raw.includes('/api/vegamovies/stream') &&
+      !raw.includes('/api/filmyfly/stream') &&
       !raw.startsWith('http://127.0.0.1:')
     ) {
       if (videoElRef.current && videoElRef.current.currentTime > 2) {

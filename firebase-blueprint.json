@@ -1,0 +1,341 @@
+{
+  "entities": {
+    "CatalogMovie": {
+      "title": "CatalogMovie",
+      "description": "Cloud-hosted movie or series metadata document for 2016-2027 Netflix & Hotstar style catalog.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique catalog item ID."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 220,
+          "description": "Movie or series title."
+        },
+        "year": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "description": "Release year label (e.g. 2016-2027)."
+        },
+        "yearNum": {
+          "type": "integer",
+          "description": "Numeric release year between 1900 and 2030."
+        },
+        "ottHub": {
+          "type": "string",
+          "enum": ["netflix", "hotstar", "cinema"],
+          "description": "Primary OTT hub shelf grouping."
+        },
+        "genre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Primary Netflix/Hotstar genre bucket."
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "description": "OpenFrame display category."
+        },
+        "duration": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Runtime or episode count label."
+        },
+        "channel": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Source or quality badge."
+        },
+        "posterUrl": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "HTTPS poster image URL."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1200,
+          "description": "Short synopsis."
+        },
+        "embedUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200,
+          "description": "Stream playback URL or relative API stream path."
+        },
+        "sourceUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200,
+          "description": "Canonical source URL."
+        },
+        "sourceHost": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Origin host identifier."
+        },
+        "streamKind": {
+          "type": "string",
+          "enum": ["iframe", "video"],
+          "description": "Playback transport kind."
+        },
+        "quality": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Stream quality label."
+        },
+        "imdbId": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional IMDb or TMDB reference ID."
+        },
+        "top10Rank": {
+          "type": "integer",
+          "description": "Optional Top 10 rank (0 if unranked, 1-10 if featured in Top 10)."
+        },
+        "published": {
+          "type": "boolean",
+          "description": "Whether the catalog entry is visible publicly."
+        },
+        "featured": {
+          "type": "boolean",
+          "description": "Whether the catalog entry is featured in hero/top rows."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin user who published this entry."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "year",
+        "yearNum",
+        "ottHub",
+        "genre",
+        "category",
+        "embedUrl",
+        "sourceUrl",
+        "sourceHost",
+        "streamKind",
+        "published",
+        "featured",
+        "ownerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile for watchlist and cross-device history sync.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "WatchlistEntry": {
+      "title": "WatchlistEntry",
+      "description": "User saved movie or live stream bookmark.",
+      "type": "object",
+      "properties": {
+        "videoId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 220
+        },
+        "year": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "posterUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "embedUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "sourceUrl": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "sourceHost": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "streamKind": {
+          "type": "string",
+          "enum": ["iframe", "video"]
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["videoId", "title", "category", "embedUrl", "streamKind", "ownerId", "createdAt", "updatedAt"]
+    },
+    "WatchHistoryEntry": {
+      "title": "WatchHistoryEntry",
+      "description": "User continue-watching progress document.",
+      "type": "object",
+      "properties": {
+        "videoId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 220
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "posterUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "embedUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "streamKind": {
+          "type": "string",
+          "enum": ["iframe", "video"]
+        },
+        "progressSec": {
+          "type": "number"
+        },
+        "durationSec": {
+          "type": "number"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["videoId", "title", "category", "embedUrl", "streamKind", "progressSec", "ownerId", "createdAt", "updatedAt"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Trusted admin role marker document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        }
+      },
+      "required": ["uid", "role"]
+    }
+  },
+  "firestore": {
+    "/catalogMovies/{movieId}": {
+      "schema": { "$ref": "#/entities/CatalogMovie" },
+      "description": "Publicly readable 2016-2027 cloud catalog movies & series managed by verified admins."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile document."
+    },
+    "/users/{userId}/watchlist/{itemId}": {
+      "schema": { "$ref": "#/entities/WatchlistEntry" },
+      "description": "Owner-only saved watchlist items."
+    },
+    "/users/{userId}/history/{itemId}": {
+      "schema": { "$ref": "#/entities/WatchHistoryEntry" },
+      "description": "Owner-only continue watching history items."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Read-only RBAC admin marker documents."
+    }
+  }
+}
